@@ -15,6 +15,7 @@ export interface Student {
   phone: string;
   cpf?: string;
   profileId?: string;
+  coachId?: string;
   monthlyFee?: number;
   manualBlock?: boolean;
   // Ficha de saúde (sensível: só o próprio aluno e o treinador veem)
@@ -68,7 +69,7 @@ export interface CycleDraft {
 export interface CoachAlert {
   id: string;
   studentName: string;
-  kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso" | "pagamento";
+  kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso" | "pagamento" | "mensagem";
   message: string;
   when: string;
   urgent?: boolean;

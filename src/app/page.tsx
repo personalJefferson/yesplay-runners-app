@@ -38,10 +38,19 @@ import {
 } from "@/lib/pix";
 import { formatDuration, formatWatchPace, parsePaceToSeconds, parseWatchFile } from "@/lib/watchImport";
 import { buildInviteWhatsAppMessage } from "@/lib/inviteMessage";
+import {
+  countUnread,
+  formatMessageTime,
+  isMessagesTableMissing,
+  messagePreview,
+  messagesForStudent,
+  summarizeConversations,
+  type ChatMessage,
+} from "@/lib/messages";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 
 type Role = "coach" | "student" | "blocked" | null;
-type View = "painel" | "alunos" | "gerador" | "pagamentos" | "alertas" | "semana" | "evolucao" | "ficha" | "ranking" | "pagamento";
+type View = "painel" | "alunos" | "gerador" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "ranking" | "pagamento";
 
 const paymentLabel: Record<PaymentStatus, string> = {
   pago: "Pago",
@@ -204,6 +213,41 @@ function initialWorkouts(students: Student[]): Workout[] {
   );
 }
 
+function demoMessages(): ChatMessage[] {
+  const now = Date.now();
+  const iso = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  return [
+    { id: "msg-demo-1", studentId: demoStudents[0].id, senderRole: "coach", body: "Oi! Vi seu treino de sábado, mandou muito bem. Segue o plano que o pace vem.", createdAt: iso(180), readAt: iso(170) },
+    { id: "msg-demo-2", studentId: demoStudents[0].id, senderRole: "student", body: "Obrigada, professor! No longo posso levar gel ou só água?", createdAt: iso(30), readAt: null },
+  ];
+}
+
+function ChatThread({ thread, myRole, otherName }: {
+  thread: ChatMessage[];
+  myRole: "coach" | "student";
+  otherName: string;
+}) {
+  if (!thread.length) {
+    return <p className="muted">Nenhuma mensagem ainda. Escreva a primeira abaixo.</p>;
+  }
+  return (
+    <div className="chat-thread" aria-label={`Conversa com ${otherName}`}>
+      {thread.map((message) => {
+        const mine = message.senderRole === myRole;
+        return (
+          <div key={message.id} className={`chat-bubble ${mine ? "mine" : "theirs"}`}>
+            <p>{message.body}</p>
+            <span className="chat-meta">
+              {mine ? "Você" : otherName} · {formatMessageTime(message.createdAt)}
+              {mine && message.readAt ? " · lida" : ""}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function Home() {
   const [configured, setConfigured] = useState(isSupabaseConfigured());
   const [role, setRole] = useState<Role>(null);
@@ -239,6 +283,12 @@ export default function Home() {
   });
   const [pixCharge, setPixCharge] = useState<PixCharge | null>(null);
   const [paidNoticeKey, setPaidNoticeKey] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>(configured ? [] : demoMessages());
+  const [messagesAvailable, setMessagesAvailable] = useState<boolean | null>(configured ? null : true);
+  const [myProfileId, setMyProfileId] = useState("");
+  const [openConversationId, setOpenConversationId] = useState("");
+  const [messageDraft, setMessageDraft] = useState("");
+  const [messageBusy, setMessageBusy] = useState(false);
 
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
@@ -251,6 +301,13 @@ export default function Home() {
   const paidCount = students.filter((student) => student.paymentStatus === "pago").length;
   const overdueCount = students.filter((student) => ["atrasado", "bloqueado"].includes(student.paymentStatus)).length;
   const todayBilling = billingState(new Date(), false);
+  const coachUnreadMessages = countUnread(messages, "student");
+  const studentUnreadMessages = currentStudent ? countUnread(messages, "coach", currentStudent.id) : 0;
+  const conversationSummaries = useMemo(
+    () => summarizeConversations(messages, students.map((student) => student.id)),
+    [messages, students],
+  );
+  const openConversationStudent = students.find((student) => student.id === openConversationId);
 
   useEffect(() => {
     if (role === "student" && currentStudent) setHealthForm(healthFormFromStudent(currentStudent));
@@ -269,6 +326,8 @@ export default function Home() {
       setStudents([]);
       setWorkouts([]);
       setAlerts([]);
+      setMessages([]);
+      setMessagesAvailable(null);
       setSelectedStudentId("");
       setCurrentStudentId("");
       setConfigured(true);
@@ -293,10 +352,11 @@ export default function Home() {
       try {
         const saved = window.localStorage.getItem("yesplay-demo-v1");
         if (saved) {
-          const parsed = JSON.parse(saved) as { students?: Student[]; workouts?: Workout[]; alerts?: CoachAlert[] };
+          const parsed = JSON.parse(saved) as { students?: Student[]; workouts?: Workout[]; alerts?: CoachAlert[]; messages?: ChatMessage[] };
           if (parsed.students?.length) setStudents(parsed.students);
           if (parsed.workouts?.length) setWorkouts(parsed.workouts);
           if (parsed.alerts?.length) setAlerts(parsed.alerts);
+          if (parsed.messages?.length) setMessages(parsed.messages);
         }
       } catch {
         // Demonstração continua com os dados fictícios embutidos.
@@ -306,9 +366,9 @@ export default function Home() {
 
   useEffect(() => {
     if (!configured) {
-      window.localStorage.setItem("yesplay-demo-v1", JSON.stringify({ students, workouts, alerts }));
+      window.localStorage.setItem("yesplay-demo-v1", JSON.stringify({ students, workouts, alerts, messages }));
     }
-  }, [alerts, configured, students, workouts]);
+  }, [alerts, configured, messages, students, workouts]);
 
   function enterDemo(nextRole: Exclude<Role, null>) {
     setError("");
@@ -325,6 +385,135 @@ export default function Home() {
     }
   }
 
+  async function loadMessages() {
+    if (!configured) return;
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    const { data, error: loadError } = await supabase
+      .from("messages")
+      .select("id, student_id, sender_role, body, created_at, read_at")
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    if (loadError) {
+      // Sem o SQL executado, a área de mensagens mostra aviso amigável.
+      setMessagesAvailable(false);
+      if (!isMessagesTableMissing(loadError)) {
+        setError(`Não consegui carregar as mensagens: ${loadError.message}`);
+      }
+      return;
+    }
+    setMessagesAvailable(true);
+    setMessages((data || []).map((row) => ({
+      id: row.id,
+      studentId: row.student_id,
+      senderRole: row.sender_role,
+      body: row.body,
+      createdAt: row.created_at,
+      readAt: row.read_at,
+    })).reverse());
+  }
+
+  async function markMessagesRead(studentId: string, receivedFrom: "coach" | "student") {
+    setMessages((current) => current.map((message) =>
+      message.studentId === studentId && message.senderRole === receivedFrom && !message.readAt
+        ? { ...message, readAt: new Date().toISOString() }
+        : message));
+    if (!configured) return;
+    const supabase = getSupabaseBrowserClient();
+    await supabase?.from("messages")
+      .update({ read_at: new Date().toISOString() })
+      .eq("student_id", studentId)
+      .eq("sender_role", receivedFrom)
+      .is("read_at", null);
+  }
+
+  async function sendMessage(event: FormEvent, student: Student) {
+    event.preventDefault();
+    const body = messageDraft.trim();
+    if (!body || messageBusy) return;
+    if (body.length > 2000) {
+      setError("Mensagem muito longa: no máximo 2000 caracteres.");
+      return;
+    }
+    const senderRole = role === "coach" ? "coach" : "student";
+    setMessageBusy(true);
+    setError("");
+    try {
+      if (!configured) {
+        setMessages((current) => [...current, {
+          id: `msg-${Date.now()}`, studentId: student.id, senderRole, body,
+          createdAt: new Date().toISOString(), readAt: null,
+        }]);
+        if (senderRole === "student") {
+          setAlerts((current) => [{
+            id: `mensagem-${Date.now()}`, studentName: student.name, kind: "mensagem" as const,
+            message: `${student.name} mandou uma mensagem: ${messagePreview(body, 140)}`,
+            when: "agora",
+          }, ...current]);
+        }
+      } else {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+        let profileId = myProfileId;
+        if (!profileId) {
+          const { data: auth } = await supabase.auth.getUser();
+          profileId = auth.user?.id || "";
+        }
+        const coachId = senderRole === "coach" ? profileId : student.coachId;
+        if (!profileId || !coachId) throw new Error("Não consegui identificar seu login. Saia e entre de novo para mandar mensagem.");
+        const { data, error: insertError } = await supabase.from("messages").insert({
+          student_id: student.id,
+          coach_id: coachId,
+          sender_role: senderRole,
+          sender_profile_id: profileId,
+          body,
+        }).select("id, student_id, sender_role, body, created_at, read_at").single();
+        if (insertError || !data) {
+          if (isMessagesTableMissing(insertError)) {
+            setMessagesAvailable(false);
+            throw new Error("Mensagens ainda não ativadas. O treinador precisa executar o SQL yesplay-mensagens.sql no Supabase.");
+          }
+          throw new Error(`Não consegui enviar a mensagem: ${insertError?.message || "erro desconhecido"}`);
+        }
+        setMessagesAvailable(true);
+        setMessages((current) => [...current.filter((message) => message.id !== data.id), {
+          id: data.id, studentId: data.student_id, senderRole: data.sender_role,
+          body: data.body, createdAt: data.created_at, readAt: data.read_at,
+        }]);
+      }
+      setMessageDraft("");
+      setNotice(senderRole === "coach"
+        ? `Mensagem enviada para ${student.name}. Ela aparece como não lida para ele no app.`
+        : "Mensagem enviada ao treinador. Ele recebe um alerta no painel.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui enviar a mensagem.");
+    } finally {
+      setMessageBusy(false);
+    }
+  }
+
+  // Atualiza mensagens a cada 30 segundos com o app aberto (sem push por
+  // enquanto: a notificação é o contador/alerta dentro do app).
+  useEffect(() => {
+    if (!configured || !role || messagesAvailable === false) return;
+    const timer = window.setInterval(() => { void loadMessages(); }, 30_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role, messagesAvailable]);
+
+  // Abrir a conversa marca as mensagens recebidas como lidas.
+  useEffect(() => {
+    if (view !== "mensagens") return;
+    if (configured) void loadMessages();
+    if (role === "coach" && openConversationId && countUnread(messages, "student", openConversationId)) {
+      void markMessagesRead(openConversationId, "student");
+    }
+    if ((role === "student" || role === "blocked") && currentStudentId && countUnread(messages, "coach", currentStudentId)) {
+      void markMessagesRead(currentStudentId, "coach");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, role, openConversationId, currentStudentId, messages.length]);
+
   async function login(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -340,6 +529,8 @@ export default function Home() {
         .eq("id", data.user.id)
         .single();
       if (profileError) throw profileError;
+      setMyProfileId(data.user.id);
+      void loadMessages();
       if (profile.access_status === "blocked") {
         setRole("blocked");
         setView("pagamento");
@@ -504,6 +695,7 @@ export default function Home() {
         phone: row.phone,
         cpf: row.cpf || undefined,
         profileId: row.profile_id || undefined,
+        coachId: row.coach_id || undefined,
         monthlyFee: Number(row.monthly_fee) > 0 ? Number(row.monthly_fee) : MONTHLY_FEE,
         manualBlock: Boolean(row.manual_block),
         injuryHistory: row.injury_history || undefined,
@@ -1165,15 +1357,20 @@ export default function Home() {
     ? [
         { id: "painel", label: "Painel" }, { id: "alunos", label: "Alunos" },
         { id: "gerador", label: "Gerador de ciclo" }, { id: "pagamentos", label: "Pagamentos" },
+        { id: "mensagens", label: coachUnreadMessages ? `Mensagens (${coachUnreadMessages})` : "Mensagens" },
         { id: "alertas", label: `Alertas (${alerts.length})` }, { id: "ranking", label: "Ranking" },
       ]
     : role === "student"
       ? [
           { id: "semana", label: "Minha semana" }, { id: "evolucao", label: "Evolução" },
+          { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
           { id: "ficha", label: "Minha ficha de saúde" },
           { id: "ranking", label: "Ranking" }, { id: "pagamento", label: "Mensalidade" },
         ]
-      : [{ id: "pagamento", label: "Pagamento" }];
+      : [
+          { id: "pagamento", label: "Pagamento" },
+          { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
+        ];
 
   return (
     <main className="shell">
@@ -1258,6 +1455,8 @@ export default function Home() {
               if (configured) {
                 await getSupabaseBrowserClient()?.auth.signOut();
                 setStudents([]); setWorkouts([]); setAlerts([]); setDraft(null);
+                setMessages([]); setMessagesAvailable(null); setMyProfileId("");
+                setOpenConversationId(""); setMessageDraft("");
                 setSelectedStudentId(""); setCurrentStudentId("");
               }
               setRole(null); setNotice(""); setError("");
@@ -1421,6 +1620,9 @@ export default function Home() {
                           <a className="btn small blue" href={inviteWhatsAppLink(student, inviteLinks[student.email])} target="_blank" rel="noreferrer">Enviar convite no WhatsApp</a>
                         )}
                         <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Montar ciclo</button>
+                        <button className="btn small" onClick={() => { setOpenConversationId(student.id); setMessageDraft(""); setView("mensagens"); }}>
+                          Mensagem{countUnread(messages, "student", student.id) ? ` (${countUnread(messages, "student", student.id)})` : ""}
+                        </button>
                         {inviteLinks[student.email] && (
                           <span className="muted" style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>
                             Convite: <a href={inviteLinks[student.email]}>{inviteLinks[student.email]}</a>
@@ -1553,6 +1755,121 @@ export default function Home() {
                 ))}
                 {!alerts.length && <p className="muted">Nenhuma notificação.</p>}
               </div>
+            </section>
+          )}
+
+          {view === "mensagens" && role === "coach" && (
+            <section className="grid two" aria-labelledby="titulo-mensagens">
+              <article className="card">
+                <h2 id="titulo-mensagens">Mensagens dos alunos</h2>
+                <p className="muted">
+                  Conversa privada com cada aluno. Mensagem nova dele cai aqui como não lida
+                  e também vira alerta no seu painel.
+                </p>
+                {messagesAvailable === false ? (
+                  <p className="notice" role="status">
+                    <strong>Mensagens ainda não ativadas.</strong> Execute uma vez o SQL
+                    {" "}<code>yesplay-mensagens.sql</code> no editor SQL do Supabase e recarregue o app.
+                  </p>
+                ) : (
+                  <div className="list">
+                    {conversationSummaries.map((summary) => {
+                      const student = students.find((item) => item.id === summary.studentId);
+                      if (!student) return null;
+                      return (
+                        <div className={`row ${openConversationId === student.id ? "conversa-aberta" : ""}`} key={student.id}>
+                          <div>
+                            <h3>{student.name}</h3>
+                            <p className="muted">
+                              {summary.lastMessage
+                                ? `${summary.lastMessage.senderRole === "coach" ? "Você: " : ""}${messagePreview(summary.lastMessage.body)}`
+                                : "Sem mensagens ainda"}
+                            </p>
+                            {summary.lastMessage && <p className="muted">{formatMessageTime(summary.lastMessage.createdAt)}</p>}
+                          </div>
+                          <div className="actions">
+                            {summary.unreadCount > 0 && (
+                              <span className="pill nao-lida">{summary.unreadCount} não lida{summary.unreadCount > 1 ? "s" : ""}</span>
+                            )}
+                            <button className="btn small blue" onClick={() => { setOpenConversationId(student.id); setMessageDraft(""); }}>
+                              {summary.total ? "Abrir conversa" : "Conversar"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {!students.length && <p className="muted">Nenhum aluno cadastrado ainda.</p>}
+                  </div>
+                )}
+              </article>
+              <article className="card">
+                {openConversationStudent ? (
+                  <>
+                    <h2>{openConversationStudent.name}</h2>
+                    <ChatThread
+                      thread={messagesForStudent(messages, openConversationStudent.id)}
+                      myRole="coach"
+                      otherName={openConversationStudent.name}
+                    />
+                    <form className="form" style={{ marginTop: 14 }} onSubmit={(event) => sendMessage(event, openConversationStudent)}>
+                      <label>Mensagem para {openConversationStudent.name}
+                        <textarea
+                          placeholder="Ex.: Vi seu feedback, hoje pega leve no regenerativo."
+                          maxLength={2000}
+                          value={messageDraft}
+                          onChange={(event) => setMessageDraft(event.target.value)}
+                        />
+                      </label>
+                      <button className="btn primary" disabled={messageBusy || !messageDraft.trim()}>
+                        {messageBusy ? "Enviando..." : "Enviar mensagem"}
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <>
+                    <h2>Escolha um aluno</h2>
+                    <p className="muted">Toque em Abrir conversa ou Conversar na lista para ver o histórico e responder.</p>
+                  </>
+                )}
+              </article>
+            </section>
+          )}
+
+          {view === "mensagens" && (role === "student" || role === "blocked") && currentStudent && (
+            <section className="card" aria-labelledby="titulo-mensagens-aluno">
+              <h2 id="titulo-mensagens-aluno">Mensagens com o treinador</h2>
+              <p className="muted">
+                {role === "blocked"
+                  ? "Mesmo com o acesso bloqueado, você pode falar com o treinador por aqui para resolver a mensalidade. Seus treinos voltam assim que ele liberar."
+                  : "Tire dúvidas do treino, avise imprevistos e conte como está se sentindo. O treinador recebe um alerta a cada mensagem sua."}
+              </p>
+              {messagesAvailable === false ? (
+                <p className="notice" role="status">
+                  <strong>Mensagens ainda não ativadas.</strong> O treinador está ligando esse recurso;
+                  por enquanto, chame ele no WhatsApp.
+                </p>
+              ) : (
+                <>
+                  <ChatThread
+                    thread={messagesForStudent(messages, currentStudent.id)}
+                    myRole="student"
+                    otherName="Treinador"
+                  />
+                  <form className="form" style={{ marginTop: 14 }} onSubmit={(event) => sendMessage(event, currentStudent)}>
+                    <label>Sua mensagem
+                      <textarea
+                        placeholder="Ex.: Professor, senti o joelho no treino de ontem, posso trocar o de amanhã?"
+                        maxLength={2000}
+                        value={messageDraft}
+                        onChange={(event) => setMessageDraft(event.target.value)}
+                      />
+                    </label>
+                    <button className="btn primary" disabled={messageBusy || !messageDraft.trim()}>
+                      {messageBusy ? "Enviando..." : "Enviar ao treinador"}
+                    </button>
+                  </form>
+                </>
+              )}
             </section>
           )}
 

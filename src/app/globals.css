@@ -120,6 +120,14 @@ a { color: var(--blue); }
 .error { border-color: rgba(255,93,115,.55); background: rgba(255,93,115,.09); }
 .success { border-color: rgba(46,229,157,.5); background: rgba(46,229,157,.08); }
 .rank-number { font-size: 1.5rem; font-weight: 950; color: var(--yellow); min-width: 42px; }
+.chat-thread { display: grid; gap: 10px; max-height: 55vh; overflow-y: auto; padding: 4px 2px; }
+.chat-bubble { max-width: 85%; padding: 10px 13px; border-radius: 16px; border: 1px solid var(--border); background: rgba(255,255,255,.04); }
+.chat-bubble.mine { justify-self: end; background: rgba(0,168,255,.16); border-color: rgba(0,168,255,.45); }
+.chat-bubble.theirs { justify-self: start; }
+.chat-bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.chat-meta { display: block; margin-top: 5px; color: var(--muted); font-size: .75rem; }
+.pill.nao-lida { color: #111; background: var(--yellow); border-color: var(--yellow); }
+.row.conversa-aberta { border-color: rgba(255,212,0,.6); }
 .footer { color: var(--muted); text-align: center; padding: 28px 0 0; font-size: .9rem; }
 
 @media (min-width: 820px) {
