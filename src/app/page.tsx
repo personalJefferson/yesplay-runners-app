@@ -1,0 +1,1091 @@
+"use client";
+
+import Image from "next/image";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  adherence,
+  billingState,
+  demoAlerts,
+  demoStudents,
+  formatPace,
+  generateCycle,
+  MONTHLY_FEE,
+  rankStudents,
+  type CoachAlert,
+  type CycleDraft,
+  type Frequency,
+  type PaymentStatus,
+  type Student,
+  type Workout,
+  type WorkoutStatus,
+} from "@/lib/domain";
+import { parseStudentsCsv, type CsvImportResult } from "@/lib/csv";
+import { getSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase";
+
+type Role = "coach" | "student" | "blocked" | null;
+type View = "painel" | "alunos" | "gerador" | "pagamentos" | "alertas" | "semana" | "evolucao" | "ranking" | "pagamento";
+
+const paymentLabel: Record<PaymentStatus, string> = {
+  pago: "Pago",
+  pendente: "Pendente",
+  atrasado: "Atrasado",
+  bloqueado: "Bloqueado",
+};
+
+const statusLabel: Record<WorkoutStatus, string> = {
+  pendente: "Pendente",
+  feito: "Feito",
+  adaptado: "Adaptado",
+  "nao-feito": "Não feito",
+};
+
+function initialWorkouts(students: Student[]): Workout[] {
+  return students.flatMap((student) =>
+    generateCycle({ student }).workouts.filter((workout) => workout.week === 1),
+  );
+}
+
+export default function Home() {
+  const configured = isSupabaseConfigured();
+  const [role, setRole] = useState<Role>(null);
+  const [view, setView] = useState<View>("painel");
+  const [students, setStudents] = useState<Student[]>(demoStudents);
+  const [workouts, setWorkouts] = useState<Workout[]>(() => initialWorkouts(demoStudents));
+  const [alerts, setAlerts] = useState<CoachAlert[]>(demoAlerts);
+  const [selectedStudentId, setSelectedStudentId] = useState(demoStudents[0].id);
+  const [currentStudentId, setCurrentStudentId] = useState(demoStudents[0].id);
+  const [draft, setDraft] = useState<CycleDraft | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"login" | "coach-signup" | "student-invite">("login");
+  const [signupName, setSignupName] = useState("");
+  const [signupPhone, setSignupPhone] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+  const [csvPreview, setCsvPreview] = useState<CsvImportResult | null>(null);
+  const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [studentForm, setStudentForm] = useState({
+    name: "", email: "", phone: "", cpf: "", frequency: 3 as Frequency, goal: "", level: "intermediário" as Student["level"],
+    z1: "6'15–5'35", z2: "5'30–5'05", z3: "5'00–4'40", z4: "4'34–4'21", z5: "≤4'20",
+  });
+  const [feedback, setFeedback] = useState({
+    workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
+  });
+
+  const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
+  const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
+  const ranking = useMemo(() => rankStudents(students), [students]);
+  const paidCount = students.filter((student) => student.paymentStatus === "pago").length;
+  const overdueCount = students.filter((student) => ["atrasado", "bloqueado"].includes(student.paymentStatus)).length;
+  const todayBilling = billingState(new Date(), false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const convite = params.get("convite");
+    if (convite) {
+      setInviteCode(convite);
+      setAuthMode("student-invite");
+      setNotice("Convite recebido. Crie sua senha com o mesmo e-mail que o treinador cadastrou.");
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
+    if (!configured) {
+      try {
+        const saved = window.localStorage.getItem("yesplay-demo-v1");
+        if (saved) {
+          const parsed = JSON.parse(saved) as { students?: Student[]; workouts?: Workout[]; alerts?: CoachAlert[] };
+          if (parsed.students?.length) setStudents(parsed.students);
+          if (parsed.workouts?.length) setWorkouts(parsed.workouts);
+          if (parsed.alerts?.length) setAlerts(parsed.alerts);
+        }
+      } catch {
+        // Demonstração continua com os dados fictícios embutidos.
+      }
+    }
+  }, [configured]);
+
+  useEffect(() => {
+    if (!configured) {
+      window.localStorage.setItem("yesplay-demo-v1", JSON.stringify({ students, workouts, alerts }));
+    }
+  }, [alerts, configured, students, workouts]);
+
+  function enterDemo(nextRole: Exclude<Role, null>) {
+    setError("");
+    setRole(nextRole);
+    if (nextRole === "coach") setView("painel");
+    if (nextRole === "student") {
+      setCurrentStudentId(demoStudents[0].id);
+      setView("semana");
+    }
+    if (nextRole === "blocked") {
+      const blocked = students.find((student) => student.paymentStatus === "bloqueado") || students[3];
+      setCurrentStudentId(blocked.id);
+      setView("pagamento");
+    }
+  }
+
+  async function login(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+      const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+      if (authError || !data.user) throw authError || new Error("Não foi possível entrar.");
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("role, access_status")
+        .eq("id", data.user.id)
+        .single();
+      if (profileError) throw profileError;
+      if (profile.access_status === "blocked") {
+        setRole("blocked");
+        setView("pagamento");
+      } else if (profile.role === "coach") {
+        setRole("coach");
+        setView("painel");
+        await loadStudentsFromSupabase();
+      } else {
+        setRole("student");
+        setView("semana");
+        await loadStudentsFromSupabase(data.user.id);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Erro ao entrar.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signup(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+      const isCoach = authMode === "coach-signup";
+      const { data, error: signupError } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            full_name: signupName,
+            phone: signupPhone,
+            role: isCoach ? "coach" : "student",
+            invite_code: isCoach ? undefined : inviteCode || undefined,
+          },
+        },
+      });
+      if (signupError) throw signupError;
+      if (!data.session) {
+        setNotice("Cadastro criado. Confirme o e-mail, se o Supabase pedir, e depois entre com sua senha.");
+        setAuthMode("login");
+        return;
+      }
+      if (!isCoach && inviteCode) {
+        const { error: inviteError } = await supabase.rpc("accept_student_invite", { invite_code: inviteCode });
+        if (inviteError && !inviteError.message.toLowerCase().includes("já utilizado")) {
+          throw new Error(`Conta criada, mas o convite não vinculou: ${inviteError.message}`);
+        }
+      }
+      setNotice(isCoach ? "Conta do treinador criada. Entrando no painel..." : "Conta criada e vinculada ao seu cadastro de aluno.");
+      await login(new Event("submit") as unknown as FormEvent);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Erro ao criar conta.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadStudentsFromSupabase(profileId?: string) {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    let query = supabase.from("students").select("*").eq("active", true).order("full_name");
+    if (profileId) query = query.eq("profile_id", profileId);
+    const { data, error: loadError } = await query;
+    if (loadError) {
+      setError(`Login feito, mas não consegui carregar alunos: ${loadError.message}`);
+      return;
+    }
+    if (!data?.length) {
+      setNotice("Login feito. Ainda não há alunos cadastrados no Supabase.");
+      return;
+    }
+    const studentIds = data.map((row) => row.id);
+    const referenceMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-01`;
+    const [{ data: paymentRows }, { data: workoutRows }] = await Promise.all([
+      supabase.from("payments").select("student_id, status").eq("reference_month", referenceMonth).in("student_id", studentIds),
+      supabase
+        .from("workouts")
+        .select("*, training_cycles!inner(status)")
+        .in("student_id", studentIds)
+        .eq("training_cycles.status", "published")
+        .order("week_number"),
+    ]);
+    const paymentByStudent = new Map((paymentRows || []).map((row) => [row.student_id, row.status]));
+    const statusMap: Record<string, WorkoutStatus> = {
+      pending: "pendente", done: "feito", adapted: "adaptado", missed: "nao-feito",
+    };
+    const loadedWorkouts: Workout[] = (workoutRows || []).map((row) => ({
+      id: row.id,
+      studentId: row.student_id,
+      week: row.week_number,
+      weekday: row.weekday,
+      title: row.title,
+      type: row.workout_type,
+      description: row.description,
+      distanceKm: Number(row.planned_km || 0),
+      status: statusMap[row.status] || "pendente",
+    }));
+    const mapped: Student[] = data.map((row) => {
+      const own = loadedWorkouts.filter((workout) => workout.studentId === row.id);
+      const paymentStatus = paymentByStudent.get(row.id);
+      return {
+        id: row.id,
+        name: row.full_name,
+        email: row.email,
+        phone: row.phone,
+        cpf: row.cpf || undefined,
+        asaasCustomerId: row.asaas_customer_id || undefined,
+        frequency: row.frequency,
+        goal: row.goal || "",
+        level: row.level || "intermediário",
+        paymentStatus: paymentStatus === "paid" ? "pago" : paymentStatus === "blocked" ? "bloqueado" : paymentStatus === "overdue" ? "atrasado" : "pendente",
+        zones: row.zones?.Z1 ? row.zones : demoStudents[0].zones,
+        targets: Array.isArray(row.targets) ? row.targets : [],
+        planned: own.length,
+        completed: own.filter((workout) => workout.status === "feito").length,
+        adapted: own.filter((workout) => workout.status === "adaptado").length,
+        streak: 0,
+        weeklyKm: [],
+        paceHistory: [],
+      };
+    });
+    setWorkouts(loadedWorkouts);
+    setStudents(mapped);
+    setSelectedStudentId(mapped[0].id);
+    setCurrentStudentId(mapped[0].id);
+  }
+
+  async function saveStudent(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    const zones = {
+      Z1: { pace: studentForm.z1, use: "Aquecimento e recuperação" },
+      Z2: { pace: studentForm.z2, use: "Base aeróbica" },
+      Z3: { pace: studentForm.z3, use: "Moderado" },
+      Z4: { pace: studentForm.z4, use: "Limiar" },
+      Z5: { pace: studentForm.z5, use: "Velocidade" },
+    };
+    if (editingId) {
+      setStudents((current) => current.map((student) => student.id === editingId ? {
+        ...student, name: studentForm.name, email: studentForm.email, phone: studentForm.phone, cpf: studentForm.cpf || undefined,
+        frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones,
+      } : student));
+      setNotice("Aluno atualizado.");
+    } else {
+      const student: Student = {
+        id: `aluno-${Date.now()}`, name: studentForm.name, email: studentForm.email, phone: studentForm.phone, cpf: studentForm.cpf || undefined,
+        frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level,
+        paymentStatus: "pendente", zones, targets: [], planned: 0, completed: 0, adapted: 0,
+        streak: 0, weeklyKm: [], paceHistory: [],
+      };
+      setStudents((current) => [...current, student]);
+      setSelectedStudentId(student.id);
+      setNotice(configured ? "Aluno salvo na tela. Vincule o login dele no Supabase para liberar o acesso." : "Aluno fictício cadastrado na demonstração.");
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const { data: auth } = await supabase!.auth.getUser();
+        if (auth.user) {
+          const { error: insertError } = await supabase!.from("students").insert({
+            coach_id: auth.user.id, full_name: student.name, email: student.email, phone: student.phone, cpf: student.cpf || null,
+            frequency: student.frequency, goal: student.goal, level: student.level, zones,
+          });
+          if (insertError) setError(`Não salvou no Supabase: ${insertError.message}`);
+        }
+      }
+    }
+    setEditingId(null);
+    setStudentForm({ ...studentForm, name: "", email: "", phone: "", cpf: "", goal: "" });
+  }
+
+  function editStudent(student: Student) {
+    setEditingId(student.id);
+    setStudentForm({
+      name: student.name, email: student.email, phone: student.phone, cpf: student.cpf || "", frequency: student.frequency,
+      goal: student.goal, level: student.level,
+      z1: student.zones.Z1.pace, z2: student.zones.Z2.pace, z3: student.zones.Z3.pace,
+      z4: student.zones.Z4.pace, z5: student.zones.Z5.pace,
+    });
+    setView("alunos");
+  }
+
+  async function handleCsvFile(file: File | undefined) {
+    if (!file) return;
+    const text = await file.text();
+    const result = parseStudentsCsv(text);
+    setCsvPreview(result);
+    setError(result.errors.length ? result.errors.join(" ") : "");
+    setNotice(result.students.length ? `${result.students.length} aluno(s) prontos para importar. Confira a prévia.` : "");
+  }
+
+  async function importCsvStudents() {
+    if (!csvPreview?.students.length) return;
+    setBusy(true);
+    setError("");
+    try {
+      const imported: Student[] = csvPreview.students.map((input, index) => ({
+        id: `importado-${Date.now()}-${index}`,
+        name: input.name,
+        email: input.email,
+        phone: input.phone,
+        frequency: input.frequency,
+        goal: input.goal,
+        level: input.level,
+        paymentStatus: "pendente",
+        zones: input.zones,
+        targets: input.targets,
+        planned: 0, completed: 0, adapted: 0, streak: 0, weeklyKm: [], paceHistory: [],
+      }));
+
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const { data: auth } = await supabase!.auth.getUser();
+        if (!auth.user) throw new Error("Entre como treinador antes de importar.");
+        const links: Record<string, string> = {};
+        for (const input of csvPreview.students) {
+          const { data: student, error: insertError } = await supabase!.from("students").upsert({
+            coach_id: auth.user.id,
+            full_name: input.name,
+            email: input.email,
+            phone: input.phone,
+            cpf: input.cpf || null,
+            frequency: input.frequency,
+            level: input.level,
+            goal: input.goal,
+            zones: input.zones,
+            targets: input.targets,
+            active: true,
+          }, { onConflict: "coach_id,email" }).select("id").single();
+          if (insertError || !student) throw insertError || new Error("Erro ao importar aluno.");
+          const code = crypto.randomUUID().replaceAll("-", "").slice(0, 18);
+          const { error: inviteError } = await supabase!.from("student_invites").insert({
+            coach_id: auth.user.id,
+            student_id: student.id,
+            email: input.email,
+            code,
+          });
+          if (inviteError) throw inviteError;
+          links[input.email] = `${window.location.origin}/?convite=${code}`;
+        }
+        setInviteLinks((current) => ({ ...current, ...links }));
+        await loadStudentsFromSupabase();
+      } else {
+        setStudents((current) => {
+          const emails = new Set(imported.map((student) => student.email.toLowerCase()));
+          return [...current.filter((student) => !emails.has(student.email.toLowerCase())), ...imported];
+        });
+      }
+      setCsvPreview(null);
+      setNotice(configured
+        ? "Alunos importados no Supabase e convites gerados. Envie cada link somente ao aluno correspondente."
+        : "Alunos importados na demonstração local. No ambiente real, a importação grava no Supabase e gera convites.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Erro ao importar CSV.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createInvite(student: Student) {
+    setError("");
+    if (!configured) {
+      const link = `${window.location.origin}/?convite=demo-${student.id}`;
+      setInviteLinks((current) => ({ ...current, [student.email]: link }));
+      setNotice("Link de convite de demonstração gerado. No ambiente real, ele é único, expira em 14 dias e vincula o aluno.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const { data: auth } = await supabase!.auth.getUser();
+      if (!auth.user) throw new Error("Entre como treinador antes de gerar convite.");
+      const code = crypto.randomUUID().replaceAll("-", "").slice(0, 18);
+      const { error: inviteError } = await supabase!.from("student_invites").insert({
+        coach_id: auth.user.id,
+        student_id: student.id,
+        email: student.email,
+        code,
+      });
+      if (inviteError) throw inviteError;
+      setInviteLinks((current) => ({ ...current, [student.email]: `${window.location.origin}/?convite=${code}` }));
+      setNotice(`Convite gerado para ${student.name}. Envie pelo WhatsApp somente para ele.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Erro ao gerar convite.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateDraft() {
+    if (!selectedStudent) return;
+    setBusy(true);
+    setError("");
+    try {
+      const recentFeedback = workouts
+        .filter((workout) => workout.studentId === selectedStudent.id && workout.feedback)
+        .map((workout) => workout.feedback)
+        .join(" | ");
+      const response = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ student: selectedStudent, feedbackNote: recentFeedback || undefined }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Não foi possível gerar o rascunho.");
+      setDraft(data.draft);
+      setNotice(data.configured ? "Rascunho revisado pela IA. Confira e aprove antes de publicar." : "Rascunho gerado pelas regras do método YesPlay. Confira e aprove antes de publicar.");
+      if (data.warning) setError(data.warning);
+    } catch (caught) {
+      setDraft(generateCycle({ student: selectedStudent }));
+      setError(caught instanceof Error ? caught.message : "IA indisponível; usei o gerador por regras.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveDraft() {
+    if (!draft || !selectedStudent) return;
+    const published = { ...draft, status: "publicado" as const };
+    setWorkouts((current) => [
+      ...current.filter((workout) => workout.studentId !== selectedStudent.id),
+      ...published.workouts,
+    ]);
+    setStudents((current) => current.map((student) => student.id === selectedStudent.id
+      ? { ...student, planned: published.workouts.length, completed: 0, adapted: 0 }
+      : student));
+    setDraft(null);
+    setNotice(`Ciclo publicado para ${selectedStudent.name}. O aluno já vê a semana 1 no app.`);
+    if (configured) {
+      const supabase = getSupabaseBrowserClient();
+      const { data: auth } = await supabase!.auth.getUser();
+      if (auth.user) {
+        const { data: cycle, error: cycleError } = await supabase!.from("training_cycles").insert({
+          student_id: selectedStudent.id, coach_id: auth.user.id,
+          title: `Ciclo de ${published.weeks} semanas`, goal: selectedStudent.goal,
+          weeks: published.weeks, starts_on: new Date().toISOString().slice(0, 10),
+          status: "published", source: published.source === "ia" ? "ia" : "regras-yesplay",
+          summary: published.summary, approved_at: new Date().toISOString(),
+        }).select("id").single();
+        if (cycleError || !cycle) {
+          setError(`Publicado na tela, mas não salvou no Supabase: ${cycleError?.message || "erro desconhecido"}`);
+        } else {
+          const { error: workoutsError } = await supabase!.from("workouts").insert(
+            published.workouts.map((workout) => ({
+              cycle_id: cycle.id, student_id: selectedStudent.id, week_number: workout.week,
+              weekday: workout.weekday, title: workout.title, workout_type: workout.type,
+              description: workout.description, planned_km: workout.distanceKm,
+            })),
+          );
+          if (workoutsError) setError(`Ciclo salvo, mas treinos não salvaram: ${workoutsError.message}`);
+        }
+      }
+    }
+  }
+
+  async function submitFeedback(event: FormEvent) {
+    event.preventDefault();
+    const workout = workouts.find((item) => item.id === feedback.workoutId)
+      || workouts.find((item) => item.studentId === currentStudent.id && item.status === "pendente");
+    if (!workout) {
+      setError("Nenhum treino pendente para registrar.");
+      return;
+    }
+    setWorkouts((current) => current.map((item) => item.id === workout.id ? {
+      ...item, status: feedback.status, actualKm: Number(feedback.actualKm) || undefined,
+      actualPace: feedback.pace || undefined, effort: feedback.effort,
+      pain: feedback.pain || undefined, feedback: feedback.comment || undefined,
+    } : item));
+    setStudents((current) => current.map((student) => {
+      if (student.id !== currentStudent.id) return student;
+      return {
+        ...student,
+        completed: student.completed + (feedback.status === "feito" ? 1 : 0),
+        adapted: student.adapted + (feedback.status === "adaptado" ? 1 : 0),
+        streak: feedback.status === "nao-feito" ? 0 : student.streak + 1,
+      };
+    }));
+    const kind: CoachAlert["kind"] = feedback.pain ? "dor" : feedback.status === "nao-feito" ? "treino-perdido" : "feedback";
+    setAlerts((current) => [{
+      id: `alerta-${Date.now()}`, studentName: currentStudent.name, kind,
+      message: feedback.pain || feedback.comment || `Treino ${statusLabel[feedback.status].toLowerCase()}, esforço ${feedback.effort}/10.`,
+      when: "agora", urgent: Boolean(feedback.pain),
+    }, ...current]);
+    if (configured) {
+      const supabase = getSupabaseBrowserClient();
+      const dbStatus = feedback.status === "feito" ? "done" : feedback.status === "adaptado" ? "adapted" : "missed";
+      const { error: feedbackError } = await supabase!.from("workout_feedback").upsert({
+        workout_id: workout.id,
+        student_id: currentStudent.id,
+        status: dbStatus,
+        actual_km: Number(feedback.actualKm.replace(",", ".")) || null,
+        effort: feedback.effort,
+        pain: feedback.pain || null,
+        comment: feedback.comment || null,
+      }, { onConflict: "workout_id" });
+      if (feedbackError) setError(`Feedback ficou na tela, mas não salvou no Supabase: ${feedbackError.message}`);
+      await supabase!.from("workouts").update({ status: dbStatus }).eq("id", workout.id);
+      const { data: studentRow } = await supabase!.from("students").select("coach_id").eq("id", currentStudent.id).maybeSingle();
+      if (studentRow?.coach_id) {
+        await supabase!.from("coach_notifications").insert({
+          coach_id: studentRow.coach_id,
+          student_id: currentStudent.id,
+          kind: feedback.pain ? "dor" : feedback.status === "nao-feito" ? "treino-perdido" : "feedback",
+          message: feedback.pain || feedback.comment || `Treino ${statusLabel[feedback.status].toLowerCase()}, esforço ${feedback.effort}/10.`,
+          urgent: Boolean(feedback.pain),
+        });
+      }
+    }
+    setNotice("Feedback enviado. O treinador foi notificado para ajustar o próximo treino.");
+    setFeedback({ ...feedback, actualKm: "", pace: "", pain: "", comment: "" });
+  }
+
+  async function sendWhatsApp(student: Student, text: string, template = "lembrete_mensalidade") {
+    setBusy(true);
+    try {
+      const response = await fetch("/api/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone: student.phone, template, fallbackText: text,
+          parameters: [student.name.replace(" (demo)", ""), `R$ ${MONTHLY_FEE},00`, "dia 10"],
+        }),
+      });
+      const data = await response.json();
+      if (data.sent) setNotice(`WhatsApp enviado para ${student.name}.`);
+      else if (data.fallbackUrl) {
+        window.open(data.fallbackUrl, "_blank", "noopener,noreferrer");
+        setNotice("WhatsApp oficial ainda não configurado: abri a mensagem pronta no wa.me.");
+      } else setError(data.message || "Não foi possível enviar.");
+    } catch {
+      setError("Não foi possível chamar o WhatsApp agora.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createPix(student: Student) {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/asaas/charge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentId: configured ? student.id : undefined,
+          customerId: student.asaasCustomerId,
+          name: student.name, email: student.email, phone: student.phone, cpf: student.cpf, amount: MONTHLY_FEE,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Não foi possível gerar o Pix.");
+      setNotice(`Pix gerado para ${student.name}. Código copia e cola: ${data.pixCopyPaste}`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Erro ao gerar Pix.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function simulatePayment() {
+    setStudents((current) => current.map((student) => student.id === currentStudent.id
+      ? { ...student, paymentStatus: "pago" }
+      : student));
+    setRole("student");
+    setView("semana");
+    setNotice("Pagamento simulado na demonstração: acesso liberado. No app real, quem libera é o webhook do Asaas.");
+  }
+
+  const navItems: { id: View; label: string }[] = role === "coach"
+    ? [
+        { id: "painel", label: "Painel" }, { id: "alunos", label: "Alunos" },
+        { id: "gerador", label: "Gerador de ciclo" }, { id: "pagamentos", label: "Pagamentos" },
+        { id: "alertas", label: `Alertas (${alerts.length})` }, { id: "ranking", label: "Ranking" },
+      ]
+    : role === "student"
+      ? [
+          { id: "semana", label: "Minha semana" }, { id: "evolucao", label: "Evolução" },
+          { id: "ranking", label: "Ranking" }, { id: "pagamento", label: "Mensalidade" },
+        ]
+      : [{ id: "pagamento", label: "Pagamento" }];
+
+  return (
+    <main className="shell">
+      <header className="topbar">
+        <div className="brand">
+          <Image src="/logo-yesplay.svg" alt="Logo YesPlay Runners" width={64} height={64} priority />
+          <div>
+            <h1>YesPlay Runners</h1>
+            <p>Treinos, evolução e mensalidade em um só lugar.</p>
+          </div>
+        </div>
+        <span className="demo-badge">{configured ? "Ambiente configurado" : "Demonstração local"}</span>
+      </header>
+
+      {notice && <p className="notice success" role="status">{notice}</p>}
+      {error && <p className="notice error" role="alert">{error}</p>}
+
+      {!role && (
+        <section className="hero" aria-labelledby="titulo-login">
+          <div>
+            <p className="workout-day">Assessoria de corrida</p>
+            <h2 id="titulo-login">Sua planilha, sua evolução, <span>seu próximo nível.</span></h2>
+            <p>
+              O treinador monta ciclos de 3, 4 ou 5 dias com ajuda da IA e aprovação manual.
+              O aluno registra cada treino, acompanha o pace e disputa o ranking de adesão.
+            </p>
+            {configured ? (
+              <>
+                <div className="actions" role="tablist" aria-label="Tipo de acesso">
+                  <button type="button" className={authMode === "login" ? "btn primary small" : "btn small"} onClick={() => setAuthMode("login")}>Entrar</button>
+                  <button type="button" className={authMode === "coach-signup" ? "btn primary small" : "btn small"} onClick={() => setAuthMode("coach-signup")}>Criar conta do treinador</button>
+                  <button type="button" className={authMode === "student-invite" ? "btn primary small" : "btn small"} onClick={() => setAuthMode("student-invite")}>Tenho convite de aluno</button>
+                </div>
+                <form className="form" onSubmit={authMode === "login" ? login : signup} style={{ marginTop: 16 }}>
+                  {authMode !== "login" && (
+                    <>
+                      <label>Nome completo<input required value={signupName} onChange={(event) => setSignupName(event.target.value)} autoComplete="name" /></label>
+                      <label>WhatsApp com DDI/DDD<input value={signupPhone} onChange={(event) => setSignupPhone(event.target.value)} autoComplete="tel" /></label>
+                    </>
+                  )}
+                  {authMode === "student-invite" && (
+                    <label>Código do convite<input required value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} /></label>
+                  )}
+                  <label>E-mail<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" /></label>
+                  <label>Senha<input type="password" required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "login" ? "current-password" : "new-password"} /></label>
+                  <button className="btn primary" disabled={busy}>
+                    {busy ? "Aguarde..." : authMode === "login" ? "Entrar" : authMode === "coach-signup" ? "Criar conta do treinador" : "Criar minha conta de aluno"}
+                  </button>
+                  <p className="muted">
+                    {authMode === "coach-signup"
+                      ? "Somente o primeiro cadastro nasce como treinador. Depois disso, novos usuários entram como alunos por convite."
+                      : authMode === "student-invite"
+                        ? "Use o mesmo e-mail que o treinador cadastrou. O convite vincula seu login à sua planilha."
+                        : "Treinador e alunos usam o mesmo login; o app abre a área certa pelo perfil."}
+                  </p>
+                </form>
+              </>
+            ) : (
+              <>
+                <p className="notice">
+                  <strong>Modo demonstração:</strong> nenhum dado real é usado. Os alunos abaixo são fictícios e
+                  servem para o Jefferson navegar antes de criar as contas externas.
+                </p>
+                <div className="actions">
+                  <button className="btn primary" onClick={() => enterDemo("coach")}>Entrar como treinador (demo)</button>
+                  <button className="btn blue" onClick={() => enterDemo("student")}>Entrar como aluno (demo)</button>
+                  <button className="btn" onClick={() => enterDemo("blocked")}>Ver aluno bloqueado</button>
+                </div>
+              </>
+            )}
+          </div>
+          <Image src="/logo-yesplay.svg" alt="Corredor da YesPlay Runners em azul e amarelo" width={520} height={520} priority />
+        </section>
+      )}
+
+      {role && (
+        <>
+          <nav className="nav" aria-label="Navegação principal">
+            {navItems.map((item) => (
+              <button key={item.id} aria-current={view === item.id ? "page" : undefined} onClick={() => setView(item.id)}>
+                {item.label}
+              </button>
+            ))}
+            <button onClick={() => { setRole(null); setNotice(""); }}>Sair</button>
+          </nav>
+
+          {view === "painel" && role === "coach" && (
+            <section className="grid" aria-labelledby="titulo-painel">
+              <div className="grid cards">
+                <article className="card"><p className="muted">Alunos cadastrados</p><p className="metric yellow">{students.length}</p><p className="muted">Meta inicial: 50 alunos</p></article>
+                <article className="card"><p className="muted">Mensalidades pagas</p><p className="metric blue">{paidCount}</p><p className="muted">R$ {MONTHLY_FEE},00 por aluno, vence dia 10</p></article>
+                <article className="card"><p className="muted">Atrasados ou bloqueados</p><p className="metric">{overdueCount}</p><p className="muted">{todayBilling.label}</p></article>
+                <article className="card"><p className="muted">Alertas recentes</p><p className="metric yellow">{alerts.length}</p><p className="muted">Feedback, dor, evolução e atraso</p></article>
+              </div>
+              <div className="grid two">
+                <article className="card">
+                  <h2 id="titulo-painel">Quem precisa de atenção</h2>
+                  <div className="list">
+                    {alerts.slice(0, 4).map((alert) => (
+                      <div className="row" key={alert.id}>
+                        <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p></div>
+                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                      </div>
+                    ))}
+                    {!alerts.length && <p className="muted">Nenhum alerta no momento.</p>}
+                  </div>
+                </article>
+                <article className="card">
+                  <h2>Ranking de adesão</h2>
+                  <div className="list">
+                    {ranking.slice(0, 5).map((student) => (
+                      <div className="row" key={student.id}>
+                        <span className="rank-number">{student.position}º</span>
+                        <div style={{ flex: 1 }}><h3>{student.name}</h3><div className="progress"><span style={{ width: `${student.adherence}%` }} /></div></div>
+                        <strong>{student.adherence}%</strong>
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              </div>
+            </section>
+          )}
+
+          {view === "alunos" && role === "coach" && (
+            <section className="grid two" aria-labelledby="titulo-alunos">
+              <article className="card">
+                <h2 id="titulo-alunos">{editingId ? "Editar aluno" : "Cadastrar aluno"}</h2>
+                <form className="form" onSubmit={saveStudent}>
+                  <label>Nome<input required value={studentForm.name} onChange={(e) => setStudentForm({ ...studentForm, name: e.target.value })} /></label>
+                  <div className="form-row">
+                    <label>E-mail<input type="email" required value={studentForm.email} onChange={(e) => setStudentForm({ ...studentForm, email: e.target.value })} /></label>
+                    <label>WhatsApp com DDI/DDD<input required inputMode="tel" placeholder="5551999999999" value={studentForm.phone} onChange={(e) => setStudentForm({ ...studentForm, phone: e.target.value })} /></label>
+                    <label>CPF para cobrança Pix<input inputMode="numeric" placeholder="Somente números" value={studentForm.cpf} onChange={(e) => setStudentForm({ ...studentForm, cpf: e.target.value })} /></label>
+                  </div>
+                  <div className="form-row">
+                    <label>Frequência
+                      <select value={studentForm.frequency} onChange={(e) => setStudentForm({ ...studentForm, frequency: Number(e.target.value) as Frequency })}>
+                        <option value={3}>3 dias</option><option value={4}>4 dias</option><option value={5}>5 dias</option>
+                      </select>
+                    </label>
+                    <label>Nível
+                      <select value={studentForm.level} onChange={(e) => setStudentForm({ ...studentForm, level: e.target.value as Student["level"] })}>
+                        <option>iniciante</option><option>intermediário</option><option>avançado</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label>Objetivo<input required placeholder="Ex.: baixar o pace nos 10 km" value={studentForm.goal} onChange={(e) => setStudentForm({ ...studentForm, goal: e.target.value })} /></label>
+                  <fieldset className="form" style={{ border: 0, padding: 0, margin: 0 }}>
+                    <legend><strong>Zonas de pace individualizadas</strong></legend>
+                    <div className="form-row">
+                      {(["z1", "z2", "z3", "z4", "z5"] as const).map((zone) => (
+                        <label key={zone}>{zone.toUpperCase()}<input required value={studentForm[zone]} onChange={(e) => setStudentForm({ ...studentForm, [zone]: e.target.value })} /></label>
+                      ))}
+                    </div>
+                  </fieldset>
+                  <button className="btn primary">{editingId ? "Salvar alterações" : "Cadastrar aluno"}</button>
+                  {editingId && <button type="button" className="btn" onClick={() => setEditingId(null)}>Cancelar edição</button>}
+                </form>
+                <hr style={{ borderColor: "var(--border)", margin: "22px 0" }} />
+                <h3>Importar os 50 alunos por CSV</h3>
+                <p className="muted">
+                  Baixe o modelo, preencha uma linha por aluno e importe. O app confere e-mail,
+                  WhatsApp e frequência antes de gravar{configured ? " no Supabase e gerar convites" : " na demonstração"}.
+                </p>
+                <div className="actions">
+                  <a className="btn small" href="/modelo-importacao-alunos.csv" download>Baixar modelo CSV</a>
+                </div>
+                <div className="form" style={{ marginTop: 14 }}>
+                  <label>Arquivo CSV dos alunos
+                    <input type="file" accept=".csv,text/csv" onChange={(event) => handleCsvFile(event.target.files?.[0])} />
+                  </label>
+                </div>
+                {csvPreview && (
+                  <div className="notice" style={{ marginTop: 14 }}>
+                    <strong>Prévia:</strong> {csvPreview.students.length} aluno(s) válido(s).
+                    {csvPreview.errors.length > 0 && <p>{csvPreview.errors.join(" ")}</p>}
+                    <div className="list" style={{ marginTop: 10 }}>
+                      {csvPreview.students.slice(0, 8).map((student) => (
+                        <div className="row" key={student.email}>
+                          <span>{student.name}</span><span>{student.frequency} dias · {student.email}</span>
+                        </div>
+                      ))}
+                      {csvPreview.students.length > 8 && <p className="muted">E mais {csvPreview.students.length - 8} aluno(s).</p>}
+                    </div>
+                    <div className="actions">
+                      <button className="btn primary small" disabled={busy || !csvPreview.students.length} onClick={importCsvStudents}>
+                        {busy ? "Importando..." : "Confirmar importação"}
+                      </button>
+                      <button className="btn small" onClick={() => setCsvPreview(null)}>Cancelar</button>
+                    </div>
+                  </div>
+                )}
+              </article>
+              <article className="card">
+                <h2>Alunos</h2>
+                <div className="list">
+                  {students.map((student) => (
+                    <div className="row" key={student.id}>
+                      <div>
+                        <h3>{student.name}</h3>
+                        <p className="muted">{student.frequency} dias/semana · {student.level} · {student.goal}</p>
+                        <p className="muted">Adesão: {adherence(student)}% · sequência de {student.streak} treinos</p>
+                      </div>
+                      <div className="actions">
+                        <span className={`pill ${student.paymentStatus}`}>{paymentLabel[student.paymentStatus]}</span>
+                        <button className="btn small" onClick={() => editStudent(student)}>Editar</button>
+                        <button className="btn small" disabled={busy} onClick={() => createInvite(student)}>Gerar convite</button>
+                        <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Montar ciclo</button>
+                        {inviteLinks[student.email] && (
+                          <span className="muted" style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>
+                            Convite: <a href={inviteLinks[student.email]}>{inviteLinks[student.email]}</a>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {!students.length && <p className="muted">Nenhum aluno cadastrado ainda.</p>}
+                </div>
+              </article>
+            </section>
+          )}
+
+          {view === "gerador" && role === "coach" && selectedStudent && (
+            <section className="grid" aria-labelledby="titulo-gerador">
+              <article className="card">
+                <h2 id="titulo-gerador">Gerador de ciclo com aprovação do treinador</h2>
+                <p className="muted">
+                  A IA ou o gerador por regras cria somente um rascunho a partir do modelo de {selectedStudent.frequency} dias,
+                  das zonas e do feedback recente. Nada é publicado sem você revisar e aprovar.
+                </p>
+                <div className="form">
+                  <label>Aluno
+                    <select value={selectedStudent.id} onChange={(e) => { setSelectedStudentId(e.target.value); setDraft(null); }}>
+                      {students.map((student) => <option key={student.id} value={student.id}>{student.name} — {student.frequency} dias</option>)}
+                    </select>
+                  </label>
+                  <div className="actions">
+                    <button className="btn primary" disabled={busy} onClick={generateDraft}>{busy ? "Gerando..." : "Gerar rascunho do ciclo"}</button>
+                    {draft && <button className="btn blue" onClick={approveDraft}>Aprovar e publicar</button>}
+                    {draft && <button className="btn danger" onClick={() => setDraft(null)}>Descartar rascunho</button>}
+                  </div>
+                </div>
+              </article>
+              {draft ? (
+                <article className="card">
+                  <h2>Rascunho editável — {draft.weeks} semanas</h2>
+                  <label className="form">Resumo do ciclo
+                    <textarea value={draft.summary} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} />
+                  </label>
+                  <div className="list" style={{ marginTop: 16 }}>
+                    {draft.workouts.map((workout) => (
+                      <div className="row" key={workout.id}>
+                        <div style={{ flex: 1 }}>
+                          <p className="workout-day">Semana {workout.week} · {workout.weekday}</p>
+                          <h3>{workout.title} · {workout.distanceKm} km</h3>
+                          <label className="form">Descrição
+                            <textarea value={workout.description} onChange={(e) => setDraft({
+                              ...draft,
+                              workouts: draft.workouts.map((item) => item.id === workout.id ? { ...item, description: e.target.value } : item),
+                            })} />
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              ) : (
+                <article className="card"><h2>Nenhum rascunho aberto</h2><p className="muted">Escolha o aluno e gere o ciclo. Você poderá editar cada treino antes de publicar.</p></article>
+              )}
+            </section>
+          )}
+
+          {view === "pagamentos" && role === "coach" && (
+            <section className="grid" aria-labelledby="titulo-pagamentos">
+              <article className="card">
+                <h2 id="titulo-pagamentos">Mensalidade Pix — R$ {MONTHLY_FEE},00</h2>
+                <p className="muted">
+                  Recebimento no CPF, com cobrança Pix nova todo mês. Avisos no WhatsApp nos dias 5, 10, 13, 17 e 24.
+                  Quem não pagar fica bloqueado no dia 25 e é liberado automaticamente pelo webhook do Asaas.
+                </p>
+                <div className="list">
+                  {students.map((student) => (
+                    <div className="row" key={student.id}>
+                      <div><h3>{student.name}</h3><p className="muted">Vencimento dia 10 · {student.email}</p></div>
+                      <div className="actions">
+                        <span className={`pill ${student.paymentStatus}`}>{paymentLabel[student.paymentStatus]}</span>
+                        <button className="btn small" disabled={busy} onClick={() => createPix(student)}>Gerar Pix</button>
+                        <button className="btn small blue" disabled={busy} onClick={() => sendWhatsApp(student,
+                          `Olá, ${student.name.replace(" (demo)", "")}! Sua mensalidade da YesPlay Runners é R$ ${MONTHLY_FEE},00 e vence dia 10. Pague pelo Pix enviado no app para manter seu acesso liberado.`)}>
+                          Avisar no WhatsApp
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </article>
+            </section>
+          )}
+
+          {view === "alertas" && role === "coach" && (
+            <section className="card" aria-labelledby="titulo-alertas">
+              <h2 id="titulo-alertas">Notificações para o treinador</h2>
+              <div className="list">
+                {alerts.map((alert) => (
+                  <div className="row" key={alert.id}>
+                    <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
+                    <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                  </div>
+                ))}
+                {!alerts.length && <p className="muted">Nenhuma notificação.</p>}
+              </div>
+            </section>
+          )}
+
+          {view === "semana" && role === "student" && currentStudent && (
+            <section className="grid two" aria-labelledby="titulo-semana">
+              <article className="card">
+                <h2 id="titulo-semana">Minha semana</h2>
+                <p className="muted">{currentStudent.name} · {currentStudent.frequency} dias/semana · objetivo: {currentStudent.goal}</p>
+                <div className="list">
+                  {workouts.filter((workout) => workout.studentId === currentStudent.id && workout.week === 1).map((workout) => (
+                    <div className="row" key={workout.id}>
+                      <div>
+                        <p className="workout-day">{workout.weekday}</p>
+                        <h3>{workout.title} · {workout.distanceKm} km</h3>
+                        <p className="muted">{workout.description}</p>
+                        {workout.feedback && <p className="muted">Seu feedback: {workout.feedback}</p>}
+                      </div>
+                      <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
+                    </div>
+                  ))}
+                  {!workouts.some((workout) => workout.studentId === currentStudent.id) && (
+                    <p className="muted">Seu treinador ainda não publicou o ciclo desta semana.</p>
+                  )}
+                </div>
+              </article>
+              <article className="card">
+                <h2>Como foi o treino?</h2>
+                <form className="form" onSubmit={submitFeedback}>
+                  <label>Treino
+                    <select value={feedback.workoutId} onChange={(e) => setFeedback({ ...feedback, workoutId: e.target.value })}>
+                      <option value="">Próximo treino pendente</option>
+                      {workouts.filter((workout) => workout.studentId === currentStudent.id && workout.week === 1).map((workout) => (
+                        <option key={workout.id} value={workout.id}>{workout.weekday} — {workout.title}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>Resultado
+                    <select value={feedback.status} onChange={(e) => setFeedback({ ...feedback, status: e.target.value as WorkoutStatus })}>
+                      <option value="feito">Feito</option><option value="adaptado">Adaptado</option><option value="nao-feito">Não feito</option>
+                    </select>
+                  </label>
+                  <div className="form-row">
+                    <label>Distância real (km)<input inputMode="decimal" placeholder="8,2" value={feedback.actualKm} onChange={(e) => setFeedback({ ...feedback, actualKm: e.target.value })} /></label>
+                    <label>Pace médio<input placeholder="5'12/km" value={feedback.pace} onChange={(e) => setFeedback({ ...feedback, pace: e.target.value })} /></label>
+                  </div>
+                  <label>Esforço percebido: {feedback.effort}/10
+                    <input type="range" min="1" max="10" value={feedback.effort} onChange={(e) => setFeedback({ ...feedback, effort: Number(e.target.value) })} />
+                  </label>
+                  <label>Dor ou desconforto<input placeholder="Ex.: joelho direito leve" value={feedback.pain} onChange={(e) => setFeedback({ ...feedback, pain: e.target.value })} /></label>
+                  <label>Comentário<textarea placeholder="Conta como foi, o que sentiu e se precisou adaptar." value={feedback.comment} onChange={(e) => setFeedback({ ...feedback, comment: e.target.value })} /></label>
+                  <button className="btn primary">Enviar feedback ao treinador</button>
+                </form>
+              </article>
+            </section>
+          )}
+
+          {view === "evolucao" && role === "student" && currentStudent && (
+            <section className="grid two" aria-labelledby="titulo-evolucao">
+              <article className="card">
+                <h2 id="titulo-evolucao">Volume semanal</h2>
+                {currentStudent.weeklyKm.length ? (
+                  <div className="bars" aria-label="Gráfico de quilômetros por semana">
+                    {currentStudent.weeklyKm.map((km, index) => (
+                      <div className="bar-wrap" key={index}>
+                        <strong>{km} km</strong>
+                        <div className="bar" style={{ height: `${Math.max(18, km * 2.4)}px` }} />
+                        <span>Semana {index + 1}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : <p className="muted">Ainda não há volume registrado.</p>}
+              </article>
+              <article className="card">
+                <h2>Evolução do pace</h2>
+                <div className="list">
+                  {currentStudent.paceHistory.map((pace, index) => (
+                    <div className="row" key={index}><span>Registro {index + 1}</span><strong>{formatPace(pace)}</strong></div>
+                  ))}
+                  {!currentStudent.paceHistory.length && <p className="muted">Registre treinos e simulados para ver a evolução.</p>}
+                </div>
+                <p className="muted">Adesão atual: <strong>{adherence(currentStudent)}%</strong> da planilha cumprida.</p>
+                <h3>Metas por distância</h3>
+                <div className="list">
+                  {currentStudent.targets.map((target) => (
+                    <div className="row" key={target.distance}><span>{target.distance}</span><strong>{target.pace}/km</strong></div>
+                  ))}
+                </div>
+              </article>
+            </section>
+          )}
+
+          {view === "ranking" && role !== "blocked" && (
+            <section className="card" aria-labelledby="titulo-ranking">
+              <h2 id="titulo-ranking">Ranking YesPlay Runners</h2>
+              <p className="muted">Todos juntos, pelo percentual da planilha cumprida. Treino adaptado vale metade; sequência desempata.</p>
+              <div className="list">
+                {ranking.map((student) => (
+                  <div className="row" key={student.id}>
+                    <span className="rank-number">{student.position}º</span>
+                    <div style={{ flex: 1 }}>
+                      <h3>{student.name}</h3>
+                      <p className="muted">{student.completed} feitos · {student.adapted} adaptados · sequência de {student.streak}</p>
+                      <div className="progress"><span style={{ width: `${student.adherence}%` }} /></div>
+                    </div>
+                    <strong>{student.adherence}%</strong>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {view === "pagamento" && currentStudent && (
+            <section className="grid two" aria-labelledby="titulo-pagamento">
+              <article className="card">
+                <p className="workout-day">{role === "blocked" ? "Acesso bloqueado" : "Mensalidade"}</p>
+                <h2 id="titulo-pagamento">R$ {MONTHLY_FEE},00 via Pix</h2>
+                <p className="muted">
+                  {role === "blocked"
+                    ? "Sua mensalidade venceu dia 10 e o acesso foi bloqueado no dia 25. Pague o Pix para liberar treinos, evolução e ranking automaticamente."
+                    : "Sua mensalidade vence dia 10. Avisamos no WhatsApp nos dias 5, 10, 13, 17 e 24; o bloqueio acontece no dia 25."}
+                </p>
+                <p><span className={`pill ${currentStudent.paymentStatus}`}>{paymentLabel[currentStudent.paymentStatus]}</span></p>
+                <div className="actions">
+                  <button className="btn primary" disabled={busy} onClick={() => createPix(currentStudent)}>Gerar Pix do mês</button>
+                  <button className="btn blue" disabled={busy} onClick={() => sendWhatsApp(currentStudent,
+                    `Olá! Preciso do Pix da mensalidade YesPlay Runners de R$ ${MONTHLY_FEE},00 para liberar meu acesso.`)}>
+                    Pedir ajuda no WhatsApp
+                  </button>
+                  {!configured && role === "blocked" && (
+                    <button className="btn" onClick={simulatePayment}>Simular pagamento confirmado (demo)</button>
+                  )}
+                </div>
+              </article>
+              <article className="card">
+                <h2>Como funciona</h2>
+                <div className="list">
+                  {["Dia 5: lembrete no WhatsApp", "Dia 10: vencimento", "Dias 13 e 17: avisos de atraso", "Dia 24: último aviso", "Dia 25: bloqueio até pagar"].map((item) => (
+                    <div className="row" key={item}><span>{item}</span></div>
+                  ))}
+                </div>
+                <p className="muted">No ambiente real, a confirmação chega pelo webhook do Asaas e o acesso é liberado sem o treinador precisar conferir comprovante.</p>
+              </article>
+            </section>
+          )}
+        </>
+      )}
+
+      <footer className="footer">
+        YesPlay Runners · PWA instalável · {configured ? "dados no Supabase quando o login é usado" : "demonstração local com dados fictícios"}
+      </footer>
+    </main>
+  );
+}

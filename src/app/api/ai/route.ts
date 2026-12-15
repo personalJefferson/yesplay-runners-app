@@ -1,0 +1,71 @@
+import { NextResponse } from "next/server";
+import { generateCycle, type Student } from "@/lib/domain";
+
+export const runtime = "nodejs";
+
+/**
+ * Gera apenas um RASCUNHO. A publicação continua dependendo da aprovação do treinador.
+ * Sem OPENAI_API_KEY, usa o gerador determinístico baseado no método YesPlay.
+ */
+export async function POST(request: Request) {
+  const body = await request.json().catch(() => null);
+  const student = body?.student as Student | undefined;
+  if (!student?.id || !student?.zones) {
+    return NextResponse.json({ message: "Informe o aluno com frequência, objetivo e zonas." }, { status: 400 });
+  }
+
+  const fallback = generateCycle({
+    student,
+    weeks: body.weeks === 4 || body.weeks === 5 ? body.weeks : undefined,
+    longKm: typeof body.longKm === "number" ? body.longKm : undefined,
+    feedbackNote: typeof body.feedbackNote === "string" ? body.feedbackNote : undefined,
+  });
+
+  if (!process.env.OPENAI_API_KEY) {
+    return NextResponse.json({ configured: false, draft: fallback });
+  }
+
+  try {
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
+        temperature: 0.3,
+        messages: [
+          {
+            role: "system",
+            content:
+              "Você ajuda um treinador de corrida brasileiro. Revise o rascunho sem mudar a estrutura semanal, " +
+              "as zonas nem os dias. Responda somente com um resumo curto em pt-BR e alertas de segurança. " +
+              "Nunca aprove nem publique o treino: o treinador decide.",
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              aluno: { frequencia: student.frequency, objetivo: student.goal, zonas: student.zones, metas: student.targets },
+              feedbackRecente: body.feedbackNote || null,
+              rascunho: fallback,
+            }),
+          },
+        ],
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data?.error?.message || "Falha na IA.");
+    const review = data?.choices?.[0]?.message?.content as string | undefined;
+    return NextResponse.json({
+      configured: true,
+      draft: { ...fallback, source: "ia", summary: `${fallback.summary}\n\nRevisão da IA: ${review || "sem observações."}` },
+    });
+  } catch (error) {
+    return NextResponse.json({
+      configured: true,
+      draft: fallback,
+      warning: error instanceof Error ? error.message : "IA indisponível; rascunho por regras entregue.",
+    });
+  }
+}

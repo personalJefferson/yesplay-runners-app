@@ -1,0 +1,10 @@
+node_modules/
+.next/
+.env*.local
+.env
+*.log
+.DS_Store
+coverage/
+tsconfig.tsbuildinfo
+# Logo original binaria; a versao usada pelo app e logo-yesplay.svg
+public/logo-yesplay.png

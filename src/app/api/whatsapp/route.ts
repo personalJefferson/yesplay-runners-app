@@ -1,0 +1,52 @@
+import { NextResponse } from "next/server";
+
+export const runtime = "nodejs";
+
+interface WhatsAppBody {
+  phone?: string;
+  template?: string;
+  parameters?: string[];
+  fallbackText?: string;
+}
+
+/**
+ * Envia template pela API oficial do WhatsApp quando configurada.
+ * Sem credenciais, devolve um link wa.me pronto para o treinador tocar e enviar.
+ */
+export async function POST(request: Request) {
+  const body = (await request.json().catch(() => ({}))) as WhatsAppBody;
+  const phone = (body.phone || process.env.WHATSAPP_FALLBACK_NUMBER || "").replace(/\D/g, "");
+  if (!phone) return NextResponse.json({ message: "Informe o telefone com DDI e DDD." }, { status: 400 });
+
+  const fallbackUrl = `https://wa.me/${phone}?text=${encodeURIComponent(body.fallbackText || "Olá! Mensagem da YesPlay Runners.")}`;
+  const token = process.env.WHATSAPP_ACCESS_TOKEN;
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  if (!token || !phoneNumberId) {
+    return NextResponse.json({ configured: false, sent: false, fallbackUrl });
+  }
+
+  const response = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      to: phone,
+      type: "template",
+      template: {
+        name: body.template || process.env.WHATSAPP_TEMPLATE_BILLING || "lembrete_mensalidade",
+        language: { code: "pt_BR" },
+        components: body.parameters?.length
+          ? [{ type: "body", parameters: body.parameters.map((text) => ({ type: "text", text })) }]
+          : undefined,
+      },
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return NextResponse.json(
+      { configured: true, sent: false, fallbackUrl, message: data?.error?.message || "Falha no WhatsApp." },
+      { status: 502 },
+    );
+  }
+  return NextResponse.json({ configured: true, sent: true, messageId: data?.messages?.[0]?.id });
+}

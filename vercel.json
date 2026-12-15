@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","crons":[{"path":"/api/cron/billing","schedule":"0 12 * * *"}],"framework":"nextjs"}
