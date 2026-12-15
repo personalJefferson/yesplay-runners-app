@@ -49,11 +49,11 @@ export default function Home() {
   const configured = isSupabaseConfigured();
   const [role, setRole] = useState<Role>(null);
   const [view, setView] = useState<View>("painel");
-  const [students, setStudents] = useState<Student[]>(demoStudents);
-  const [workouts, setWorkouts] = useState<Workout[]>(() => initialWorkouts(demoStudents));
-  const [alerts, setAlerts] = useState<CoachAlert[]>(demoAlerts);
-  const [selectedStudentId, setSelectedStudentId] = useState(demoStudents[0].id);
-  const [currentStudentId, setCurrentStudentId] = useState(demoStudents[0].id);
+  const [students, setStudents] = useState<Student[]>(configured ? [] : demoStudents);
+  const [workouts, setWorkouts] = useState<Workout[]>(() => configured ? [] : initialWorkouts(demoStudents));
+  const [alerts, setAlerts] = useState<CoachAlert[]>(configured ? [] : demoAlerts);
+  const [selectedStudentId, setSelectedStudentId] = useState(configured ? "" : demoStudents[0].id);
+  const [currentStudentId, setCurrentStudentId] = useState(configured ? "" : demoStudents[0].id);
   const [draft, setDraft] = useState<CycleDraft | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -147,6 +147,7 @@ export default function Home() {
       if (profile.access_status === "blocked") {
         setRole("blocked");
         setView("pagamento");
+        await loadStudentsFromSupabase(data.user.id);
       } else if (profile.role === "coach") {
         setRole("coach");
         setView("painel");
@@ -211,16 +212,19 @@ export default function Home() {
     if (profileId) query = query.eq("profile_id", profileId);
     const { data, error: loadError } = await query;
     if (loadError) {
+      setStudents([]); setWorkouts([]); setAlerts([]);
       setError(`Login feito, mas não consegui carregar alunos: ${loadError.message}`);
       return;
     }
     if (!data?.length) {
+      setStudents([]); setWorkouts([]); setAlerts([]);
+      setSelectedStudentId(""); setCurrentStudentId("");
       setNotice("Login feito. Ainda não há alunos cadastrados no Supabase.");
       return;
     }
     const studentIds = data.map((row) => row.id);
     const referenceMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-01`;
-    const [{ data: paymentRows }, { data: workoutRows }] = await Promise.all([
+    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult] = await Promise.all([
       supabase.from("payments").select("student_id, status").eq("reference_month", referenceMonth).in("student_id", studentIds),
       supabase
         .from("workouts")
@@ -228,22 +232,44 @@ export default function Home() {
         .in("student_id", studentIds)
         .eq("training_cycles.status", "published")
         .order("week_number"),
+      supabase
+        .from("workout_feedback")
+        .select("workout_id, student_id, status, actual_km, avg_pace_seconds, effort, pain, comment, created_at")
+        .in("student_id", studentIds)
+        .order("created_at", { ascending: false }),
+      profileId
+        ? Promise.resolve({ data: [] as never[] })
+        : supabase
+            .from("coach_notifications")
+            .select("id, student_id, kind, message, urgent, created_at")
+            .order("created_at", { ascending: false })
+            .limit(100),
     ]);
     const paymentByStudent = new Map((paymentRows || []).map((row) => [row.student_id, row.status]));
     const statusMap: Record<string, WorkoutStatus> = {
       pending: "pendente", done: "feito", adapted: "adaptado", missed: "nao-feito",
     };
-    const loadedWorkouts: Workout[] = (workoutRows || []).map((row) => ({
-      id: row.id,
-      studentId: row.student_id,
-      week: row.week_number,
-      weekday: row.weekday,
-      title: row.title,
-      type: row.workout_type,
-      description: row.description,
-      distanceKm: Number(row.planned_km || 0),
-      status: statusMap[row.status] || "pendente",
-    }));
+    const feedbackByWorkout = new Map((feedbackRows || []).map((row) => [row.workout_id, row]));
+    const loadedWorkouts: Workout[] = (workoutRows || []).map((row) => {
+      const fb = feedbackByWorkout.get(row.id);
+      const paceSeconds = fb?.avg_pace_seconds ? Number(fb.avg_pace_seconds) : 0;
+      return {
+        id: row.id,
+        studentId: row.student_id,
+        week: row.week_number,
+        weekday: row.weekday,
+        title: row.title,
+        type: row.workout_type,
+        description: row.description,
+        distanceKm: Number(row.planned_km || 0),
+        status: (fb && statusMap[fb.status]) || statusMap[row.status] || "pendente",
+        feedback: fb?.comment || undefined,
+        effort: fb?.effort ?? undefined,
+        pain: fb?.pain || undefined,
+        actualKm: fb?.actual_km != null ? Number(fb.actual_km) : undefined,
+        actualPace: paceSeconds ? `${Math.floor(paceSeconds / 60)}'${String(paceSeconds % 60).padStart(2, "0")}/km` : undefined,
+      };
+    });
     const mapped: Student[] = data.map((row) => {
       const own = loadedWorkouts.filter((workout) => workout.studentId === row.id);
       const paymentStatus = paymentByStudent.get(row.id);
@@ -258,16 +284,42 @@ export default function Home() {
         goal: row.goal || "",
         level: row.level || "intermediário",
         paymentStatus: paymentStatus === "paid" ? "pago" : paymentStatus === "blocked" ? "bloqueado" : paymentStatus === "overdue" ? "atrasado" : "pendente",
-        zones: row.zones?.Z1 ? row.zones : demoStudents[0].zones,
+        zones: row.zones?.Z1 ? row.zones : {
+          Z1: { pace: "—", use: "Aquecimento e recuperação" }, Z2: { pace: "—", use: "Base aeróbica" },
+          Z3: { pace: "—", use: "Moderado" }, Z4: { pace: "—", use: "Limiar" }, Z5: { pace: "—", use: "Velocidade" },
+        },
         targets: Array.isArray(row.targets) ? row.targets : [],
         planned: own.length,
         completed: own.filter((workout) => workout.status === "feito").length,
         adapted: own.filter((workout) => workout.status === "adaptado").length,
-        streak: 0,
-        weeklyKm: [],
-        paceHistory: [],
+        streak: (() => {
+          let streak = 0;
+          for (const fb of (feedbackRows || []).filter((item) => item.student_id === row.id)) {
+            if (fb.status === "missed") break;
+            streak += 1;
+          }
+          return streak;
+        })(),
+        weeklyKm: [...new Set(own.map((workout) => workout.week))].sort((a, b) => a - b)
+          .map((week) => own.filter((workout) => workout.week === week)
+            .reduce((sum, workout) => sum + (workout.actualKm || 0), 0))
+          .filter((km) => km > 0),
+        paceHistory: (feedbackRows || [])
+          .filter((item) => item.student_id === row.id && item.avg_pace_seconds)
+          .map((item) => Number(item.avg_pace_seconds))
+          .reverse(),
       };
     });
+    const nameByStudent = new Map(data.map((row) => [row.id, row.full_name]));
+    setAlerts(((notificationResult.data || []) as { id: string; student_id: string | null; kind: string; message: string; urgent: boolean; created_at: string }[])
+      .map((row) => ({
+        id: row.id,
+        studentName: (row.student_id && nameByStudent.get(row.student_id)) || "Aluno",
+        kind: row.kind as CoachAlert["kind"],
+        message: row.message,
+        when: new Date(row.created_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+        urgent: Boolean(row.urgent),
+      })));
     setWorkouts(loadedWorkouts);
     setStudents(mapped);
     setSelectedStudentId(mapped[0].id);
@@ -521,9 +573,9 @@ export default function Home() {
       if (student.id !== currentStudent.id) return student;
       return {
         ...student,
-        completed: student.completed + (feedback.status === "feito" ? 1 : 0),
-        adapted: student.adapted + (feedback.status === "adaptado" ? 1 : 0),
-        streak: feedback.status === "nao-feito" ? 0 : student.streak + 1,
+        completed: student.completed + (workout.status === "pendente" && feedback.status === "feito" ? 1 : 0),
+        adapted: student.adapted + (workout.status === "pendente" && feedback.status === "adaptado" ? 1 : 0),
+        streak: feedback.status === "nao-feito" ? 0 : workout.status === "pendente" ? student.streak + 1 : student.streak,
       };
     }));
     const kind: CoachAlert["kind"] = feedback.pain ? "dor" : feedback.status === "nao-feito" ? "treino-perdido" : "feedback";
@@ -712,7 +764,14 @@ export default function Home() {
                 {item.label}
               </button>
             ))}
-            <button onClick={() => { setRole(null); setNotice(""); }}>Sair</button>
+            <button onClick={async () => {
+              if (configured) {
+                await getSupabaseBrowserClient()?.auth.signOut();
+                setStudents([]); setWorkouts([]); setAlerts([]); setDraft(null);
+                setSelectedStudentId(""); setCurrentStudentId("");
+              }
+              setRole(null); setNotice(""); setError("");
+            }}>Sair</button>
           </nav>
 
           {view === "painel" && role === "coach" && (
@@ -923,6 +982,7 @@ export default function Home() {
                       </div>
                     </div>
                   ))}
+                  {!students.length && <p className="muted">Nenhum aluno cadastrado ainda.</p>}
                 </div>
               </article>
             </section>
@@ -1047,6 +1107,7 @@ export default function Home() {
                     <strong>{student.adherence}%</strong>
                   </div>
                 ))}
+                {!ranking.length && <p className="muted">Nenhum aluno no ranking ainda.</p>}
               </div>
             </section>
           )}
