@@ -22,6 +22,7 @@ import {
   type WorkoutStatus,
 } from "@/lib/domain";
 import { parseStudentsCsv, type CsvImportResult } from "@/lib/csv";
+import { formatDuration, formatWatchPace, parsePaceToSeconds, parseWatchFile } from "@/lib/watchImport";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 
 type Role = "coach" | "student" | "blocked" | null;
@@ -667,6 +668,32 @@ export default function Home() {
     }
   }
 
+  async function handleWatchFile(file: File | undefined) {
+    if (!file) return;
+    setError("");
+    try {
+      const workout = await parseWatchFile(file);
+      const importedLine =
+        `Importado do relógio: ${workout.distanceKm.toFixed(2).replace(".", ",")} km em ${formatDuration(workout.durationSeconds)}` +
+        (workout.avgHeartRate ? `, FC média ${workout.avgHeartRate} bpm` : "") + ".";
+      setFeedback((current) => ({
+        ...current,
+        status: current.status === "nao-feito" ? "feito" : current.status,
+        actualKm: workout.distanceKm.toFixed(2).replace(".", ","),
+        pace: formatWatchPace(workout.paceSecondsPerKm),
+        comment: current.comment.includes("Importado do relógio:")
+          ? current.comment.replace(/Importado do relógio:[^\n]*/, importedLine)
+          : [current.comment.trim(), importedLine].filter(Boolean).join("\n"),
+      }));
+      setNotice(
+        `Treino do relógio importado: ${workout.distanceKm.toFixed(2).replace(".", ",")} km, ` +
+        `pace ${formatWatchPace(workout.paceSecondsPerKm)}. Confira, marque o esforço e envie o feedback.`,
+      );
+    } catch (watchError) {
+      setError(watchError instanceof Error ? watchError.message : "Não consegui ler esse arquivo do relógio.");
+    }
+  }
+
   async function submitFeedback(event: FormEvent) {
     event.preventDefault();
     const workout = workouts.find((item) => item.id === feedback.workoutId)
@@ -676,7 +703,7 @@ export default function Home() {
       return;
     }
     setWorkouts((current) => current.map((item) => item.id === workout.id ? {
-      ...item, status: feedback.status, actualKm: Number(feedback.actualKm) || undefined,
+      ...item, status: feedback.status, actualKm: Number(feedback.actualKm.replace(",", ".")) || undefined,
       actualPace: feedback.pace || undefined, effort: feedback.effort,
       pain: feedback.pain || undefined, feedback: feedback.comment || undefined,
     } : item));
@@ -703,6 +730,7 @@ export default function Home() {
         student_id: currentStudent.id,
         status: dbStatus,
         actual_km: Number(feedback.actualKm.replace(",", ".")) || null,
+        avg_pace_seconds: parsePaceToSeconds(feedback.pace),
         effort: feedback.effort,
         pain: feedback.pain || null,
         comment: feedback.comment || null,
@@ -1164,6 +1192,18 @@ export default function Home() {
                       <option value="feito">Feito</option><option value="adaptado">Adaptado</option><option value="nao-feito">Não feito</option>
                     </select>
                   </label>
+                  <label>Importar do relógio (Zepp ou Garmin)
+                    <input
+                      type="file"
+                      accept=".gpx,.tcx,.fit"
+                      onChange={(e) => { void handleWatchFile(e.target.files?.[0]); e.target.value = ""; }}
+                    />
+                  </label>
+                  <p className="muted">
+                    Exporta o treino feito e escolhe o arquivo aqui que distância, pace e FC preenchem sozinhos.
+                    No <strong>Zepp</strong>: abra o treino → Compartilhar/Exportar → GPX.
+                    No <strong>Garmin Connect</strong>: abra a atividade → Exportar (GPX, TCX ou FIT).
+                  </p>
                   <div className="form-row">
                     <label>Distância real (km)<input inputMode="decimal" placeholder="8,2" value={feedback.actualKm} onChange={(e) => setFeedback({ ...feedback, actualKm: e.target.value })} /></label>
                     <label>Pace médio<input placeholder="5'12/km" value={feedback.pace} onChange={(e) => setFeedback({ ...feedback, pace: e.target.value })} /></label>
