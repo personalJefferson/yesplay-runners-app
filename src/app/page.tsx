@@ -10,6 +10,8 @@ import {
   formatPace,
   generateCycle,
   MONTHLY_FEE,
+  formatBRL,
+  studentFee,
   rankStudents,
   type CoachAlert,
   type CycleDraft,
@@ -68,7 +70,7 @@ export default function Home() {
   const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [studentForm, setStudentForm] = useState({
-    name: "", email: "", phone: "", cpf: "", frequency: 3 as Frequency, goal: "", level: "intermediário" as Student["level"],
+    name: "", email: "", phone: "", cpf: "", monthlyFee: "85", frequency: 3 as Frequency, goal: "", level: "intermediário" as Student["level"],
     z1: "6'15–5'35", z2: "5'30–5'05", z3: "5'00–4'40", z4: "4'34–4'21", z5: "≤4'20",
   });
   const [feedback, setFeedback] = useState({
@@ -299,11 +301,14 @@ export default function Home() {
         email: row.email,
         phone: row.phone,
         cpf: row.cpf || undefined,
+        profileId: row.profile_id || undefined,
+        monthlyFee: Number(row.monthly_fee) > 0 ? Number(row.monthly_fee) : MONTHLY_FEE,
+        manualBlock: Boolean(row.manual_block),
         asaasCustomerId: row.asaas_customer_id || undefined,
         frequency: row.frequency,
         goal: row.goal || "",
         level: row.level || "intermediário",
-        paymentStatus: paymentStatus === "paid" ? "pago" : paymentStatus === "blocked" ? "bloqueado" : paymentStatus === "overdue" ? "atrasado" : "pendente",
+        paymentStatus: row.manual_block ? "bloqueado" : paymentStatus === "paid" ? "pago" : paymentStatus === "blocked" ? "bloqueado" : paymentStatus === "overdue" ? "atrasado" : "pendente",
         zones: row.zones?.Z1 ? row.zones : {
           Z1: { pace: "—", use: "Aquecimento e recuperação" }, Z2: { pace: "—", use: "Base aeróbica" },
           Z3: { pace: "—", use: "Moderado" }, Z4: { pace: "—", use: "Limiar" }, Z5: { pace: "—", use: "Velocidade" },
@@ -365,17 +370,28 @@ export default function Home() {
       Z4: { pace: studentForm.z4, use: "Limiar" },
       Z5: { pace: studentForm.z5, use: "Velocidade" },
     };
+    const monthlyFee = Number(String(studentForm.monthlyFee).replace(",", ".")) > 0
+      ? Number(String(studentForm.monthlyFee).replace(",", ".")) : MONTHLY_FEE;
     if (editingId) {
       setStudents((current) => current.map((student) => student.id === editingId ? {
         ...student, name: studentForm.name, email: studentForm.email, phone: studentForm.phone, cpf: studentForm.cpf || undefined,
-        frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones,
+        monthlyFee, frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones,
       } : student));
       setNotice("Aluno atualizado.");
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const { error: updateError } = await supabase!.from("students").update({
+          full_name: studentForm.name, email: studentForm.email, phone: studentForm.phone,
+          cpf: studentForm.cpf || null, monthly_fee: monthlyFee,
+          frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones,
+        }).eq("id", editingId);
+        if (updateError) setError(`Atualizou na tela, mas não salvou no Supabase: ${updateError.message}. Se falar de monthly_fee, execute o SQL yesplay-bloqueio-manual.sql.`);
+      }
     } else {
       const student: Student = {
         id: `aluno-${Date.now()}`, name: studentForm.name, email: studentForm.email, phone: studentForm.phone, cpf: studentForm.cpf || undefined,
         frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level,
-        paymentStatus: "pendente", zones, targets: [], planned: 0, completed: 0, adapted: 0,
+        monthlyFee, paymentStatus: "pendente", zones, targets: [], planned: 0, completed: 0, adapted: 0,
         streak: 0, weeklyKm: [], paceHistory: [],
       };
       setStudents((current) => [...current, student]);
@@ -387,7 +403,7 @@ export default function Home() {
         if (auth.user) {
           const { data: inserted, error: insertError } = await supabase!.from("students").insert({
             coach_id: auth.user.id, full_name: student.name, email: student.email, phone: student.phone, cpf: student.cpf || null,
-            frequency: student.frequency, goal: student.goal, level: student.level, zones,
+            frequency: student.frequency, goal: student.goal, level: student.level, zones, monthly_fee: monthlyFee,
           }).select("id").single();
           if (insertError) setError(`Não salvou no Supabase: ${insertError.message}`);
           else if (inserted?.id) {
@@ -405,7 +421,7 @@ export default function Home() {
     setEditingId(student.id);
     setStudentForm({
       name: student.name || "", email: student.email || "", phone: student.phone || "", cpf: student.cpf || "",
-      frequency: student.frequency || 3, goal: student.goal || "evoluir na corrida", level: student.level || "intermediário",
+      monthlyFee: String(studentFee(student)), frequency: student.frequency || 3, goal: student.goal || "evoluir na corrida", level: student.level || "intermediário",
       z1: student.zones?.Z1?.pace || "6'15–5'35", z2: student.zones?.Z2?.pace || "5'30–5'05",
       z3: student.zones?.Z3?.pace || "5'00–4'40", z4: student.zones?.Z4?.pace || "4'34–4'21",
       z5: student.zones?.Z5?.pace || "≤4'20",
@@ -415,6 +431,32 @@ export default function Home() {
       document.getElementById("titulo-alunos")?.scrollIntoView({ behavior: "smooth", block: "start" });
       document.getElementById("aluno-nome")?.focus({ preventScroll: true });
     });
+  }
+
+  async function toggleManualBlock(student: Student) {
+    const block = !student.manualBlock;
+    setBusy(true); setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const { error: studentError } = await supabase!.from("students")
+          .update({ manual_block: block }).eq("id", student.id);
+        if (studentError) throw new Error(`${studentError.message}. Se falar de manual_block, execute o SQL yesplay-bloqueio-manual.sql no Supabase.`);
+        if (student.profileId) {
+          const { error: profileError } = await supabase!.from("profiles")
+            .update({ access_status: block ? "blocked" : "active" }).eq("id", student.profileId);
+          if (profileError) throw profileError;
+        }
+      }
+      setStudents((current) => current.map((item) => item.id === student.id
+        ? { ...item, manualBlock: block, paymentStatus: block ? "bloqueado" : item.paymentStatus === "bloqueado" ? "pendente" : item.paymentStatus }
+        : item));
+      setNotice(block
+        ? `${student.name} bloqueado manualmente. Ele vê só a tela de pagamento até você desbloquear.`
+        : `${student.name} desbloqueado. Acesso liberado.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não foi possível alterar o bloqueio.");
+    } finally { setBusy(false); }
   }
 
   async function handleCsvFile(file: File | undefined) {
@@ -655,7 +697,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           phone: student.phone, template, fallbackText: text,
-          parameters: [student.name.replace(" (demo)", ""), `R$ ${MONTHLY_FEE},00`, "dia 10"],
+          parameters: [student.name.replace(" (demo)", ""), formatBRL(studentFee(student)), "dia 10"],
         }),
       });
       const data = await response.json();
@@ -681,7 +723,7 @@ export default function Home() {
         body: JSON.stringify({
           studentId: configured ? student.id : undefined,
           customerId: student.asaasCustomerId,
-          name: student.name, email: student.email, phone: student.phone, cpf: student.cpf, amount: MONTHLY_FEE,
+          name: student.name, email: student.email, phone: student.phone, cpf: student.cpf, amount: studentFee(student),
         }),
       });
       const data = await response.json();
@@ -812,7 +854,7 @@ export default function Home() {
             <section className="grid" aria-labelledby="titulo-painel">
               <div className="grid cards">
                 <article className="card"><p className="muted">Alunos cadastrados</p><p className="metric yellow">{students.length}</p><p className="muted">Meta inicial: 50 alunos</p></article>
-                <article className="card"><p className="muted">Mensalidades pagas</p><p className="metric blue">{paidCount}</p><p className="muted">R$ {MONTHLY_FEE},00 por aluno, vence dia 10</p></article>
+                <article className="card"><p className="muted">Mensalidades pagas</p><p className="metric blue">{paidCount}</p><p className="muted">Mensalidade por aluno (padrão {formatBRL(MONTHLY_FEE)}), vence dia 10</p></article>
                 <article className="card"><p className="muted">Atrasados ou bloqueados</p><p className="metric">{overdueCount}</p><p className="muted">{todayBilling.label}</p></article>
                 <article className="card"><p className="muted">Alertas recentes</p><p className="metric yellow">{alerts.length}</p><p className="muted">Feedback, dor, evolução e atraso</p></article>
               </div>
@@ -855,6 +897,7 @@ export default function Home() {
                     <label>E-mail<input type="email" required value={studentForm.email} onChange={(e) => setStudentForm({ ...studentForm, email: e.target.value })} /></label>
                     <label>WhatsApp com DDI/DDD<input inputMode="tel" placeholder="5551999999999" value={studentForm.phone} onChange={(e) => setStudentForm({ ...studentForm, phone: e.target.value })} /></label>
                     <label>CPF para cobrança Pix<input inputMode="numeric" placeholder="Somente números" value={studentForm.cpf} onChange={(e) => setStudentForm({ ...studentForm, cpf: e.target.value })} /></label>
+                    <label>Mensalidade (R$)<input inputMode="decimal" placeholder="85" value={studentForm.monthlyFee} onChange={(e) => setStudentForm({ ...studentForm, monthlyFee: e.target.value })} /></label>
                   </div>
                   <div className="form-row">
                     <label>Frequência
@@ -923,11 +966,12 @@ export default function Home() {
                       <div>
                         <h3>{student.name}</h3>
                         <p className="muted">{student.frequency} dias/semana · {student.level} · {student.goal}</p>
-                        <p className="muted">Adesão: {adherence(student)}% · sequência de {student.streak} treinos</p>
+                        <p className="muted">Adesão: {adherence(student)}% · sequência de {student.streak} treinos · mensalidade {formatBRL(studentFee(student))}{student.manualBlock ? " · bloqueado manualmente" : ""}</p>
                       </div>
                       <div className="actions">
                         <span className={`pill ${student.paymentStatus}`}>{paymentLabel[student.paymentStatus]}</span>
                         <button className="btn small" onClick={() => editStudent(student)}>Editar</button>
+                        <button className={`btn small ${student.manualBlock ? "blue" : "danger"}`} disabled={busy} onClick={() => toggleManualBlock(student)}>{student.manualBlock ? "Desbloquear" : "Bloquear"}</button>
                         <button className="btn small" disabled={busy} onClick={() => createInvite(student)}>Gerar convite</button>
                         <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Montar ciclo</button>
                         {inviteLinks[student.email] && (
@@ -997,7 +1041,7 @@ export default function Home() {
           {view === "pagamentos" && role === "coach" && (
             <section className="grid" aria-labelledby="titulo-pagamentos">
               <article className="card">
-                <h2 id="titulo-pagamentos">Mensalidade Pix — R$ {MONTHLY_FEE},00</h2>
+                <h2 id="titulo-pagamentos">Mensalidades Pix</h2>
                 <p className="muted">
                   Recebimento no CPF, com cobrança Pix nova todo mês. Avisos no WhatsApp nos dias 5, 10, 13, 17 e 24.
                   Quem não pagar fica bloqueado no dia 25 e é liberado automaticamente pelo webhook do Asaas.
@@ -1005,12 +1049,13 @@ export default function Home() {
                 <div className="list">
                   {students.map((student) => (
                     <div className="row" key={student.id}>
-                      <div><h3>{student.name}</h3><p className="muted">Vencimento dia 10 · {student.email}</p></div>
+                      <div><h3>{student.name}</h3><p className="muted">{formatBRL(studentFee(student))} · vencimento dia 10 · {student.email}{student.manualBlock ? " · bloqueado manualmente" : ""}</p></div>
                       <div className="actions">
                         <span className={`pill ${student.paymentStatus}`}>{paymentLabel[student.paymentStatus]}</span>
                         <button className="btn small" disabled={busy} onClick={() => createPix(student)}>Gerar Pix</button>
+                        <button className={`btn small ${student.manualBlock ? "blue" : "danger"}`} disabled={busy} onClick={() => toggleManualBlock(student)}>{student.manualBlock ? "Desbloquear" : "Bloquear"}</button>
                         <button className="btn small blue" disabled={busy} onClick={() => sendWhatsApp(student,
-                          `Olá, ${student.name.replace(" (demo)", "")}! Sua mensalidade da YesPlay Runners é R$ ${MONTHLY_FEE},00 e vence dia 10. Pague pelo Pix enviado no app para manter seu acesso liberado.`)}>
+                          `Olá, ${student.name.replace(" (demo)", "")}! Sua mensalidade da YesPlay Runners é ${formatBRL(studentFee(student))} e vence dia 10. Pague pelo Pix enviado no app para manter seu acesso liberado.`)}>
                           Avisar no WhatsApp
                         </button>
                       </div>
@@ -1150,17 +1195,17 @@ export default function Home() {
             <section className="grid two" aria-labelledby="titulo-pagamento">
               <article className="card">
                 <p className="workout-day">{role === "blocked" ? "Acesso bloqueado" : "Mensalidade"}</p>
-                <h2 id="titulo-pagamento">R$ {MONTHLY_FEE},00 via Pix</h2>
+                <h2 id="titulo-pagamento">{formatBRL(studentFee(currentStudent))} via Pix</h2>
                 <p className="muted">
                   {role === "blocked"
-                    ? "Sua mensalidade venceu dia 10 e o acesso foi bloqueado no dia 25. Pague o Pix para liberar treinos, evolução e ranking automaticamente."
+                    ? currentStudent.manualBlock ? "Seu acesso foi bloqueado pelo treinador. Fale com ele no WhatsApp para liberar." : "Sua mensalidade venceu dia 10 e o acesso foi bloqueado no dia 25. Pague o Pix para liberar treinos, evolução e ranking automaticamente."
                     : "Sua mensalidade vence dia 10. Avisamos no WhatsApp nos dias 5, 10, 13, 17 e 24; o bloqueio acontece no dia 25."}
                 </p>
                 <p><span className={`pill ${currentStudent.paymentStatus}`}>{paymentLabel[currentStudent.paymentStatus]}</span></p>
                 <div className="actions">
                   <button className="btn primary" disabled={busy} onClick={() => createPix(currentStudent)}>Gerar Pix do mês</button>
                   <button className="btn blue" disabled={busy} onClick={() => sendWhatsApp(currentStudent,
-                    `Olá! Preciso do Pix da mensalidade YesPlay Runners de R$ ${MONTHLY_FEE},00 para liberar meu acesso.`)}>
+                    `Olá! Preciso do Pix da mensalidade YesPlay Runners de ${formatBRL(studentFee(currentStudent))} para liberar meu acesso.`)}>
                     Pedir ajuda no WhatsApp
                   </button>
                   {!configured && role === "blocked" && (

@@ -6,7 +6,16 @@ import {
   demoStudents,
   generateCycle,
   rankStudents,
+  studentFee,
 } from "./domain";
+
+describe("mensalidade por aluno", () => {
+  it("usa o valor do aluno e cai para 85 sem valor válido", () => {
+    expect(studentFee({ monthlyFee: 120 })).toBe(120);
+    expect(studentFee({})).toBe(85);
+    expect(studentFee({ monthlyFee: 0 })).toBe(85);
+  });
+});
 
 describe("régua de cobrança", () => {
   it("dispara avisos nos dias 5, 10, 13, 17 e 24", () => {

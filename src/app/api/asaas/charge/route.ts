@@ -59,6 +59,14 @@ export async function POST(request: Request) {
       customerId = customer.id;
     }
 
+    // Valor do aluno manda (students.monthly_fee); body/env/padrão são fallback.
+    let amount = body.amount || Number(process.env.MONTHLY_FEE_BRL || MONTHLY_FEE);
+    const admin = getSupabaseAdminClient();
+    if (admin && body.studentId) {
+      const { data: studentRow } = await admin.from("students").select("monthly_fee").eq("id", body.studentId).maybeSingle();
+      if (studentRow && Number(studentRow.monthly_fee) > 0) amount = Number(studentRow.monthly_fee);
+    }
+
     const now = new Date();
     const dueDate = body.dueDate || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-10`;
     const payment = await asaas("/v3/payments", {
@@ -66,7 +74,7 @@ export async function POST(request: Request) {
       body: JSON.stringify({
         customer: customerId,
         billingType: "PIX",
-        value: body.amount || Number(process.env.MONTHLY_FEE_BRL || MONTHLY_FEE),
+        value: amount,
         dueDate,
         description: "Mensalidade YesPlay Runners",
         externalReference: body.studentId,
@@ -74,7 +82,7 @@ export async function POST(request: Request) {
     });
     const pix = await asaas(`/v3/payments/${payment.id}/pixQrCode`, { method: "GET" });
 
-    const supabase = getSupabaseAdminClient();
+    const supabase = admin;
     if (supabase && body.studentId) {
       await supabase.from("payments").upsert(
         {

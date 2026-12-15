@@ -14,6 +14,9 @@ export interface Student {
   email: string;
   phone: string;
   cpf?: string;
+  profileId?: string;
+  monthlyFee?: number;
+  manualBlock?: boolean;
   asaasCustomerId?: string;
   frequency: Frequency;
   goal: string;
@@ -65,6 +68,15 @@ export interface CoachAlert {
 }
 
 export const MONTHLY_FEE = 85;
+
+export function studentFee(student: Pick<Student, "monthlyFee">): number {
+  const fee = Number(student.monthlyFee);
+  return Number.isFinite(fee) && fee > 0 ? fee : MONTHLY_FEE;
+}
+
+export function formatBRL(value: number): string {
+  return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
 export const DUE_DAY = 10;
 export const BLOCK_DAY = 25;
 export const REMINDER_DAYS = [5, 10, 13, 17, 24] as const;

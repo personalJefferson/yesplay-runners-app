@@ -28,7 +28,7 @@ export async function GET(request: Request) {
   const referenceMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`;
   const { data: payments, error } = await supabase
     .from("payments")
-    .select("id, student_id, status, students(profile_id, full_name, phone)")
+    .select("id, student_id, status, students(profile_id, full_name, phone, manual_block)")
     .eq("reference_month", referenceMonth)
     .neq("status", "paid");
   if (error) return NextResponse.json({ message: error.message }, { status: 500 });
@@ -37,6 +37,11 @@ export async function GET(request: Request) {
   for (const payment of payments || []) {
     const state = billingState(today, false);
     const student = Array.isArray(payment.students) ? payment.students[0] : payment.students;
+    // Bloqueio manual do treinador manda: cron não bloqueia nem libera por cima.
+    if (student?.manual_block) {
+      actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...state, manualBlock: true });
+      continue;
+    }
     if (state.blocked) {
       await supabase.from("payments").update({ status: "blocked" }).eq("id", payment.id);
       if (student?.profile_id) {

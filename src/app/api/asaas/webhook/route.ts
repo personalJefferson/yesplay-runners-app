@@ -50,10 +50,11 @@ export async function POST(request: Request) {
   if (paid && studentId) {
     const { data: student } = await supabase
       .from("students")
-      .select("profile_id, coach_id, full_name")
+      .select("profile_id, coach_id, full_name, manual_block")
       .eq("id", studentId)
       .maybeSingle();
-    if (student?.profile_id) {
+    // Pagamento libera o bloqueio por atraso, mas não o bloqueio manual.
+    if (student?.profile_id && !student.manual_block) {
       await supabase.from("profiles").update({ access_status: "active" }).eq("id", student.profile_id);
     }
     if (student?.coach_id) {
@@ -61,7 +62,9 @@ export async function POST(request: Request) {
         coach_id: student.coach_id,
         student_id: studentId,
         kind: "pagamento",
-        message: `${student.full_name} pagou a mensalidade e o acesso foi liberado.`,
+        message: student.manual_block
+          ? `${student.full_name} pagou a mensalidade, mas continua bloqueado manualmente. Desbloqueie no painel se quiser liberar.`
+          : `${student.full_name} pagou a mensalidade e o acesso foi liberado.`,
       });
     }
   }
