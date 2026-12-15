@@ -37,6 +37,7 @@ import {
   COACH_PIX_RECEIVER_NAME,
 } from "@/lib/pix";
 import { formatDuration, formatWatchPace, parsePaceToSeconds, parseWatchFile } from "@/lib/watchImport";
+import { buildInviteWhatsAppMessage } from "@/lib/inviteMessage";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 
 type Role = "coach" | "student" | "blocked" | null;
@@ -63,7 +64,7 @@ function normalizeSearch(text: string): string {
 function inviteWhatsAppLink(student: Student, inviteLink: string): string {
   const phone = (student.phone || "").replace(/\D/g, "");
   const firstName = student.name.trim().split(/\s+/)[0] || student.name;
-  const message = `Oi, ${firstName}! Aqui é o Jefferson, da YesPlay Runners. Seu acesso ao app está pronto: ${inviteLink}\n\nAbre o link e cria sua senha usando este e-mail: ${student.email}. O convite vale por 14 dias. Qualquer dúvida, me chama por aqui. 💪`;
+  const message = buildInviteWhatsAppMessage(firstName, student.email, inviteLink);
   return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
 }
 
