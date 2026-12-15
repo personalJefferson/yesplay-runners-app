@@ -5,6 +5,11 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
   adherence,
   billingState,
+  calculateBmi,
+  formatHealthNumber,
+  healthSummary,
+  parseDecimalInput,
+  validateHealthProfile,
   demoAlerts,
   demoStudents,
   formatPace,
@@ -26,7 +31,7 @@ import { formatDuration, formatWatchPace, parsePaceToSeconds, parseWatchFile } f
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 
 type Role = "coach" | "student" | "blocked" | null;
-type View = "painel" | "alunos" | "gerador" | "pagamentos" | "alertas" | "semana" | "evolucao" | "ranking" | "pagamento";
+type View = "painel" | "alunos" | "gerador" | "pagamentos" | "alertas" | "semana" | "evolucao" | "ficha" | "ranking" | "pagamento";
 
 const paymentLabel: Record<PaymentStatus, string> = {
   pago: "Pago",
@@ -51,6 +56,46 @@ function inviteWhatsAppLink(student: Student, inviteLink: string): string {
   const firstName = student.name.trim().split(/\s+/)[0] || student.name;
   const message = `Oi, ${firstName}! Aqui é o Jefferson, da YesPlay Runners. Seu acesso ao app está pronto: ${inviteLink}\n\nAbre o link e cria sua senha usando este e-mail: ${student.email}. O convite vale por 14 dias. Qualquer dúvida, me chama por aqui. 💪`;
   return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
+}
+
+const emptyHealthForm = { injuryHistory: "", healthConditions: "", weightKg: "", heightCm: "", bodyFatPercent: "" };
+
+function healthFormFromStudent(student?: Student) {
+  const num = (value?: number) => value ? String(value).replace(".", ",") : "";
+  return {
+    injuryHistory: student?.injuryHistory || "",
+    healthConditions: student?.healthConditions || "",
+    weightKg: num(student?.weightKg),
+    heightCm: num(student?.heightCm),
+    bodyFatPercent: num(student?.bodyFatPercent),
+  };
+}
+
+function HealthFields({ form, onChange }: {
+  form: typeof emptyHealthForm;
+  onChange: (form: typeof emptyHealthForm) => void;
+}) {
+  const weight = parseDecimalInput(form.weightKg);
+  let height = parseDecimalInput(form.heightCm);
+  if (height !== null && Number.isFinite(height) && height >= 1 && height <= 2.5) height = Math.round(height * 100);
+  const bmi = calculateBmi(weight, height);
+  return (
+    <fieldset className="form" style={{ border: 0, padding: 0, margin: 0 }}>
+      <legend><strong>Ficha de saúde</strong> <span className="muted">(opcional, só aluno e treinador veem)</span></legend>
+      <label>Histórico de lesão
+        <textarea placeholder="Ex.: tendinite no joelho direito em 2024, já recuperado" value={form.injuryHistory} onChange={(e) => onChange({ ...form, injuryHistory: e.target.value })} />
+      </label>
+      <label>Doenças ou condições de saúde
+        <textarea placeholder="Ex.: asma leve, pressão alta controlada, diabetes" value={form.healthConditions} onChange={(e) => onChange({ ...form, healthConditions: e.target.value })} />
+      </label>
+      <div className="form-row">
+        <label>Peso (kg)<input inputMode="decimal" placeholder="Ex.: 72,5" value={form.weightKg} onChange={(e) => onChange({ ...form, weightKg: e.target.value })} /></label>
+        <label>Altura (cm)<input inputMode="decimal" placeholder="Ex.: 175" value={form.heightCm} onChange={(e) => onChange({ ...form, heightCm: e.target.value })} /></label>
+        <label>Gordura corporal (%)<input inputMode="decimal" placeholder="Ex.: 15" value={form.bodyFatPercent} onChange={(e) => onChange({ ...form, bodyFatPercent: e.target.value })} /></label>
+      </div>
+      {bmi && <p className="muted">IMC calculado: <strong>{formatHealthNumber(bmi)}</strong></p>}
+    </fieldset>
+  );
 }
 
 function initialWorkouts(students: Student[]): Workout[] {
@@ -85,7 +130,9 @@ export default function Home() {
   const [studentForm, setStudentForm] = useState({
     name: "", email: "", phone: "", cpf: "", monthlyFee: "85", frequency: 3 as Frequency, goal: "", level: "intermediário" as Student["level"],
     z1: "6'15–5'35", z2: "5'30–5'05", z3: "5'00–4'40", z4: "4'34–4'21", z5: "≤4'20",
+    ...emptyHealthForm,
   });
+  const [healthForm, setHealthForm] = useState(emptyHealthForm);
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
   });
@@ -101,6 +148,12 @@ export default function Home() {
   const paidCount = students.filter((student) => student.paymentStatus === "pago").length;
   const overdueCount = students.filter((student) => ["atrasado", "bloqueado"].includes(student.paymentStatus)).length;
   const todayBilling = billingState(new Date(), false);
+
+  useEffect(() => {
+    if (role === "student" && currentStudent) setHealthForm(healthFormFromStudent(currentStudent));
+    // Só quando troca o aluno logado, para não apagar o que ele está digitando.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, currentStudentId]);
 
   // Se as variáveis do Supabase só existem no servidor (cadastradas na
   // hospedagem depois da construção), busca a configuração pública e sai
@@ -350,6 +403,11 @@ export default function Home() {
         profileId: row.profile_id || undefined,
         monthlyFee: Number(row.monthly_fee) > 0 ? Number(row.monthly_fee) : MONTHLY_FEE,
         manualBlock: Boolean(row.manual_block),
+        injuryHistory: row.injury_history || undefined,
+        healthConditions: row.health_conditions || undefined,
+        weightKg: row.weight_kg != null ? Number(row.weight_kg) : undefined,
+        heightCm: row.height_cm != null ? Number(row.height_cm) : undefined,
+        bodyFatPercent: row.body_fat_percent != null ? Number(row.body_fat_percent) : undefined,
         asaasCustomerId: row.asaas_customer_id || undefined,
         frequency: row.frequency,
         goal: row.goal || "",
@@ -428,10 +486,19 @@ export default function Home() {
     };
     const monthlyFee = Number(String(studentForm.monthlyFee).replace(",", ".")) > 0
       ? Number(String(studentForm.monthlyFee).replace(",", ".")) : MONTHLY_FEE;
+    const { profile: health, error: healthError } = validateHealthProfile(studentForm);
+    if (healthError) { setError(healthError); return; }
+    const healthColumns = {
+      injury_history: health.injuryHistory || null,
+      health_conditions: health.healthConditions || null,
+      weight_kg: health.weightKg ?? null,
+      height_cm: health.heightCm ?? null,
+      body_fat_percent: health.bodyFatPercent ?? null,
+    };
     if (editingId) {
       setStudents((current) => current.map((student) => student.id === editingId ? {
         ...student, name: studentForm.name, email: studentForm.email, phone: studentForm.phone, cpf: studentForm.cpf || undefined,
-        monthlyFee, frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones,
+        monthlyFee, frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones, ...health,
       } : student));
       setNotice("Aluno atualizado.");
       if (configured) {
@@ -439,15 +506,15 @@ export default function Home() {
         const { error: updateError } = await supabase!.from("students").update({
           full_name: studentForm.name, email: studentForm.email, phone: studentForm.phone,
           cpf: studentForm.cpf || null, monthly_fee: monthlyFee,
-          frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones,
+          frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones, ...healthColumns,
         }).eq("id", editingId);
-        if (updateError) setError(`Atualizou na tela, mas não salvou no Supabase: ${updateError.message}. Se falar de monthly_fee, execute o SQL yesplay-bloqueio-manual.sql.`);
+        if (updateError) setError(`Atualizou na tela, mas não salvou no Supabase: ${updateError.message}. Se falar de monthly_fee, execute o SQL yesplay-bloqueio-manual.sql; se falar de injury_history ou weight_kg, execute o SQL yesplay-ficha-saude.sql.`);
       }
     } else {
       const student: Student = {
         id: `aluno-${Date.now()}`, name: studentForm.name, email: studentForm.email, phone: studentForm.phone, cpf: studentForm.cpf || undefined,
         frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level,
-        monthlyFee, paymentStatus: "pendente", zones, targets: [], planned: 0, completed: 0, adapted: 0,
+        monthlyFee, paymentStatus: "pendente", zones, targets: [], planned: 0, completed: 0, adapted: 0, ...health,
         streak: 0, weeklyKm: [], paceHistory: [],
       };
       setStudents((current) => [...current, student]);
@@ -459,9 +526,9 @@ export default function Home() {
         if (auth.user) {
           const { data: inserted, error: insertError } = await supabase!.from("students").insert({
             coach_id: auth.user.id, full_name: student.name, email: student.email, phone: student.phone, cpf: student.cpf || null,
-            frequency: student.frequency, goal: student.goal, level: student.level, zones, monthly_fee: monthlyFee,
+            frequency: student.frequency, goal: student.goal, level: student.level, zones, monthly_fee: monthlyFee, ...healthColumns,
           }).select("id").single();
-          if (insertError) setError(`Não salvou no Supabase: ${insertError.message}`);
+          if (insertError) setError(`Não salvou no Supabase: ${insertError.message}. Se falar de injury_history ou weight_kg, execute o SQL yesplay-ficha-saude.sql.`);
           else if (inserted?.id) {
             setStudents((current) => current.map((item) => item.id === student.id ? { ...item, id: inserted.id } : item));
             setSelectedStudentId(inserted.id);
@@ -470,7 +537,7 @@ export default function Home() {
       }
     }
     setEditingId(null);
-    setStudentForm({ ...studentForm, name: "", email: "", phone: "", cpf: "", goal: "" });
+    setStudentForm({ ...studentForm, name: "", email: "", phone: "", cpf: "", goal: "", ...emptyHealthForm });
   }
 
   function editStudent(student: Student) {
@@ -481,6 +548,7 @@ export default function Home() {
       z1: student.zones?.Z1?.pace || "6'15–5'35", z2: student.zones?.Z2?.pace || "5'30–5'05",
       z3: student.zones?.Z3?.pace || "5'00–4'40", z4: student.zones?.Z4?.pace || "4'34–4'21",
       z5: student.zones?.Z5?.pace || "≤4'20",
+      ...healthFormFromStudent(student),
     });
     setView("alunos");
     requestAnimationFrame(() => {
@@ -634,7 +702,11 @@ export default function Home() {
       const response = await fetch("/api/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ student: selectedStudent, feedbackNote: recentFeedback || undefined }),
+        // Ficha de saúde não sai do app: o aviso ao treinador é local, na tela do rascunho.
+        body: JSON.stringify({
+          student: { ...selectedStudent, injuryHistory: undefined, healthConditions: undefined, weightKg: undefined, heightCm: undefined, bodyFatPercent: undefined, cpf: undefined },
+          feedbackNote: recentFeedback || undefined,
+        }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Não foi possível gerar o rascunho.");
@@ -819,6 +891,32 @@ export default function Home() {
     }
   }
 
+  async function saveMyHealth(event: FormEvent) {
+    event.preventDefault();
+    if (!currentStudent) return;
+    setError("");
+    const { profile: health, error: healthError } = validateHealthProfile(healthForm);
+    if (healthError) { setError(healthError); return; }
+    setBusy(true);
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const { error: rpcError } = await supabase!.rpc("update_my_health_profile", {
+          p_injury_history: health.injuryHistory || null,
+          p_health_conditions: health.healthConditions || null,
+          p_weight_kg: health.weightKg ?? null,
+          p_height_cm: health.heightCm ?? null,
+          p_body_fat_percent: health.bodyFatPercent ?? null,
+        });
+        if (rpcError) throw new Error(`${rpcError.message}. Se falar que a função não existe, peça ao treinador para executar o SQL yesplay-ficha-saude.sql no Supabase.`);
+      }
+      setStudents((current) => current.map((student) => student.id === currentStudent.id ? { ...student, ...health } : student));
+      setNotice("Ficha de saúde atualizada. Só você e seu treinador veem esses dados.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não foi possível salvar a ficha de saúde.");
+    } finally { setBusy(false); }
+  }
+
   function simulatePayment() {
     setStudents((current) => current.map((student) => student.id === currentStudent.id
       ? { ...student, paymentStatus: "pago" }
@@ -837,6 +935,7 @@ export default function Home() {
     : role === "student"
       ? [
           { id: "semana", label: "Minha semana" }, { id: "evolucao", label: "Evolução" },
+          { id: "ficha", label: "Minha ficha de saúde" },
           { id: "ranking", label: "Ranking" }, { id: "pagamento", label: "Mensalidade" },
         ]
       : [{ id: "pagamento", label: "Pagamento" }];
@@ -1000,6 +1099,7 @@ export default function Home() {
                       ))}
                     </div>
                   </fieldset>
+                  <HealthFields form={studentForm} onChange={(form) => setStudentForm({ ...studentForm, ...form })} />
                   <button className="btn primary">{editingId ? "Salvar alterações" : "Cadastrar aluno"}</button>
                   {editingId && <button type="button" className="btn" onClick={() => setEditingId(null)}>Cancelar edição</button>}
                 </form>
@@ -1051,6 +1151,9 @@ export default function Home() {
                         <p className="muted">{student.frequency} dias/semana · {student.level} · {student.goal}</p>
                         <p className="muted">Adesão: {adherence(student)}% · sequência de {student.streak} treinos · mensalidade {formatBRL(studentFee(student))}{student.manualBlock ? " · bloqueado manualmente" : ""}</p>
                         <p className="muted">{student.profileId ? "Já entrou no app" : inviteLinks[student.email] ? "Convite pronto para enviar" : "Sem convite válido"} · {(student.phone || "").replace(/\D/g, "").length >= 12 ? "WhatsApp cadastrado" : "falta WhatsApp"}</p>
+                        {healthSummary(student) && <p className="muted">Ficha de saúde: {healthSummary(student)}</p>}
+                        {student.injuryHistory && <p className="muted">⚠️ Lesão: {student.injuryHistory}</p>}
+                        {student.healthConditions && <p className="muted">⚠️ Saúde: {student.healthConditions}</p>}
                       </div>
                       <div className="actions">
                         <span className={`pill ${student.paymentStatus}`}>{paymentLabel[student.paymentStatus]}</span>
@@ -1084,6 +1187,14 @@ export default function Home() {
                   A IA ou o gerador por regras cria somente um rascunho a partir do modelo de {selectedStudent.frequency} dias,
                   das zonas e do feedback recente. Nada é publicado sem você revisar e aprovar.
                 </p>
+                {(selectedStudent.injuryHistory || selectedStudent.healthConditions) && (
+                  <p className="notice error" role="alert">
+                    ⚠️ Ficha de saúde de {selectedStudent.name}:
+                    {selectedStudent.injuryHistory ? ` lesão — ${selectedStudent.injuryHistory}.` : ""}
+                    {selectedStudent.healthConditions ? ` saúde — ${selectedStudent.healthConditions}.` : ""}
+                    {" "}Considere isso ao montar e revisar o ciclo.
+                  </p>
+                )}
                 <div className="form">
                   <label>Aluno
                     <select value={selectedStudent.id} onChange={(e) => { setSelectedStudentId(e.target.value); setDraft(null); }}>
@@ -1100,6 +1211,14 @@ export default function Home() {
               {draft ? (
                 <article className="card">
                   <h2>Rascunho editável — {draft.weeks} semanas</h2>
+                  {(selectedStudent.injuryHistory || selectedStudent.healthConditions) && (
+                    <p className="notice error" role="alert">
+                      ⚠️ Atenção à ficha de saúde antes de aprovar:
+                      {selectedStudent.injuryHistory ? ` lesão — ${selectedStudent.injuryHistory}.` : ""}
+                      {selectedStudent.healthConditions ? ` saúde — ${selectedStudent.healthConditions}.` : ""}
+                      {" "}Ajuste os treinos se precisar; nada é publicado sem sua aprovação.
+                    </p>
+                  )}
                   <label className="form">Resumo do ciclo
                     <textarea value={draft.summary} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} />
                   </label>
@@ -1271,6 +1390,22 @@ export default function Home() {
                   ))}
                 </div>
               </article>
+            </section>
+          )}
+
+          {view === "ficha" && role === "student" && currentStudent && (
+            <section className="card" aria-labelledby="titulo-ficha">
+              <h2 id="titulo-ficha">Minha ficha de saúde</h2>
+              <p className="muted">
+                Esses dados ajudam seu treinador a montar treinos seguros para você.
+                Só você e ele veem — não aparecem para outros alunos nem no ranking.
+                Todos os campos são opcionais e você pode atualizar quando quiser.
+              </p>
+              {healthSummary(currentStudent) && <p>Resumo atual: <strong>{healthSummary(currentStudent)}</strong></p>}
+              <form className="form" onSubmit={saveMyHealth}>
+                <HealthFields form={healthForm} onChange={setHealthForm} />
+                <button className="btn primary" disabled={busy}>{busy ? "Salvando..." : "Salvar minha ficha"}</button>
+              </form>
             </section>
           )}
 

@@ -17,6 +17,12 @@ export interface Student {
   profileId?: string;
   monthlyFee?: number;
   manualBlock?: boolean;
+  // Ficha de saúde (sensível: só o próprio aluno e o treinador veem)
+  injuryHistory?: string;
+  healthConditions?: string;
+  weightKg?: number;
+  heightCm?: number;
+  bodyFatPercent?: number;
   asaasCustomerId?: string;
   frequency: Frequency;
   goal: string;
@@ -65,6 +71,78 @@ export interface CoachAlert {
   message: string;
   when: string;
   urgent?: boolean;
+}
+
+export interface HealthProfile {
+  injuryHistory?: string;
+  healthConditions?: string;
+  weightKg?: number;
+  heightCm?: number;
+  bodyFatPercent?: number;
+}
+
+/** Aceita vírgula ou ponto decimal. Vazio -> null; texto inválido -> NaN. */
+export function parseDecimalInput(value: string): number | null {
+  const clean = String(value ?? "").trim().replace(/\s+/g, "").replace(",", ".");
+  if (!clean) return null;
+  return Number(clean);
+}
+
+export function calculateBmi(weightKg?: number | null, heightCm?: number | null): number | null {
+  const weight = Number(weightKg);
+  const height = Number(heightCm);
+  if (!Number.isFinite(weight) || !Number.isFinite(height) || weight <= 0 || height <= 0) return null;
+  const meters = height / 100;
+  return Math.round((weight / (meters * meters)) * 10) / 10;
+}
+
+export function formatHealthNumber(value: number): string {
+  return value.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+}
+
+export function healthSummary(student: HealthProfile): string {
+  const parts: string[] = [];
+  if (student.weightKg) parts.push(`${formatHealthNumber(student.weightKg)} kg`);
+  if (student.heightCm) parts.push(`${formatHealthNumber(student.heightCm)} cm`);
+  const bmi = calculateBmi(student.weightKg, student.heightCm);
+  if (bmi) parts.push(`IMC ${formatHealthNumber(bmi)}`);
+  if (student.bodyFatPercent) parts.push(`${formatHealthNumber(student.bodyFatPercent)}% de gordura`);
+  return parts.join(" · ");
+}
+
+/**
+ * Valida a ficha de saúde digitada (todos os campos opcionais).
+ * Altura aceita cm (ex.: 175) ou metros (ex.: 1,75, convertido para cm).
+ */
+export function validateHealthProfile(input: {
+  injuryHistory: string;
+  healthConditions: string;
+  weightKg: string;
+  heightCm: string;
+  bodyFatPercent: string;
+}): { profile: HealthProfile; error?: string } {
+  const weight = parseDecimalInput(input.weightKg);
+  let height = parseDecimalInput(input.heightCm);
+  const bodyFat = parseDecimalInput(input.bodyFatPercent);
+  if (height !== null && Number.isFinite(height) && height >= 1 && height <= 2.5) height = Math.round(height * 100);
+  if (weight !== null && (!Number.isFinite(weight) || weight < 20 || weight > 300)) {
+    return { profile: {}, error: "Peso fora da faixa: informe entre 20 e 300 kg, ou deixe vazio." };
+  }
+  if (height !== null && (!Number.isFinite(height) || height < 100 || height > 250)) {
+    return { profile: {}, error: "Altura fora da faixa: informe em cm, por exemplo 175, ou deixe vazio." };
+  }
+  if (bodyFat !== null && (!Number.isFinite(bodyFat) || bodyFat < 1 || bodyFat > 70)) {
+    return { profile: {}, error: "Percentual de gordura fora da faixa: informe entre 1% e 70%, ou deixe vazio." };
+  }
+  return {
+    profile: {
+      injuryHistory: input.injuryHistory.trim() || undefined,
+      healthConditions: input.healthConditions.trim() || undefined,
+      weightKg: weight ?? undefined,
+      heightCm: height ?? undefined,
+      bodyFatPercent: bodyFat ?? undefined,
+    },
+  };
 }
 
 export const MONTHLY_FEE = 85;

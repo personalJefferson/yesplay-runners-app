@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   adherence,
   billingActionForDay,
+  calculateBmi,
+  healthSummary,
+  validateHealthProfile,
   billingState,
   demoStudents,
   generateCycle,
@@ -68,5 +71,45 @@ describe("modelos de treino", () => {
 
   it("rascunho nunca nasce publicado", () => {
     expect(generateCycle({ student: demoStudents[0] }).status).toBe("rascunho");
+  });
+});
+
+describe("ficha de saúde", () => {
+  it("calcula o IMC de peso e altura", () => {
+    expect(calculateBmi(70, 175)).toBe(22.9);
+    expect(calculateBmi(70, undefined)).toBeNull();
+    expect(calculateBmi(undefined, 175)).toBeNull();
+  });
+
+  it("aceita vírgula decimal, altura em metros e campos vazios", () => {
+    const { profile, error } = validateHealthProfile({
+      injuryHistory: "  joelho direito em 2024 ",
+      healthConditions: "",
+      weightKg: "72,5",
+      heightCm: "1,75",
+      bodyFatPercent: "15,2",
+    });
+    expect(error).toBeUndefined();
+    expect(profile).toEqual({
+      injuryHistory: "joelho direito em 2024",
+      healthConditions: undefined,
+      weightKg: 72.5,
+      heightCm: 175,
+      bodyFatPercent: 15.2,
+    });
+    expect(validateHealthProfile({ injuryHistory: "", healthConditions: "", weightKg: "", heightCm: "", bodyFatPercent: "" }).error).toBeUndefined();
+  });
+
+  it("recusa valores fora da faixa com erro claro", () => {
+    const base = { injuryHistory: "", healthConditions: "", weightKg: "", heightCm: "", bodyFatPercent: "" };
+    expect(validateHealthProfile({ ...base, weightKg: "500" }).error).toContain("Peso");
+    expect(validateHealthProfile({ ...base, heightCm: "90" }).error).toContain("Altura");
+    expect(validateHealthProfile({ ...base, bodyFatPercent: "80" }).error).toContain("gordura");
+    expect(validateHealthProfile({ ...base, weightKg: "abc" }).error).toContain("Peso");
+  });
+
+  it("resumo mostra peso, altura, IMC e gordura só quando preenchidos", () => {
+    expect(healthSummary({ weightKg: 72.5, heightCm: 175, bodyFatPercent: 15 })).toContain("IMC 23,7");
+    expect(healthSummary({})).toBe("");
   });
 });
