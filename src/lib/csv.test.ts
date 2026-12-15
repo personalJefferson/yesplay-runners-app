@@ -16,6 +16,15 @@ describe("importação de alunos por CSV", () => {
     ]);
   });
 
+  it("aceita WhatsApp vazio para completar depois", () => {
+    const result = parseStudentsCsv(
+      "nome,email,whatsapp,frequencia\n" + "Ana,ana@exemplo.com,,3",
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.students).toHaveLength(1);
+    expect(result.students[0].phone).toBe("");
+  });
+
   it("aponta e-mail duplicado, WhatsApp curto e frequência inválida", () => {
     const result = parseStudentsCsv(
       "nome,email,whatsapp,frequencia\n" +

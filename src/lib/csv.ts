@@ -69,7 +69,7 @@ export function parseStudentsCsv(text: string): CsvImportResult {
   if (rows.length < 2) return { students: [], errors: ["CSV sem linhas de alunos."] };
 
   const headers = rows[0].map(normalizeHeader);
-  const required = ["nome", "email", "whatsapp", "frequencia"];
+  const required = ["nome", "email", "frequencia"];
   const missing = required.filter((header) => !headers.includes(header));
   if (missing.length) {
     return { students: [], errors: [`Colunas obrigatórias faltando: ${missing.join(", ")}.`] };
@@ -97,9 +97,9 @@ export function parseStudentsCsv(text: string): CsvImportResult {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.push(`Linha ${line}: e-mail inválido.`);
     if (seenEmails.has(email)) errors.push(`Linha ${line}: e-mail duplicado (${email}).`);
     seenEmails.add(email);
-    if (phone.length < 12) errors.push(`Linha ${line}: WhatsApp deve ter DDI + DDD + número.`);
+    if (phone && phone.length < 12) errors.push(`Linha ${line}: WhatsApp deve ter DDI + DDD + número.`);
     if (![3, 4, 5].includes(frequency)) errors.push(`Linha ${line}: frequência deve ser 3, 4 ou 5.`);
-    if (!name || !email || phone.length < 12 || ![3, 4, 5].includes(frequency)) return;
+    if (!name || !email || (phone && phone.length < 12) || ![3, 4, 5].includes(frequency)) return;
 
     const zone = (key: string, fallback: string, use: string) => ({ pace: value(key) || fallback, use });
     const targets = [
