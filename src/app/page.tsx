@@ -45,6 +45,13 @@ function normalizeSearch(text: string): string {
   return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 }
 
+function inviteWhatsAppLink(student: Student, inviteLink: string): string {
+  const phone = (student.phone || "").replace(/\D/g, "");
+  const firstName = student.name.trim().split(/\s+/)[0] || student.name;
+  const message = `Oi, ${firstName}! Aqui é o Jefferson, da YesPlay Runners. Seu acesso ao app está pronto: ${inviteLink}\n\nAbre o link e cria sua senha usando este e-mail: ${student.email}. O convite vale por 14 dias. Qualquer dúvida, me chama por aqui. 💪`;
+  return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
+}
+
 function initialWorkouts(students: Student[]): Workout[] {
   return students.flatMap((student) =>
     generateCycle({ student }).workouts.filter((workout) => workout.week === 1),
@@ -66,7 +73,7 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [authMode, setAuthMode] = useState<"login" | "coach-signup" | "student-invite">("login");
+  const [authMode, setAuthMode] = useState<"login" | "student-invite">("login");
   const [signupName, setSignupName] = useState("");
   const [signupPhone, setSignupPhone] = useState("");
   const [inviteCode, setInviteCode] = useState("");
@@ -203,7 +210,7 @@ export default function Home() {
     try {
       const supabase = getSupabaseBrowserClient();
       if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
-      const isCoach = authMode === "coach-signup";
+      if (!inviteCode.trim()) throw new Error("Cadastro somente por convite do treinador. Abra o link de convite que ele enviou.");
       const { data, error: signupError } = await supabase.auth.signUp({
         email,
         password,
@@ -211,8 +218,8 @@ export default function Home() {
           data: {
             full_name: signupName,
             phone: signupPhone,
-            role: isCoach ? "coach" : "student",
-            invite_code: isCoach ? undefined : inviteCode || undefined,
+            role: "student",
+            invite_code: inviteCode.trim(),
           },
         },
       });
@@ -222,13 +229,13 @@ export default function Home() {
         setAuthMode("login");
         return;
       }
-      if (!isCoach && inviteCode) {
+      if (inviteCode) {
         const { error: inviteError } = await supabase.rpc("accept_student_invite", { invite_code: inviteCode });
         if (inviteError && !inviteError.message.toLowerCase().includes("já utilizado")) {
           throw new Error(`Conta criada, mas o convite não vinculou: ${inviteError.message}`);
         }
       }
-      setNotice(isCoach ? "Conta do treinador criada. Entrando no painel..." : "Conta criada e vinculada ao seu cadastro de aluno.");
+      setNotice("Conta criada e vinculada ao seu cadastro de aluno.");
       await login(new Event("submit") as unknown as FormEvent);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : (caught as {message?: string})?.message || "Erro ao criar conta.");
@@ -256,7 +263,7 @@ export default function Home() {
     }
     const studentIds = data.map((row) => row.id);
     const referenceMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-01`;
-    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult] = await Promise.all([
+    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult] = await Promise.all([
       supabase.from("payments").select("student_id, status").eq("reference_month", referenceMonth).in("student_id", studentIds),
       supabase
         .from("workouts")
@@ -276,6 +283,14 @@ export default function Home() {
             .select("id, student_id, kind, message, urgent, created_at")
             .order("created_at", { ascending: false })
             .limit(100),
+      profileId
+        ? Promise.resolve({ data: [] as never[], error: null })
+        : supabase
+            .from("student_invites")
+            .select("email, code, student_id")
+            .is("accepted_at", null)
+            .gt("expires_at", new Date().toISOString())
+            .order("created_at", { ascending: false }),
     ]);
     const paymentByStudent = new Map((paymentRows || []).map((row) => [row.student_id, row.status]));
     const statusMap: Record<string, WorkoutStatus> = {
@@ -363,6 +378,16 @@ export default function Home() {
       when: new Date(row.created_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
       urgent: Boolean(row.pain),
     }));
+    if (!profileId && !inviteResult.error) {
+      const links: Record<string, string> = {};
+      const pendingStudentIds = new Set(mapped.filter((student) => !student.profileId).map((student) => student.id));
+      for (const invite of (inviteResult.data || []) as { email: string; code: string; student_id: string | null }[]) {
+        if (invite.student_id && pendingStudentIds.has(invite.student_id) && !links[invite.email]) {
+          links[invite.email] = `${window.location.origin}/?convite=${invite.code}`;
+        }
+      }
+      setInviteLinks(links);
+    }
     setAlerts(notificationAlerts.length ? notificationAlerts : feedbackAlerts);
     setWorkouts(loadedWorkouts);
     setStudents(mapped);
@@ -797,7 +822,6 @@ export default function Home() {
               <>
                 <div className="actions" role="tablist" aria-label="Tipo de acesso">
                   <button type="button" className={authMode === "login" ? "btn primary small" : "btn small"} onClick={() => setAuthMode("login")}>Entrar</button>
-                  <button type="button" className={authMode === "coach-signup" ? "btn primary small" : "btn small"} onClick={() => setAuthMode("coach-signup")}>Criar conta do treinador</button>
                   <button type="button" className={authMode === "student-invite" ? "btn primary small" : "btn small"} onClick={() => setAuthMode("student-invite")}>Tenho convite de aluno</button>
                 </div>
                 <form className="form" onSubmit={authMode === "login" ? login : signup} style={{ marginTop: 16 }}>
@@ -813,12 +837,10 @@ export default function Home() {
                   <label>E-mail<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" /></label>
                   <label>Senha<input type="password" required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "login" ? "current-password" : "new-password"} /></label>
                   <button className="btn primary" disabled={busy}>
-                    {busy ? "Aguarde..." : authMode === "login" ? "Entrar" : authMode === "coach-signup" ? "Criar conta do treinador" : "Criar minha conta de aluno"}
+                    {busy ? "Aguarde..." : authMode === "login" ? "Entrar" : "Criar minha conta de aluno"}
                   </button>
                   <p className="muted">
-                    {authMode === "coach-signup"
-                      ? "Somente o primeiro cadastro nasce como treinador. Depois disso, novos usuários entram como alunos por convite."
-                      : authMode === "student-invite"
+                    {authMode === "student-invite"
                         ? "Use o mesmo e-mail que o treinador cadastrou. O convite vincula seu login à sua planilha."
                         : "Treinador e alunos usam o mesmo login; o app abre a área certa pelo perfil."}
                   </p>
@@ -980,12 +1002,16 @@ export default function Home() {
                         <h3>{student.name}</h3>
                         <p className="muted">{student.frequency} dias/semana · {student.level} · {student.goal}</p>
                         <p className="muted">Adesão: {adherence(student)}% · sequência de {student.streak} treinos · mensalidade {formatBRL(studentFee(student))}{student.manualBlock ? " · bloqueado manualmente" : ""}</p>
+                        <p className="muted">{student.profileId ? "Já entrou no app" : inviteLinks[student.email] ? "Convite pronto para enviar" : "Sem convite válido"} · {(student.phone || "").replace(/\D/g, "").length >= 12 ? "WhatsApp cadastrado" : "falta WhatsApp"}</p>
                       </div>
                       <div className="actions">
                         <span className={`pill ${student.paymentStatus}`}>{paymentLabel[student.paymentStatus]}</span>
                         <button className="btn small" onClick={() => editStudent(student)}>Editar</button>
                         <button className={`btn small ${student.manualBlock ? "blue" : "danger"}`} disabled={busy} onClick={() => toggleManualBlock(student)}>{student.manualBlock ? "Desbloquear" : "Bloquear"}</button>
                         <button className="btn small" disabled={busy} onClick={() => createInvite(student)}>Gerar convite</button>
+                        {inviteLinks[student.email] && (student.phone || "").replace(/\D/g, "").length >= 12 && (
+                          <a className="btn small blue" href={inviteWhatsAppLink(student, inviteLinks[student.email])} target="_blank" rel="noreferrer">Enviar convite no WhatsApp</a>
+                        )}
                         <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Montar ciclo</button>
                         {inviteLinks[student.email] && (
                           <span className="muted" style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>
