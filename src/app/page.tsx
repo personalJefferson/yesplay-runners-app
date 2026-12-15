@@ -20,7 +20,7 @@ import {
   type WorkoutStatus,
 } from "@/lib/domain";
 import { parseStudentsCsv, type CsvImportResult } from "@/lib/csv";
-import { getSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase";
+import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 
 type Role = "coach" | "student" | "blocked" | null;
 type View = "painel" | "alunos" | "gerador" | "pagamentos" | "alertas" | "semana" | "evolucao" | "ranking" | "pagamento";
@@ -46,7 +46,7 @@ function initialWorkouts(students: Student[]): Workout[] {
 }
 
 export default function Home() {
-  const configured = isSupabaseConfigured();
+  const [configured, setConfigured] = useState(isSupabaseConfigured());
   const [role, setRole] = useState<Role>(null);
   const [view, setView] = useState<View>("painel");
   const [students, setStudents] = useState<Student[]>(configured ? [] : demoStudents);
@@ -81,6 +81,26 @@ export default function Home() {
   const paidCount = students.filter((student) => student.paymentStatus === "pago").length;
   const overdueCount = students.filter((student) => ["atrasado", "bloqueado"].includes(student.paymentStatus)).length;
   const todayBilling = billingState(new Date(), false);
+
+  // Se as variáveis do Supabase só existem no servidor (cadastradas na
+  // hospedagem depois da construção), busca a configuração pública e sai
+  // do modo demonstração sem precisar reconstruir o app.
+  useEffect(() => {
+    if (configured) return;
+    let cancelled = false;
+    loadRuntimeConfig().then((ok) => {
+      if (!ok || cancelled) return;
+      setStudents([]);
+      setWorkouts([]);
+      setAlerts([]);
+      setSelectedStudentId("");
+      setCurrentStudentId("");
+      setConfigured(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [configured]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);

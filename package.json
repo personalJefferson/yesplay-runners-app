@@ -17,7 +17,7 @@
   "name": "yesplay-runners-app",
   "private": true,
   "scripts": {
-    "build": "next build",
+    "build": "node scripts/build.mjs",
     "dev": "next dev",
     "lint": "next lint",
     "start": "next start",
@@ -27,7 +27,7 @@
     "seed": "node scripts/seed.mjs",
     "import:students": "node scripts/import-students.mjs",
     "invite:create": "node scripts/create-invite.mjs",
-    "cf:build": "opennextjs-cloudflare build",
+    "cf:build": "YESPLAY_CF_BUILD=1 opennextjs-cloudflare build",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
     "cf:typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"

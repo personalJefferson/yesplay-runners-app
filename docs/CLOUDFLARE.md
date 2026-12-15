@@ -6,6 +6,9 @@ comercial e inclui 100 mil requisições/dia e 5 Cron Triggers por conta.
 
 ## Comandos
 
+- `npm run build` — na Cloudflare (Workers Builds define `WORKERS_CI=1`)
+  gera o Worker via OpenNext; na Vercel/local, construção normal do Next.
+  Ou seja: o comando de build padrão do painel da Cloudflare já funciona.
 - `npm run cf:build` — gera o Worker em `.open-next/`
 - `npm run preview` — build + roda local no runtime dos Workers
 - `npm run deploy` — build + publica (exige login na conta Cloudflare)
@@ -13,8 +16,9 @@ comercial e inclui 100 mil requisições/dia e 5 Cron Triggers por conta.
 ## Variáveis de ambiente (cadastrar no painel da Cloudflare)
 
 Em Workers & Pages > yesplay-runners > Settings > Variables and secrets.
-As `NEXT_PUBLIC_*` também precisam existir como variáveis de build
-(Settings > Build > Build variables), porque entram no código na compilação.
+As `NEXT_PUBLIC_*` de execução bastam: o app busca a configuração pública em
+`/api/config` ao abrir. Cadastrá-las também como variáveis de build
+(Settings > Build > Build variables) continua válido, mas não é obrigatório.
 
 Obrigatórias para sair do modo demonstração:
 
