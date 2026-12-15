@@ -9,6 +9,7 @@ import {
   demoStudents,
   generateCycle,
   rankStudents,
+  speedLabelForPace,
   studentFee,
 } from "./domain";
 
@@ -67,6 +68,55 @@ describe("modelos de treino", () => {
     const week1 = cycle.workouts.filter((item) => item.week === 1);
     expect(week1.map((item) => item.weekday)).toEqual(["Segunda", "Terça", "Quarta", "Quinta", "Sábado"]);
     expect(week1[2].title).toContain("Z1/Z2");
+  });
+
+  it("treino leve mostra pace e velocidade da zona", () => {
+    // 3 dias: quarta leve em Z2 (5'30–5'05 -> 10,9–11,8 km/h)
+    const cycle3 = generateCycle({ student: demoStudents[1], weeks: 4 });
+    const quarta = cycle3.workouts.find((w) => w.week === 1 && w.weekday === "Quarta")!;
+    expect(quarta.description).toContain("Z2 (5'30–5'05/km · 10,9–11,8 km/h)");
+    // regenerativo da semana de recuperação: Z1/Z2 com pace e velocidade
+    const regenerativo = cycle3.workouts.find((w) => w.title === "Rodagem regenerativa")!;
+    expect(regenerativo.description).toContain("Z1/Z2 (6'15–5'35 a 5'30–5'05/km · 9,6–11,8 km/h)");
+    // longo leve: início em Z1 também com pace/velocidade
+    const longoLeve = cycle3.workouts.find((w) => w.title === "Longo leve")!;
+    expect(longoLeve.description).toContain("1 km Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
+    // 4 dias: segunda leve em Z1; 5 dias: quarta leve extra em Z1/Z2
+    const segundaLeve = generateCycle({ student: demoStudents[0], weeks: 5 }).workouts[0];
+    expect(segundaLeve.description).toContain("Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
+    const quartaExtra = generateCycle({ student: demoStudents[2], weeks: 5 }).workouts.find(
+      (w) => w.week === 1 && w.weekday === "Quarta",
+    )!;
+    expect(quartaExtra.description).toContain("km/h");
+    // aquecimento e trote de recuperação também levam o pace leve
+    const forte = cycle3.workouts.find((w) => w.week === 2 && w.weekday === "Segunda")!;
+    expect(forte.description).toContain("leve em Z2 (5'30–5'05/km · 10,9–11,8 km/h)");
+    expect(forte.description).toContain("Aquecimento: 1 km leve em Z1 (6'15–5'35/km");
+  });
+
+  it("converte pace para velocidade invertendo a faixa", () => {
+    expect(speedLabelForPace("6:00–6:30")).toBe("9,2–10,0 km/h");
+    expect(speedLabelForPace("6'00–6'30")).toBe("9,2–10,0 km/h");
+    expect(speedLabelForPace("5'30")).toBe("10,9 km/h");
+    expect(speedLabelForPace("≤4'20")).toBe("≥13,8 km/h");
+    expect(speedLabelForPace("—")).toBe("");
+    expect(speedLabelForPace("")).toBe("");
+  });
+
+  it("aluno sem zonas não ganha pace inventado nem traço vazio", () => {
+    const semZonas = {
+      ...demoStudents[1],
+      zones: {
+        Z1: { pace: "—", use: "" }, Z2: { pace: "—", use: "" }, Z3: { pace: "—", use: "" },
+        Z4: { pace: "—", use: "" }, Z5: { pace: "—", use: "" },
+      },
+    };
+    const cycle = generateCycle({ student: semZonas, weeks: 4 });
+    for (const workout of cycle.workouts) {
+      expect(workout.description).not.toContain("—");
+      expect(workout.description).not.toContain("km/h");
+    }
+    expect(cycle.workouts.find((w) => w.weekday === "Quarta")!.description).toContain("em Z2");
   });
 
   it("rascunho nunca nasce publicado", () => {

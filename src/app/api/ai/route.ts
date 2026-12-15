@@ -40,7 +40,9 @@ export async function POST(request: Request) {
             role: "system",
             content:
               "Você ajuda um treinador de corrida brasileiro. Revise o rascunho sem mudar a estrutura semanal, " +
-              "as zonas nem os dias. Responda somente com um resumo curto em pt-BR e alertas de segurança. " +
+              "as zonas nem os dias. Mantenha pace e velocidade (km/h) em todos os treinos, inclusive os " +
+              "leves/regenerativos (Z1/Z2); se o aluno não tiver zonas cadastradas, não invente pace. " +
+              "Responda somente com um resumo curto em pt-BR e alertas de segurança. " +
               "Nunca aprove nem publique o treino: o treinador decide.",
           },
           {
