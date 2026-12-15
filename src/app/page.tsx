@@ -304,11 +304,15 @@ export default function Home() {
         const supabase = getSupabaseBrowserClient();
         const { data: auth } = await supabase!.auth.getUser();
         if (auth.user) {
-          const { error: insertError } = await supabase!.from("students").insert({
+          const { data: inserted, error: insertError } = await supabase!.from("students").insert({
             coach_id: auth.user.id, full_name: student.name, email: student.email, phone: student.phone, cpf: student.cpf || null,
             frequency: student.frequency, goal: student.goal, level: student.level, zones,
-          });
+          }).select("id").single();
           if (insertError) setError(`Não salvou no Supabase: ${insertError.message}`);
+          else if (inserted?.id) {
+            setStudents((current) => current.map((item) => item.id === student.id ? { ...item, id: inserted.id } : item));
+            setSelectedStudentId(inserted.id);
+          }
         }
       }
     }
