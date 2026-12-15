@@ -41,6 +41,10 @@ const statusLabel: Record<WorkoutStatus, string> = {
   "nao-feito": "Não feito",
 };
 
+function normalizeSearch(text: string): string {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
 function initialWorkouts(students: Student[]): Workout[] {
   return students.flatMap((student) =>
     generateCycle({ student }).workouts.filter((workout) => workout.week === 1),
@@ -69,6 +73,7 @@ export default function Home() {
   const [csvPreview, setCsvPreview] = useState<CsvImportResult | null>(null);
   const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [studentSearch, setStudentSearch] = useState("");
   const [studentForm, setStudentForm] = useState({
     name: "", email: "", phone: "", cpf: "", monthlyFee: "85", frequency: 3 as Frequency, goal: "", level: "intermediário" as Student["level"],
     z1: "6'15–5'35", z2: "5'30–5'05", z3: "5'00–4'40", z4: "4'34–4'21", z5: "≤4'20",
@@ -80,6 +85,11 @@ export default function Home() {
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
   const ranking = useMemo(() => rankStudents(students), [students]);
+  const filteredStudents = useMemo(() => {
+    const term = normalizeSearch(studentSearch);
+    if (!term) return students;
+    return students.filter((student) => normalizeSearch(student.name).includes(term));
+  }, [students, studentSearch]);
   const paidCount = students.filter((student) => student.paymentStatus === "pago").length;
   const overdueCount = students.filter((student) => ["atrasado", "bloqueado"].includes(student.paymentStatus)).length;
   const todayBilling = billingState(new Date(), false);
@@ -960,8 +970,11 @@ export default function Home() {
               </article>
               <article className="card">
                 <h2>Alunos</h2>
-                <div className="list">
-                  {students.map((student) => (
+                <label className="form">Pesquisar aluno pelo nome
+                  <input type="search" placeholder="Digite o nome do aluno" value={studentSearch} onChange={(e) => setStudentSearch(e.target.value)} />
+                </label>
+                <div className="list" style={{ marginTop: 14 }}>
+                  {filteredStudents.map((student) => (
                     <div className="row" key={student.id}>
                       <div>
                         <h3>{student.name}</h3>
@@ -983,6 +996,7 @@ export default function Home() {
                     </div>
                   ))}
                   {!students.length && <p className="muted">Nenhum aluno cadastrado ainda.</p>}
+                  {!!students.length && !filteredStudents.length && <p className="muted">Nenhum aluno encontrado com esse nome.</p>}
                 </div>
               </article>
             </section>
@@ -1046,8 +1060,11 @@ export default function Home() {
                   Recebimento no CPF, com cobrança Pix nova todo mês. Avisos no WhatsApp nos dias 5, 10, 13, 17 e 24.
                   Quem não pagar fica bloqueado no dia 25 e é liberado automaticamente pelo webhook do Asaas.
                 </p>
-                <div className="list">
-                  {students.map((student) => (
+                <label className="form">Pesquisar aluno pelo nome
+                  <input type="search" placeholder="Digite o nome do aluno" value={studentSearch} onChange={(e) => setStudentSearch(e.target.value)} />
+                </label>
+                <div className="list" style={{ marginTop: 14 }}>
+                  {filteredStudents.map((student) => (
                     <div className="row" key={student.id}>
                       <div><h3>{student.name}</h3><p className="muted">{formatBRL(studentFee(student))} · vencimento dia 10 · {student.email}{student.manualBlock ? " · bloqueado manualmente" : ""}</p></div>
                       <div className="actions">
@@ -1062,6 +1079,7 @@ export default function Home() {
                     </div>
                   ))}
                   {!students.length && <p className="muted">Nenhum aluno cadastrado ainda.</p>}
+                  {!!students.length && !filteredStudents.length && <p className="muted">Nenhum aluno encontrado com esse nome.</p>}
                 </div>
               </article>
             </section>
