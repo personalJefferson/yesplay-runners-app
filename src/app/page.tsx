@@ -157,7 +157,7 @@ export default function Home() {
         await loadStudentsFromSupabase(data.user.id);
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Erro ao entrar.");
+      setError(caught instanceof Error ? caught.message : (caught as {message?: string})?.message || "Erro ao entrar.");
     } finally {
       setBusy(false);
     }
@@ -198,7 +198,7 @@ export default function Home() {
       setNotice(isCoach ? "Conta do treinador criada. Entrando no painel..." : "Conta criada e vinculada ao seu cadastro de aluno.");
       await login(new Event("submit") as unknown as FormEvent);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Erro ao criar conta.");
+      setError(caught instanceof Error ? caught.message : (caught as {message?: string})?.message || "Erro ao criar conta.");
     } finally {
       setBusy(false);
     }
