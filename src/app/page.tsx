@@ -404,12 +404,17 @@ export default function Home() {
   function editStudent(student: Student) {
     setEditingId(student.id);
     setStudentForm({
-      name: student.name, email: student.email, phone: student.phone, cpf: student.cpf || "", frequency: student.frequency,
-      goal: student.goal, level: student.level,
-      z1: student.zones.Z1.pace, z2: student.zones.Z2.pace, z3: student.zones.Z3.pace,
-      z4: student.zones.Z4.pace, z5: student.zones.Z5.pace,
+      name: student.name || "", email: student.email || "", phone: student.phone || "", cpf: student.cpf || "",
+      frequency: student.frequency || 3, goal: student.goal || "evoluir na corrida", level: student.level || "intermediário",
+      z1: student.zones?.Z1?.pace || "6'15–5'35", z2: student.zones?.Z2?.pace || "5'30–5'05",
+      z3: student.zones?.Z3?.pace || "5'00–4'40", z4: student.zones?.Z4?.pace || "4'34–4'21",
+      z5: student.zones?.Z5?.pace || "≤4'20",
     });
     setView("alunos");
+    requestAnimationFrame(() => {
+      document.getElementById("titulo-alunos")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById("aluno-nome")?.focus({ preventScroll: true });
+    });
   }
 
   async function handleCsvFile(file: File | undefined) {
@@ -845,10 +850,10 @@ export default function Home() {
               <article className="card">
                 <h2 id="titulo-alunos">{editingId ? "Editar aluno" : "Cadastrar aluno"}</h2>
                 <form className="form" onSubmit={saveStudent}>
-                  <label>Nome<input required value={studentForm.name} onChange={(e) => setStudentForm({ ...studentForm, name: e.target.value })} /></label>
+                  <label>Nome<input id="aluno-nome" required value={studentForm.name} onChange={(e) => setStudentForm({ ...studentForm, name: e.target.value })} /></label>
                   <div className="form-row">
                     <label>E-mail<input type="email" required value={studentForm.email} onChange={(e) => setStudentForm({ ...studentForm, email: e.target.value })} /></label>
-                    <label>WhatsApp com DDI/DDD<input required inputMode="tel" placeholder="5551999999999" value={studentForm.phone} onChange={(e) => setStudentForm({ ...studentForm, phone: e.target.value })} /></label>
+                    <label>WhatsApp com DDI/DDD<input inputMode="tel" placeholder="5551999999999" value={studentForm.phone} onChange={(e) => setStudentForm({ ...studentForm, phone: e.target.value })} /></label>
                     <label>CPF para cobrança Pix<input inputMode="numeric" placeholder="Somente números" value={studentForm.cpf} onChange={(e) => setStudentForm({ ...studentForm, cpf: e.target.value })} /></label>
                   </div>
                   <div className="form-row">
