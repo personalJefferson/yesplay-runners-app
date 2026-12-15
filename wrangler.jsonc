@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "yesplay-runners",
+  "main": "custom-worker.mjs",
+  "compatibility_date": "2026-12-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true
+  },
+  // Não apagar variáveis/segredos cadastrados no painel da Cloudflare a cada deploy.
+  "keep_vars": true,
+  // Valores não secretos. Os demais (Supabase, Asaas, WhatsApp, CRON_SECRET)
+  // são cadastrados no painel da Cloudflare, nunca neste arquivo.
+  "vars": {
+    "MONTHLY_FEE_BRL": "85",
+    "WHATSAPP_TEMPLATE_BILLING": "lembrete_mensalidade",
+    "WHATSAPP_TEMPLATE_WORKOUT": "treino_publicado"
+  },
+  // Equivalente ao cron da Vercel (vercel.json): todo dia 12:00 UTC (09:00 em Brasília).
+  "triggers": {
+    "crons": ["0 12 * * *"]
+  }
+}

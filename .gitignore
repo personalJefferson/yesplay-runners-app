@@ -8,3 +8,9 @@ coverage/
 tsconfig.tsbuildinfo
 # Logo original binaria; a versao usada pelo app e logo-yesplay.svg
 public/logo-yesplay.png
+.open-next/
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+cloudflare-env.d.ts
