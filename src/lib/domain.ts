@@ -28,6 +28,7 @@ export interface Student {
   goal: string;
   level: "iniciante" | "intermediário" | "avançado";
   paymentStatus: PaymentStatus;
+  paymentPaid?: boolean;
   zones: Record<"Z1" | "Z2" | "Z3" | "Z4" | "Z5", Zone>;
   targets: { distance: string; pace: string }[];
   planned: number;
@@ -67,7 +68,7 @@ export interface CycleDraft {
 export interface CoachAlert {
   id: string;
   studentName: string;
-  kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso";
+  kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso" | "pagamento";
   message: string;
   when: string;
   urgent?: boolean;

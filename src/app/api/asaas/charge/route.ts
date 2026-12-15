@@ -34,7 +34,7 @@ async function asaas(path: string, init: RequestInit) {
 export async function POST(request: Request) {
   if (!process.env.ASAAS_API_KEY) {
     return NextResponse.json(
-      { configured: false, message: "Configure ASAAS_API_KEY para criar cobranças reais. Nenhuma cobrança foi criada." },
+      { configured: false, message: "Cobrança automática não configurada; use o Pix direto do treinador." },
       { status: 501 },
     );
   }

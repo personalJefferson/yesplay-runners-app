@@ -28,7 +28,14 @@ import {
   type Workout,
   type WorkoutStatus,
 } from "@/lib/domain";
+import qrcode from "qrcode-generator";
 import { parseStudentsCsv, type CsvImportResult } from "@/lib/csv";
+import {
+  buildStudentMonthlyPix,
+  COACH_PIX_CITY,
+  COACH_PIX_KEY_DISPLAY,
+  COACH_PIX_RECEIVER_NAME,
+} from "@/lib/pix";
 import { formatDuration, formatWatchPace, parsePaceToSeconds, parseWatchFile } from "@/lib/watchImport";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 
@@ -100,6 +107,96 @@ function HealthFields({ form, onChange }: {
   );
 }
 
+interface PixCharge {
+  studentId: string;
+  studentName: string;
+  amount: number;
+  payload: string;
+  source: "direto" | "asaas";
+  referenceLabel: string;
+  qrImageBase64?: string;
+}
+
+function PixQrCode({ payload }: { payload: string }) {
+  const path = useMemo(() => {
+    try {
+      const qr = qrcode(0, "M");
+      qr.addData(payload);
+      qr.make();
+      const count = qr.getModuleCount();
+      let d = "";
+      for (let row = 0; row < count; row += 1) {
+        for (let col = 0; col < count; col += 1) {
+          if (qr.isDark(row, col)) d += `M${col} ${row}h1v1h-1z`;
+        }
+      }
+      return { d, count };
+    } catch {
+      return null;
+    }
+  }, [payload]);
+  if (!path) return null;
+  return (
+    <svg
+      role="img"
+      aria-label="QR Code do Pix da mensalidade"
+      viewBox={`-2 -2 ${path.count + 4} ${path.count + 4}`}
+      style={{ width: 220, maxWidth: "100%", height: "auto", background: "#fff", borderRadius: 12 }}
+    >
+      <rect x={-2} y={-2} width={path.count + 4} height={path.count + 4} fill="#fff" />
+      <path d={path.d} fill="#111" />
+    </svg>
+  );
+}
+
+function PixChargeCard({ charge, onCopy, onNotifyPaid, notifyBusy, notified }: {
+  charge: PixCharge;
+  onCopy: (text: string, label: string) => void;
+  onNotifyPaid?: () => void;
+  notifyBusy?: boolean;
+  notified?: boolean;
+}) {
+  return (
+    <div className="notice" style={{ marginTop: 16 }}>
+      <h3>Pix da mensalidade de {charge.referenceLabel} — {formatBRL(charge.amount)}</h3>
+      <p className="muted">
+        {charge.source === "direto"
+          ? <>Pague para <strong>{COACH_PIX_RECEIVER_NAME}</strong> ({COACH_PIX_CITY}/RS) usando o QR Code,
+            o código copia e cola ou a chave Pix <strong>{COACH_PIX_KEY_DISPLAY}</strong>. Depois avise o treinador
+            para ele conferir na conta e liberar seu acesso.</>
+          : <>Pague usando o QR Code ou o código copia e cola. A confirmação chega automaticamente pelo Asaas.</>}
+      </p>
+      <div style={{ display: "flex", justifyContent: "center", margin: "12px 0" }}>
+        {charge.qrImageBase64
+          ? (
+            // QR Code devolvido pelo Asaas como imagem.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={`data:image/png;base64,${charge.qrImageBase64}`} alt="QR Code do Pix da mensalidade" width={220} height={220} style={{ maxWidth: "100%", height: "auto", background: "#fff", borderRadius: 12 }} />
+          )
+          : <PixQrCode payload={charge.payload} />}
+      </div>
+      <label className="form">Pix copia e cola
+        <textarea readOnly rows={4} value={charge.payload} onFocus={(event) => event.target.select()} />
+      </label>
+      <div className="actions" style={{ marginTop: 10 }}>
+        <button type="button" className="btn primary small" onClick={() => onCopy(charge.payload, "Código Pix copiado. Cole no app do seu banco para pagar.")}>
+          Copiar código Pix
+        </button>
+        {charge.source === "direto" && (
+          <button type="button" className="btn small" onClick={() => onCopy(COACH_PIX_KEY_DISPLAY, "Chave Pix copiada.")}>
+            Copiar chave Pix
+          </button>
+        )}
+        {onNotifyPaid && charge.source === "direto" && (
+          <button type="button" className="btn blue small" disabled={notifyBusy || notified} onClick={onNotifyPaid}>
+            {notified ? "Treinador avisado" : notifyBusy ? "Avisando..." : "Já paguei, avisar o treinador"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function initialWorkouts(students: Student[]): Workout[] {
   return students.flatMap((student) =>
     generateCycle({ student }).workouts.filter((workout) => workout.week === 1),
@@ -139,6 +236,8 @@ export default function Home() {
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
   });
+  const [pixCharge, setPixCharge] = useState<PixCharge | null>(null);
+  const [paidNoticeKey, setPaidNoticeKey] = useState("");
 
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
@@ -416,6 +515,7 @@ export default function Home() {
         goal: row.goal || "",
         level: row.level || "intermediário",
         paymentStatus: row.manual_block ? "bloqueado" : paymentStatus === "paid" ? "pago" : paymentStatus === "blocked" ? "bloqueado" : paymentStatus === "overdue" ? "atrasado" : "pendente",
+        paymentPaid: paymentStatus === "paid",
         zones: row.zones?.Z1 ? row.zones : {
           Z1: { pace: "—", use: "Aquecimento e recuperação" }, Z2: { pace: "—", use: "Base aeróbica" },
           Z3: { pace: "—", use: "Moderado" }, Z4: { pace: "—", use: "Limiar" }, Z5: { pace: "—", use: "Velocidade" },
@@ -587,7 +687,7 @@ export default function Home() {
         }
       }
       setStudents((current) => current.map((item) => item.id === student.id
-        ? { ...item, manualBlock: block, paymentStatus: block ? "bloqueado" : item.paymentStatus === "bloqueado" ? "pendente" : item.paymentStatus }
+        ? { ...item, manualBlock: block, paymentStatus: block ? "bloqueado" : item.paymentPaid ? "pago" : item.paymentStatus === "bloqueado" ? "pendente" : item.paymentStatus }
         : item));
       setNotice(block
         ? `${student.name} bloqueado manualmente. Ele vê só a tela de pagamento até você desbloquear.`
@@ -882,24 +982,144 @@ export default function Home() {
     }
   }
 
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(label);
+    } catch {
+      setError("Não consegui copiar automaticamente. Toque no código, selecione tudo e copie na mão.");
+    }
+  }
+
   async function createPix(student: Student) {
     setBusy(true);
     setError("");
+    const now = new Date();
+    const referenceLabel = now.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+    const amount = studentFee(student);
+    // Sem Asaas configurado, o caminho padrão é o Pix direto do treinador:
+    // código gerado no próprio app, sem taxa e sem mensagem técnica.
+    const showDirectPix = () => {
+      setPixCharge({
+        studentId: student.id,
+        studentName: student.name,
+        amount,
+        payload: buildStudentMonthlyPix(student.id, amount, now),
+        source: "direto",
+        referenceLabel,
+      });
+      setNotice(`Pix de ${formatBRL(amount)} gerado para ${student.name}. Pague pelo QR Code, pelo copia e cola ou pela chave do treinador.`);
+    };
     try {
+      if (!configured) {
+        showDirectPix();
+        return;
+      }
       const response = await fetch("/api/asaas/charge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          studentId: configured ? student.id : undefined,
+          studentId: student.id,
           customerId: student.asaasCustomerId,
-          name: student.name, email: student.email, phone: student.phone, cpf: student.cpf, amount: studentFee(student),
+          name: student.name, email: student.email, phone: student.phone, cpf: student.cpf, amount,
         }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Não foi possível gerar o Pix.");
-      setNotice(`Pix gerado para ${student.name}. Código copia e cola: ${data.pixCopyPaste}`);
+      const data = await response.json().catch(() => ({}));
+      if (data.configured === false) {
+        showDirectPix();
+        return;
+      }
+      if (!response.ok) throw new Error(data.message || "Não foi possível gerar o Pix agora. Tente de novo ou fale com o treinador.");
+      setPixCharge({
+        studentId: student.id,
+        studentName: student.name,
+        amount: Number(data.amount) > 0 ? Number(data.amount) : amount,
+        payload: data.pixCopyPaste,
+        source: "asaas",
+        referenceLabel,
+        qrImageBase64: data.pixQrCodeBase64,
+      });
+      setNotice(`Pix gerado para ${student.name}. A confirmação do pagamento chega automaticamente.`);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Erro ao gerar Pix.");
+      setError(caught instanceof Error ? caught.message : "Erro ao gerar Pix. Tente de novo ou fale com o treinador.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function notifyPayment(student: Student) {
+    const now = new Date();
+    const noticeKey = `${student.id}-${now.getFullYear()}-${now.getMonth() + 1}`;
+    if (paidNoticeKey === noticeKey) return;
+    const referenceLabel = now.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+    const message = `${student.name} informou que pagou a mensalidade de ${referenceLabel} (${formatBRL(studentFee(student))}) pelo Pix direto. Confira na sua conta e marque como paga em Pagamentos para liberar o acesso.`;
+    setBusy(true);
+    setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const { data: studentRow, error: studentError } = await supabase!
+          .from("students").select("coach_id").eq("id", student.id).maybeSingle();
+        if (studentError || !studentRow?.coach_id) {
+          throw new Error("Não consegui avisar o treinador agora. Chame ele no WhatsApp e envie o comprovante.");
+        }
+        const { error: notificationError } = await supabase!.from("coach_notifications").insert({
+          coach_id: studentRow.coach_id,
+          student_id: student.id,
+          kind: "pagamento",
+          message,
+          urgent: Boolean(student.manualBlock) || student.paymentStatus === "bloqueado",
+        });
+        if (notificationError) {
+          throw new Error("Não consegui avisar o treinador agora. Chame ele no WhatsApp e envie o comprovante.");
+        }
+      } else {
+        setAlerts((current) => [{
+          id: `pagamento-${Date.now()}`, studentName: student.name, kind: "pagamento" as const,
+          message, when: "agora", urgent: student.paymentStatus === "bloqueado",
+        }, ...current]);
+      }
+      setPaidNoticeKey(noticeKey);
+      setNotice("Treinador avisado. Assim que ele conferir o Pix na conta, ele marca como pago e libera seu acesso.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui avisar o treinador agora.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function markPaymentPaid(student: Student) {
+    setBusy(true);
+    setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const now = new Date();
+        const yearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+        const { error: paymentError } = await supabase!.from("payments").upsert({
+          student_id: student.id,
+          reference_month: `${yearMonth}-01`,
+          amount_brl: studentFee(student),
+          due_date: `${yearMonth}-10`,
+          status: "paid",
+          paid_at: now.toISOString(),
+        }, { onConflict: "student_id,reference_month" });
+        if (paymentError) throw new Error(`Não consegui marcar como paga: ${paymentError.message}`);
+        // Bloqueio manual é soberano: marcar pago não desbloqueia sozinho.
+        if (!student.manualBlock && student.profileId) {
+          const { error: profileError } = await supabase!.from("profiles")
+            .update({ access_status: "active" }).eq("id", student.profileId);
+          if (profileError) throw new Error(`Mensalidade marcada como paga, mas não consegui liberar o acesso: ${profileError.message}`);
+        }
+      }
+      setStudents((current) => current.map((item) => item.id === student.id
+        ? { ...item, paymentPaid: true, paymentStatus: item.manualBlock ? "bloqueado" : "pago" }
+        : item));
+      setNotice(student.manualBlock
+        ? `Mensalidade de ${student.name} marcada como paga. Ele continua bloqueado manualmente até você tocar em Desbloquear.`
+        : `Mensalidade de ${student.name} marcada como paga e acesso liberado.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não foi possível marcar a mensalidade como paga.");
     } finally {
       setBusy(false);
     }
@@ -937,7 +1157,7 @@ export default function Home() {
       : student));
     setRole("student");
     setView("semana");
-    setNotice("Pagamento simulado na demonstração: acesso liberado. No app real, quem libera é o webhook do Asaas.");
+    setNotice("Pagamento simulado na demonstração: acesso liberado. No app real, o treinador confere o Pix e marca como pago para liberar.");
   }
 
   const navItems: { id: View; label: string }[] = role === "coach"
@@ -1286,12 +1506,15 @@ export default function Home() {
               <article className="card">
                 <h2 id="titulo-pagamentos">Mensalidades Pix</h2>
                 <p className="muted">
-                  Recebimento no CPF, com cobrança Pix nova todo mês. Avisos no WhatsApp nos dias 5, 10, 13, 17 e 24.
-                  Quem não pagar fica bloqueado no dia 25 e é liberado automaticamente pelo webhook do Asaas.
+                  O aluno gera o Pix do mês direto para a sua chave, sem taxa, e toca em “Já paguei” para te avisar.
+                  Confira o valor na sua conta e toque em <strong>Marcar como paga</strong> para liberar o acesso dele.
+                  Avisos no WhatsApp nos dias 5, 10, 13, 17 e 24; quem não pagar fica bloqueado no dia 25.
+                  Aluno bloqueado manualmente continua bloqueado mesmo com a mensalidade paga, até você desbloquear.
                 </p>
                 <label className="form">Pesquisar aluno pelo nome
                   <input type="search" placeholder="Digite o nome do aluno" value={studentSearch} onChange={(e) => setStudentSearch(e.target.value)} />
                 </label>
+                {pixCharge && <PixChargeCard charge={pixCharge} onCopy={copyText} />}
                 <div className="list" style={{ marginTop: 14 }}>
                   {filteredStudents.map((student) => (
                     <div className="row" key={student.id}>
@@ -1299,6 +1522,9 @@ export default function Home() {
                       <div className="actions">
                         <span className={`pill ${student.paymentStatus}`}>{paymentLabel[student.paymentStatus]}</span>
                         <button className="btn small" disabled={busy} onClick={() => createPix(student)}>Gerar Pix</button>
+                        <button className="btn small primary" disabled={busy || student.paymentPaid || student.paymentStatus === "pago"} onClick={() => markPaymentPaid(student)}>
+                          {student.paymentPaid || student.paymentStatus === "pago" ? "Mensalidade paga" : "Marcar como paga"}
+                        </button>
                         <button className={`btn small ${student.manualBlock ? "blue" : "danger"}`} disabled={busy} onClick={() => toggleManualBlock(student)}>{student.manualBlock ? "Desbloquear" : "Bloquear"}</button>
                         <button className="btn small blue" disabled={busy} onClick={() => sendWhatsApp(student,
                           `Olá, ${student.name.replace(" (demo)", "")}! Sua mensalidade da YesPlay Runners é ${formatBRL(studentFee(student))} e vence dia 10. Pague pelo Pix enviado no app para manter seu acesso liberado.`)}>
@@ -1473,7 +1699,7 @@ export default function Home() {
                 <h2 id="titulo-pagamento">{formatBRL(studentFee(currentStudent))} via Pix</h2>
                 <p className="muted">
                   {role === "blocked"
-                    ? currentStudent.manualBlock ? "Seu acesso foi bloqueado pelo treinador. Fale com ele no WhatsApp para liberar." : "Sua mensalidade venceu dia 10 e o acesso foi bloqueado no dia 25. Pague o Pix para liberar treinos, evolução e ranking automaticamente."
+                    ? currentStudent.manualBlock ? "Seu acesso foi bloqueado pelo treinador. Fale com ele no WhatsApp para liberar." : "Sua mensalidade venceu dia 10 e o acesso foi bloqueado no dia 25. Gere o Pix do mês, pague e toque em “Já paguei, avisar o treinador”: ele confere na conta e libera seus treinos, evolução e ranking."
                     : "Sua mensalidade vence dia 10. Avisamos no WhatsApp nos dias 5, 10, 13, 17 e 24; o bloqueio acontece no dia 25."}
                 </p>
                 <p><span className={`pill ${currentStudent.paymentStatus}`}>{paymentLabel[currentStudent.paymentStatus]}</span></p>
@@ -1487,6 +1713,15 @@ export default function Home() {
                     <button className="btn" onClick={simulatePayment}>Simular pagamento confirmado (demo)</button>
                   )}
                 </div>
+                {pixCharge && pixCharge.studentId === currentStudent.id && (
+                  <PixChargeCard
+                    charge={pixCharge}
+                    onCopy={copyText}
+                    onNotifyPaid={() => notifyPayment(currentStudent)}
+                    notifyBusy={busy}
+                    notified={paidNoticeKey === `${currentStudent.id}-${new Date().getFullYear()}-${new Date().getMonth() + 1}`}
+                  />
+                )}
               </article>
               <article className="card">
                 <h2>Como funciona</h2>
@@ -1495,7 +1730,7 @@ export default function Home() {
                     <div className="row" key={item}><span>{item}</span></div>
                   ))}
                 </div>
-                <p className="muted">No ambiente real, a confirmação chega pelo webhook do Asaas e o acesso é liberado sem o treinador precisar conferir comprovante.</p>
+                <p className="muted">O Pix vai direto para a chave do treinador, sem taxa. Depois de pagar, toque em “Já paguei, avisar o treinador”: ele confere na conta, marca como pago e libera seu acesso.</p>
               </article>
             </section>
           )}
