@@ -243,6 +243,80 @@ export function speedLabelForPace(pace: string): string {
   return min === max ? `${min} km/h` : `${min}–${max} km/h`;
 }
 
+export interface CalculatedZones {
+  z1: string;
+  z2: string;
+  z3: string;
+  z4: string;
+  z5: string;
+}
+
+function formatZonePace(totalSeconds: number): string {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = Math.round(totalSeconds % 60).toString().padStart(2, "0");
+  return `${minutes}'${seconds}`;
+}
+
+function roundTo5(seconds: number): number {
+  return Math.round(seconds / 5) * 5;
+}
+
+/**
+ * Calcula Z1–Z4 a partir da Z5, no espaçamento das planilhas do Jefferson.
+ *
+ * Tabelas reais dele (pace lento–rápido):
+ * - Planilha de 3 dias: Z1 8'48–7'20, Z2 7'20–6'17, Z3 6'17–5'30,
+ *   Z4 5'30–4'53, Z5 4'53–4'24 (zonas largas, proporcionais à velocidade).
+ * - Planilha avançada de 4 dias: Z1 6'15–5'35, Z2 5'30–5'05, Z3 5'00–4'40,
+ *   Z4 4'34–4'21, Z5 ≤4'20 (faixa de treino 4'20–4'10; zonas estreitas).
+ *
+ * Como os espaçamentos diferem, a regra usa a MÉDIA da largura de cada zona
+ * nas duas planilhas, como percentual do pace de entrada da Z5 (o limite
+ * lento dela), para escalar com o nível do aluno:
+ * larguras médias Z4 8,8%, Z3 11,9%, Z2 15,6%, Z1 22,7% (Z5: 6,9%).
+ * Limites acumulados a partir da entrada da Z5: x1,088 / x1,207 / x1,362 / x1,589.
+ * Limites arredondados para múltiplos de 5 segundos.
+ *
+ * Aceita pace único ("4'30", "4:30", "≤4'20" = limite lento da Z5) ou faixa
+ * ("4'30–4'10", mantida como Z5). Os campos seguem editáveis na mão depois.
+ */
+export function calculateZonesFromZ5(input: string): { zones?: CalculatedZones; error?: string } {
+  const invalid = {
+    error: "Pace da Z5 inválido: digite como 4'30 ou a faixa 4'30–4'10 e toque em Calcular zonas pela Z5.",
+  };
+  const text = String(input ?? "").trim().replace(/\/km/gi, "");
+  if (!text || /[^\d\s'’:≤<>–—\-/a]/i.test(text)) return invalid;
+  const matches = [...text.matchAll(/(\d{1,2})['’:](\d{2})/g)];
+  if (!matches.length || matches.length > 2) return invalid;
+  const paces = matches.map((m) => Number(m[1]) * 60 + Number(m[2]));
+  if (matches.some((m) => Number(m[2]) >= 60)) return invalid;
+  if (paces.some((pace) => pace < 120 || pace > 720)) {
+    return { error: "Pace da Z5 fora da faixa: informe entre 2'00 e 12'00 por km." };
+  }
+  const slow = Math.max(...paces); // limite lento da Z5 = entrada da zona
+  let fast = Math.min(...paces);
+  if (paces.length === 2 && (slow - fast <= 0 || slow - fast > 90)) return invalid;
+  if (paces.length === 1) fast = Math.min(roundTo5(slow * 0.9313), slow - 5);
+
+  const boundaries: number[] = [];
+  for (const multiplier of [1.0881, 1.2068, 1.3624, 1.5895]) {
+    const previous = boundaries.length ? boundaries[boundaries.length - 1] : slow;
+    boundaries.push(Math.max(roundTo5(slow * multiplier), previous + 5));
+  }
+  const [z4Slow, z3Slow, z2Slow, z1Slow] = boundaries;
+  const range = (rangeSlow: number, rangeFast: number) =>
+    `${formatZonePace(rangeSlow)}–${formatZonePace(rangeFast)}`;
+  return {
+    zones: {
+      z1: range(z1Slow, z2Slow),
+      z2: range(z2Slow, z3Slow),
+      z3: range(z3Slow, z4Slow),
+      z4: range(z4Slow, slow),
+      z5: range(slow, fast),
+    },
+  };
+}
+
 /** " (pace/km · velocidade)" para colar depois da zona; vazio sem zona cadastrada. */
 function zp(zones: Student["zones"], key: ZoneKey): string {
   const pace = zonePace(zones, key);

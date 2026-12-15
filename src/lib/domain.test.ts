@@ -3,6 +3,7 @@ import {
   adherence,
   billingActionForDay,
   calculateBmi,
+  calculateZonesFromZ5,
   healthSummary,
   validateHealthProfile,
   billingState,
@@ -121,6 +122,41 @@ describe("modelos de treino", () => {
 
   it("rascunho nunca nasce publicado", () => {
     expect(generateCycle({ student: demoStudents[0] }).status).toBe("rascunho");
+  });
+});
+
+describe("zonas calculadas pela Z5", () => {
+  it("Z5 4'30 gera Z1-Z4 no espaçamento médio das planilhas do Jefferson", () => {
+    // Média proporcional das larguras das duas planilhas dele, limites
+    // arredondados para múltiplos de 5s a partir da entrada da Z5 (4'30).
+    expect(calculateZonesFromZ5("4'30").zones).toEqual({
+      z1: "7'10–6'10",
+      z2: "6'10–5'25",
+      z3: "5'25–4'55",
+      z4: "4'55–4'30",
+      z5: "4'30–4'10",
+    });
+    expect(calculateZonesFromZ5("4:30").zones).toEqual(calculateZonesFromZ5("4'30").zones);
+    expect(calculateZonesFromZ5("≤4'20").zones?.z5).toBe("4'20–4'00");
+  });
+
+  it("faixa digitada é mantida como Z5 e calcula as outras pelo limite lento", () => {
+    expect(calculateZonesFromZ5("4'20–4'10").zones).toEqual({
+      z1: "6'55–5'55",
+      z2: "5'55–5'15",
+      z3: "5'15–4'45",
+      z4: "4'45–4'20",
+      z5: "4'20–4'10",
+    });
+  });
+
+  it("pace inválido não calcula e avisa em português", () => {
+    for (const input of ["", "abc", "4'75", "—", "4'30–4'30"]) {
+      const result = calculateZonesFromZ5(input);
+      expect(result.zones).toBeUndefined();
+      expect(result.error).toContain("Z5");
+    }
+    expect(calculateZonesFromZ5("1'30").error).toContain("fora da faixa");
   });
 });
 

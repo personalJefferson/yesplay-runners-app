@@ -6,7 +6,9 @@ import {
   adherence,
   billingState,
   calculateBmi,
+  calculateZonesFromZ5,
   formatHealthNumber,
+  speedLabelForPace,
   healthSummary,
   parseDecimalInput,
   validateHealthProfile,
@@ -133,6 +135,7 @@ export default function Home() {
     ...emptyHealthForm,
   });
   const [healthForm, setHealthForm] = useState(emptyHealthForm);
+  const [zoneCalcMessage, setZoneCalcMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
   });
@@ -540,7 +543,18 @@ export default function Home() {
     setStudentForm({ ...studentForm, name: "", email: "", phone: "", cpf: "", goal: "", ...emptyHealthForm });
   }
 
+  function calculateZones() {
+    const { zones, error: calcError } = calculateZonesFromZ5(studentForm.z5);
+    if (!zones) {
+      setZoneCalcMessage({ ok: false, text: calcError || "Pace da Z5 inválido." });
+      return;
+    }
+    setStudentForm({ ...studentForm, ...zones });
+    setZoneCalcMessage({ ok: true, text: "Zonas calculadas pela Z5. Confira abaixo e ajuste na mão se quiser, antes de salvar." });
+  }
+
   function editStudent(student: Student) {
+    setZoneCalcMessage(null);
     setEditingId(student.id);
     setStudentForm({
       name: student.name || "", email: student.email || "", phone: student.phone || "", cpf: student.cpf || "",
@@ -1093,11 +1107,33 @@ export default function Home() {
                   <label>Objetivo<input required placeholder="Ex.: baixar o pace nos 10 km" value={studentForm.goal} onChange={(e) => setStudentForm({ ...studentForm, goal: e.target.value })} /></label>
                   <fieldset className="form" style={{ border: 0, padding: 0, margin: 0 }}>
                     <legend><strong>Zonas de pace individualizadas</strong></legend>
+                    <p className="muted">
+                      Digite só a Z5 (o pace mais lento dela, ex.: 4&apos;30, ou a faixa 4&apos;30–4&apos;10)
+                      e toque no botão: Z1 a Z4 calculam sozinhas. Depois dá para ajustar qualquer zona na mão.
+                    </p>
                     <div className="form-row">
                       {(["z1", "z2", "z3", "z4", "z5"] as const).map((zone) => (
                         <label key={zone}>{zone.toUpperCase()}<input required value={studentForm[zone]} onChange={(e) => setStudentForm({ ...studentForm, [zone]: e.target.value })} /></label>
                       ))}
                     </div>
+                    <div className="actions">
+                      <button type="button" className="btn small" onClick={calculateZones}>Calcular zonas pela Z5</button>
+                    </div>
+                    {zoneCalcMessage && (
+                      <div className={zoneCalcMessage.ok ? "notice" : "notice error"} role="status">
+                        <p>{zoneCalcMessage.text}</p>
+                        {zoneCalcMessage.ok && (
+                          <div className="list" style={{ marginTop: 10 }}>
+                            {(["z1", "z2", "z3", "z4", "z5"] as const).map((zone) => (
+                              <div className="row" key={zone}>
+                                <span>{zone.toUpperCase()}</span>
+                                <span>{studentForm[zone]}/km{speedLabelForPace(studentForm[zone]) ? ` · ${speedLabelForPace(studentForm[zone])}` : ""}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </fieldset>
                   <HealthFields form={studentForm} onChange={(form) => setStudentForm({ ...studentForm, ...form })} />
                   <button className="btn primary">{editingId ? "Salvar alterações" : "Cadastrar aluno"}</button>
