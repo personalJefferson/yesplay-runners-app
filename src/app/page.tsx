@@ -311,7 +311,7 @@ export default function Home() {
       };
     });
     const nameByStudent = new Map(data.map((row) => [row.id, row.full_name]));
-    setAlerts(((notificationResult.data || []) as { id: string; student_id: string | null; kind: string; message: string; urgent: boolean; created_at: string }[])
+    const notificationAlerts = ((notificationResult.data || []) as { id: string; student_id: string | null; kind: string; message: string; urgent: boolean; created_at: string }[])
       .map((row) => ({
         id: row.id,
         studentName: (row.student_id && nameByStudent.get(row.student_id)) || "Aluno",
@@ -319,7 +319,16 @@ export default function Home() {
         message: row.message,
         when: new Date(row.created_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
         urgent: Boolean(row.urgent),
-      })));
+      }));
+    const feedbackAlerts: CoachAlert[] = profileId ? [] : (feedbackRows || []).map((row) => ({
+      id: `feedback-${row.workout_id}`,
+      studentName: nameByStudent.get(row.student_id) || "Aluno",
+      kind: row.pain ? "dor" : row.status === "missed" ? "treino-perdido" : "feedback",
+      message: row.pain || row.comment || `Treino ${row.status === "done" ? "feito" : row.status === "adapted" ? "adaptado" : "não feito"}, esforço ${row.effort ?? "-"}/10.`,
+      when: new Date(row.created_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+      urgent: Boolean(row.pain),
+    }));
+    setAlerts(notificationAlerts.length ? notificationAlerts : feedbackAlerts);
     setWorkouts(loadedWorkouts);
     setStudents(mapped);
     setSelectedStudentId(mapped[0].id);
