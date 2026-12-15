@@ -39,7 +39,7 @@ begin
     raise exception 'Altura fora da faixa: informe em cm, por exemplo 175, ou deixe vazio.';
   end if;
   if p_body_fat_percent is not null and (p_body_fat_percent < 1 or p_body_fat_percent > 70) then
-    raise exception 'Percentual de gordura fora da faixa: informe entre 1% e 70%, ou deixe vazio.';
+    raise exception 'Percentual de gordura fora da faixa: informe entre 1%% e 70%%, ou deixe vazio.';
   end if;
 
   update public.students
