@@ -212,8 +212,23 @@ export default function Home() {
       const supabase = getSupabaseBrowserClient();
       if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
       if (!inviteCode.trim()) throw new Error("Cadastro somente por convite do treinador. Abra o link de convite que ele enviou.");
+      const cleanEmail = email.trim().toLowerCase();
+      const { data: inviteStatus } = await supabase.rpc("validate_student_invite", {
+        invite_code: inviteCode.trim(),
+        invite_email: cleanEmail,
+      });
+      if (inviteStatus && inviteStatus !== "ok") {
+        const messages: Record<string, string> = {
+          email_diferente: "Este convite foi emitido para outro e-mail. Crie a conta com o mesmo e-mail que o treinador cadastrou, ou peça para ele corrigir seu e-mail e gerar um novo convite.",
+          expirado: "Este convite expirou. Peça um novo convite ao treinador.",
+          usado: "Este convite já foi utilizado. Se você já criou a conta, use Entrar com seu e-mail e senha.",
+          sem_aluno: "Este convite está sem aluno vinculado. Peça um novo convite ao treinador.",
+          invalido: "Código de convite inválido. Abra o link que o treinador enviou, sem digitar o código na mão.",
+        };
+        throw new Error(messages[inviteStatus as string] || "Convite inválido. Peça um novo convite ao treinador.");
+      }
       const { data, error: signupError } = await supabase.auth.signUp({
-        email,
+        email: cleanEmail,
         password,
         options: {
           data: {
@@ -224,7 +239,12 @@ export default function Home() {
           },
         },
       });
-      if (signupError) throw signupError;
+      if (signupError) {
+        if (signupError.message.toLowerCase().includes("database error")) {
+          throw new Error("Não foi possível criar a conta com este convite. Confira se o e-mail é o mesmo que o treinador cadastrou; se estiver certo, peça um novo convite.");
+        }
+        throw signupError;
+      }
       if (!data.session) {
         setNotice("Cadastro criado. Confirme o e-mail, se o Supabase pedir, e depois entre com sua senha.");
         setAuthMode("login");
