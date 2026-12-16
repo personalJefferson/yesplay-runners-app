@@ -4,6 +4,7 @@ import {
   applyPublishedWorkoutEdit,
   formatWorkoutDate,
   groupPublishedWorkouts,
+  publishedWorkoutEditNoticeMessage,
   publishedWorkoutsForStudent,
   validatePublishedWorkoutEdit,
   weekdayNameForISODate,
@@ -124,5 +125,44 @@ describe("editar treino publicado", () => {
     expect(edited.actualKm).toBe(8.2);
     expect(edited.actualPaceSeconds).toBe(312);
     expect(edited.feedbackAt).toBe(original.feedbackAt);
+  });
+});
+
+describe("aviso ao aluno ao editar treino publicado", () => {
+  const today = "2026-12-16";
+
+  it("treino futuro gera aviso com título, data e distância", () => {
+    expect(publishedWorkoutEditNoticeMessage(
+      { title: "Rodagem leve", scheduledOn: "2026-12-17", distanceKm: 6.5 },
+      today,
+    )).toBe("Atualizei seu treino de 17/12: Rodagem leve · 6,5 km. Confere em Minha semana antes de sair para correr.");
+  });
+
+  it("treino de hoje também gera aviso", () => {
+    expect(publishedWorkoutEditNoticeMessage(
+      { title: "Intervalado", scheduledOn: "2026-12-16", distanceKm: 8 },
+      today,
+    )).toContain("de 16/12: Intervalado · 8 km");
+  });
+
+  it("treino passado não gera aviso (correção retroativa sem ruído)", () => {
+    expect(publishedWorkoutEditNoticeMessage(
+      { title: "Longo", scheduledOn: "2026-12-13", distanceKm: 18 },
+      today,
+    )).toBeNull();
+  });
+
+  it("sem data gera aviso, sem inventar dia", () => {
+    expect(publishedWorkoutEditNoticeMessage(
+      { title: "Rodagem leve", scheduledOn: undefined, distanceKm: 6 },
+      today,
+    )).toBe("Atualizei seu treino: Rodagem leve · 6 km. Confere em Minha semana antes de sair para correr.");
+  });
+
+  it("treino sem distância não mostra 0 km no aviso", () => {
+    expect(publishedWorkoutEditNoticeMessage(
+      { title: "Fortalecimento", scheduledOn: "2026-12-18", distanceKm: 0 },
+      today,
+    )).toBe("Atualizei seu treino de 18/12: Fortalecimento. Confere em Minha semana antes de sair para correr.");
   });
 });

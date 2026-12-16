@@ -62,6 +62,7 @@ import {
   applyPublishedWorkoutEdit,
   formatWorkoutDate,
   groupPublishedWorkouts,
+  publishedWorkoutEditNoticeMessage,
   validatePublishedWorkoutEdit,
   type PublishedWorkoutEditInput,
 } from "@/lib/publishedWorkouts";
@@ -1770,12 +1771,67 @@ export default function Home() {
           throw new Error(updateError?.message || "o treino não foi encontrado no banco. Recarregue a página e tente de novo.");
         }
       }
+      // Avisa o aluno em Mensagens quando o treino editado é de hoje em
+      // diante (ou sem data): sem isso, ele só perceberia a mudança se
+      // reabrisse Minha semana e notasse a diferença. É best-effort —
+      // se o aviso falhar, a edição continua salva e o notice só diz
+      // que não deu para avisar, sem parecer que a edição falhou.
+      // Treino passado não gera mensagem (correção retroativa).
+      const noticeMessage = publishedWorkoutEditNoticeMessage(edit);
+      let studentNotified = false;
+      let notifyFailed = false;
+      if (noticeMessage) {
+        if (!configured) {
+          setMessages((current) => [...current, {
+            id: `msg-${Date.now()}`, studentId: workout.studentId, senderRole: "coach" as const,
+            body: noticeMessage, createdAt: new Date().toISOString(), readAt: null,
+          }]);
+          studentNotified = true;
+        } else {
+          try {
+            const supabase = getSupabaseBrowserClient();
+            if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+            let profileId = myProfileId;
+            if (!profileId) {
+              const { data: auth } = await supabase.auth.getUser();
+              profileId = auth.user?.id || "";
+            }
+            if (!profileId) throw new Error("Não consegui identificar seu login.");
+            const { data, error: insertError } = await supabase.from("messages").insert({
+              student_id: workout.studentId,
+              coach_id: profileId,
+              sender_role: "coach",
+              sender_profile_id: profileId,
+              body: noticeMessage,
+            }).select("id, student_id, sender_role, body, created_at, read_at").single();
+            if (insertError || !data) {
+              if (isMessagesTableMissing(insertError)) setMessagesAvailable(false);
+              throw new Error(insertError?.message || "erro desconhecido ao avisar o aluno");
+            }
+            setMessagesAvailable(true);
+            setMessages((current) => [...current.filter((message) => message.id !== data.id), {
+              id: data.id, studentId: data.student_id, senderRole: data.sender_role,
+              body: data.body, createdAt: data.created_at, readAt: data.read_at,
+            }]);
+            studentNotified = true;
+          } catch {
+            notifyFailed = true;
+          }
+        }
+      }
       // Só muda na tela depois de salvar: feedback, evolução e ranking
       // continuam como estavam, muda só o treino planejado.
       setWorkouts((current) => current.map((item) =>
         item.id === workout.id ? applyPublishedWorkoutEdit(item, edit) : item));
       setEditingWorkoutId(null);
-      setNotice(`Treino atualizado: ${edit.title} (${formatWorkoutDate(edit.scheduledOn)}). O aluno vê a mudança na semana dele.`);
+      setNotice(
+        `Treino atualizado: ${edit.title} (${formatWorkoutDate(edit.scheduledOn)}).` +
+        (studentNotified
+          ? " Avisei o aluno em Mensagens: aparece como não lida para ele no app."
+          : notifyFailed
+            ? " Não deu para avisar o aluno em Mensagens — vale mandar um recado para ele conferir Minha semana."
+            : " O aluno vê a mudança na semana dele."),
+      );
     } catch (caught) {
       setError(`Não consegui salvar a edição: ${caught instanceof Error ? caught.message : "erro desconhecido"}`);
     } finally {

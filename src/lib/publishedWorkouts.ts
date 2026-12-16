@@ -1,4 +1,5 @@
 import { parseDecimalInput, type Workout } from "./domain";
+import { formatDistanceKm, toISODate } from "./races";
 
 /**
  * Treinos já gerados/publicados, para o treinador rever e editar.
@@ -173,4 +174,27 @@ export function applyPublishedWorkoutEdit(workout: Workout, edit: PublishedWorko
     distanceKm: edit.distanceKm,
     description: edit.description,
   };
+}
+
+/**
+ * Aviso ao aluno quando o treinador edita um treino já publicado.
+ *
+ * Só treino de hoje em diante (ou sem data marcada) gera mensagem:
+ * correção retroativa em treino passado não vira ruído na conversa.
+ * Retorna o texto pronto para a tabela `messages`, ou `null` quando
+ * não é para avisar. `today` aceita Date (fuso local de quem edita)
+ * ou aaaa-mm-dd, para o teste não depender do relógio.
+ */
+export function publishedWorkoutEditNoticeMessage(
+  edit: Pick<PublishedWorkoutEdit, "title" | "scheduledOn" | "distanceKm">,
+  today: Date | string = new Date(),
+): string | null {
+  const scheduledOn = edit.scheduledOn && parseISODate(edit.scheduledOn)
+    ? edit.scheduledOn.slice(0, 10)
+    : undefined;
+  const todayISO = today instanceof Date ? toISODate(today) : String(today).slice(0, 10);
+  if (scheduledOn && scheduledOn < todayISO) return null;
+  const when = scheduledOn ? ` de ${scheduledOn.slice(8, 10)}/${scheduledOn.slice(5, 7)}` : "";
+  const distance = edit.distanceKm > 0 ? ` · ${formatDistanceKm(edit.distanceKm)} km` : "";
+  return `Atualizei seu treino${when}: ${edit.title.trim()}${distance}. Confere em Minha semana antes de sair para correr.`;
 }
