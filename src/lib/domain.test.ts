@@ -92,7 +92,7 @@ describe("modelos de treino", () => {
     // aquecimento e trote de recuperação também levam o pace leve
     const forte = cycle3.workouts.find((w) => w.week === 2 && w.weekday === "Segunda")!;
     expect(forte.description).toContain("leve em Z2 (5'30–5'05/km · 10,9–11,8 km/h)");
-    expect(forte.description).toContain("Aquecimento: 1 km leve em Z1 (6'15–5'35/km");
+    expect(forte.description).toContain("Bloco 1 · Aquecimento: 1 km leve em Z1 (6'15–5'35/km");
   });
 
   it("converte pace para velocidade invertendo a faixa", () => {
@@ -118,6 +118,45 @@ describe("modelos de treino", () => {
       expect(workout.description).not.toContain("km/h");
     }
     expect(cycle.workouts.find((w) => w.weekday === "Quarta")!.description).toContain("em Z2");
+  });
+
+  it("treino forte vem em 4 blocos nos modelos de 3, 4 e 5 dias", () => {
+    const blocos = [
+      "Bloco 1 · Aquecimento:",
+      "Bloco 2 · Educativos:",
+      "Bloco 3 · Treino alvo:",
+      "Bloco 4 · Desaquecimento:",
+    ];
+    const casos = [
+      // 3 dias: segunda forte; 4 dias: terça forte e quinta de ritmo; 5 dias: idem
+      { cycle: generateCycle({ student: demoStudents[1], weeks: 4 }), dias: ["Segunda"] },
+      { cycle: generateCycle({ student: demoStudents[0], weeks: 5 }), dias: ["Terça", "Quinta"] },
+      { cycle: generateCycle({ student: demoStudents[2], weeks: 5 }), dias: ["Terça", "Quinta"] },
+    ];
+    for (const { cycle, dias } of casos) {
+      for (const dia of dias) {
+        const forte = cycle.workouts.find((w) => w.week === 1 && w.weekday === dia)!;
+        const linhas = forte.description.split("\n");
+        expect(linhas).toHaveLength(4);
+        blocos.forEach((bloco, i) => expect(linhas[i].startsWith(bloco)).toBe(true));
+        // aquecimento e desaquecimento em Z1 com pace e velocidade
+        expect(linhas[0]).toContain("Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
+        expect(linhas[1]).toContain("educativos");
+        expect(linhas[1]).toContain("acelerações");
+        expect(linhas[3]).toContain("1 km leve em Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
+      }
+      // leve e longo não viram treino em blocos nem treino forte
+      for (const w of cycle.workouts.filter((item) => item.type === "rodagem-leve" || item.type === "longo")) {
+        expect(w.description).not.toContain("Bloco 3 · Treino alvo");
+      }
+    }
+    // parte principal continua com séries, zona, pace e velocidade
+    const intervalado = casos[0].cycle.workouts.find((w) => w.week === 1 && w.weekday === "Segunda")!;
+    expect(intervalado.description).toContain("Bloco 3 · Treino alvo: 7x1.000 m em Z4 (4'34–4'21/km · 13,1–13,8 km/h)");
+    // semana de recuperação mantém os blocos, sem forçar
+    const recuperacao = casos[0].cycle.workouts.find((w) => w.title === "Progressivo de recuperação")!;
+    expect(recuperacao.description).toContain("Bloco 3 · Treino alvo:");
+    expect(recuperacao.description).toContain("sem forçar");
   });
 
   it("rascunho nunca nasce publicado", () => {

@@ -42,6 +42,8 @@ export async function POST(request: Request) {
               "Você ajuda um treinador de corrida brasileiro. Revise o rascunho sem mudar a estrutura semanal, " +
               "as zonas nem os dias. Mantenha pace e velocidade (km/h) em todos os treinos, inclusive os " +
               "leves/regenerativos (Z1/Z2); se o aluno não tiver zonas cadastradas, não invente pace. " +
+              "Treino forte/qualidade vem em blocos (Bloco 1 Aquecimento em Z1, Bloco 2 Educativos, " +
+              "Bloco 3 Treino alvo, Bloco 4 Desaquecimento); mantenha essa estrutura. " +
               "Responda somente com um resumo curto em pt-BR e alertas de segurança. " +
               "Nunca aprove nem publique o treino: o treinador decide.",
           },

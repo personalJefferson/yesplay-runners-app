@@ -66,6 +66,29 @@ const statusLabel: Record<WorkoutStatus, string> = {
   "nao-feito": "Não feito",
 };
 
+/**
+ * Descrição do treino linha a linha: treino forte vem em blocos
+ * ("Bloco 1 · Aquecimento: ...") e cada bloco aparece separado, com o
+ * nome em destaque. Descrição antiga em texto corrido continua igual.
+ */
+function WorkoutDescription({ description }: { description: string }) {
+  const lines = String(description ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+  return (
+    <>
+      {lines.map((line, index) => {
+        const block = line.match(/^(Bloco \d+ · [^:]+):\s*(.*)$/);
+        return block ? (
+          <p className="muted" key={index} style={{ margin: "4px 0" }}>
+            <strong>{block[1]}:</strong> {block[2]}
+          </p>
+        ) : (
+          <p className="muted" key={index} style={{ margin: "4px 0" }}>{line}</p>
+        );
+      })}
+    </>
+  );
+}
+
 function normalizeSearch(text: string): string {
   return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 }
@@ -1716,8 +1739,8 @@ export default function Home() {
                         <div style={{ flex: 1 }}>
                           <p className="workout-day">Semana {workout.week} · {workout.weekday}</p>
                           <h3>{workout.title} · {workout.distanceKm} km</h3>
-                          <label className="form">Descrição
-                            <textarea value={workout.description} onChange={(e) => setDraft({
+                          <label className="form">Descrição (treino forte vem em blocos: aquecimento, educativos, treino alvo e desaquecimento)
+                            <textarea rows={Math.max(4, workout.description.split("\n").length + 2)} value={workout.description} onChange={(e) => setDraft({
                               ...draft,
                               workouts: draft.workouts.map((item) => item.id === workout.id ? { ...item, description: e.target.value } : item),
                             })} />
@@ -1946,7 +1969,7 @@ export default function Home() {
                       <div>
                         <p className="workout-day">{workout.weekday}</p>
                         <h3>{workout.title} · {workout.distanceKm} km</h3>
-                        <p className="muted">{workout.description}</p>
+                        <WorkoutDescription description={workout.description} />
                         {workout.feedback && <p className="muted">Seu feedback: {workout.feedback}</p>}
                       </div>
                       <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
