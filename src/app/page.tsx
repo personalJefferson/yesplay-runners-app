@@ -48,6 +48,7 @@ import {
   type ChatMessage,
 } from "@/lib/messages";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
+import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
 
 type Role = "coach" | "student" | "blocked" | null;
 type View = "painel" | "alunos" | "gerador" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "ranking" | "pagamento";
@@ -281,6 +282,7 @@ export default function Home() {
   const [selectedStudentId, setSelectedStudentId] = useState(configured ? "" : demoStudents[0].id);
   const [currentStudentId, setCurrentStudentId] = useState(configured ? "" : demoStudents[0].id);
   const [draft, setDraft] = useState<CycleDraft | null>(null);
+  const [pdfImport, setPdfImport] = useState<(PdfImportResult & { fileName: string }) | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1080,6 +1082,30 @@ export default function Home() {
     }
   }
 
+  async function handlePdfFile(file: File | undefined) {
+    if (!file || !selectedStudent) return;
+    setBusy(true);
+    setError("");
+    try {
+      // O PDF é lido aqui no navegador; nada é enviado para fora do app.
+      const result = await importWorkoutsPdf(file, selectedStudent.id);
+      setPdfImport({ ...result, fileName: file.name });
+      setDraft(result.draft);
+      const athleteWarning = result.athleteName
+        && !selectedStudent.name.toLowerCase().includes(result.athleteName.split(" ")[0].toLowerCase())
+        ? ` Atenção: no PDF está escrito atleta "${result.athleteName}" e o aluno escolhido é ${selectedStudent.name}. Confira se é o PDF certo.`
+        : "";
+      setNotice(result.recognized
+        ? `PDF lido: ${result.draft.workouts.length} treinos em ${result.draft.weeks} semanas para ${selectedStudent.name}. Confira o rascunho abaixo, ajuste o que precisar e só então aprove e publique.${athleteWarning}`
+        : `PDF lido, mas a tabela não foi reconhecida. O texto inteiro está no rascunho para você ajustar na mão antes de publicar.${athleteWarning}`);
+      if (result.warnings.length) setError(result.warnings.join(" "));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui ler esse PDF.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function approveDraft() {
     if (!draft || !selectedStudent) return;
     const published = { ...draft, status: "publicado" as const };
@@ -1098,9 +1124,9 @@ export default function Home() {
       if (auth.user) {
         const { data: cycle, error: cycleError } = await supabase!.from("training_cycles").insert({
           student_id: selectedStudent.id, coach_id: auth.user.id,
-          title: `Ciclo de ${published.weeks} semanas`, goal: selectedStudent.goal,
-          weeks: published.weeks, starts_on: new Date().toISOString().slice(0, 10),
-          status: "published", source: published.source === "ia" ? "ia" : "regras-yesplay",
+          title: published.title || `Ciclo de ${published.weeks} semanas`, goal: selectedStudent.goal,
+          weeks: published.weeks, starts_on: published.startsOn || new Date().toISOString().slice(0, 10),
+          status: "published", source: published.source,
           summary: published.summary, approved_at: new Date().toISOString(),
         }).select("id").single();
         if (cycleError || !cycle) {
@@ -1715,8 +1741,33 @@ export default function Home() {
                   <div className="actions">
                     <button className="btn primary" disabled={busy} onClick={generateDraft}>{busy ? "Gerando..." : "Gerar rascunho do ciclo"}</button>
                     {draft && <button className="btn blue" onClick={approveDraft}>Aprovar e publicar</button>}
-                    {draft && <button className="btn danger" onClick={() => setDraft(null)}>Descartar rascunho</button>}
+                    {draft && <button className="btn danger" onClick={() => { setDraft(null); setPdfImport(null); }}>Descartar rascunho</button>}
                   </div>
+                </div>
+                <div className="form" style={{ marginTop: 18 }}>
+                  <h3>Ou importar os treinos que você já montou em PDF</h3>
+                  <p className="muted">
+                    Escolha o aluno acima e envie o PDF do mês (ex.: dezembro). O app lê o arquivo aqui mesmo,
+                    separa as semanas e os treinos de cada dia e monta o rascunho abaixo com o seu texto.
+                    Nada é publicado sem você conferir, ajustar e aprovar.
+                  </p>
+                  <label>Arquivo PDF dos treinos
+                    <input type="file" accept=".pdf,application/pdf" disabled={busy}
+                      onChange={(e) => { void handlePdfFile(e.target.files?.[0]); e.target.value = ""; }} />
+                  </label>
+                  {pdfImport && (
+                    <p className="muted">
+                      Arquivo lido: {pdfImport.fileName}
+                      {pdfImport.athleteName ? ` · atleta no PDF: ${pdfImport.athleteName}` : ""}
+                      {" "}· {pdfImport.recognized ? `${pdfImport.draft.workouts.length} treinos reconhecidos` : "tabela não reconhecida, texto no rascunho"}.
+                    </p>
+                  )}
+                  {pdfImport && (
+                    <details>
+                      <summary>Ver o texto extraído do PDF para conferir</summary>
+                      <textarea readOnly rows={10} value={pdfImport.rawText} style={{ width: "100%", marginTop: 8 }} />
+                    </details>
+                  )}
                 </div>
               </article>
               {draft ? (
@@ -1738,20 +1789,38 @@ export default function Home() {
                       <div className="row" key={workout.id}>
                         <div style={{ flex: 1 }}>
                           <p className="workout-day">Semana {workout.week} · {workout.weekday}</p>
-                          <h3>{workout.title} · {workout.distanceKm} km</h3>
+                          <div className="form">
+                            <label>Título do treino
+                              <input value={workout.title} onChange={(e) => setDraft({
+                                ...draft,
+                                workouts: draft.workouts.map((item) => item.id === workout.id ? { ...item, title: e.target.value } : item),
+                              })} />
+                            </label>
+                            <label>Distância planejada (km)
+                              <input inputMode="decimal" value={String(workout.distanceKm).replace(".", ",")} onChange={(e) => setDraft({
+                                ...draft,
+                                workouts: draft.workouts.map((item) => item.id === workout.id
+                                  ? { ...item, distanceKm: Number(e.target.value.replace(",", ".")) || 0 } : item),
+                              })} />
+                            </label>
+                          </div>
                           <label className="form">Descrição (treino forte vem em blocos: aquecimento, educativos, treino alvo e desaquecimento)
                             <textarea rows={Math.max(4, workout.description.split("\n").length + 2)} value={workout.description} onChange={(e) => setDraft({
                               ...draft,
                               workouts: draft.workouts.map((item) => item.id === workout.id ? { ...item, description: e.target.value } : item),
                             })} />
                           </label>
+                          <button className="btn small danger" onClick={() => setDraft({
+                            ...draft,
+                            workouts: draft.workouts.filter((item) => item.id !== workout.id),
+                          })}>Remover este treino do rascunho</button>
                         </div>
                       </div>
                     ))}
                   </div>
                 </article>
               ) : (
-                <article className="card"><h2>Nenhum rascunho aberto</h2><p className="muted">Escolha o aluno e gere o ciclo. Você poderá editar cada treino antes de publicar.</p></article>
+                <article className="card"><h2>Nenhum rascunho aberto</h2><p className="muted">Escolha o aluno e gere o ciclo ou importe o PDF do mês. Você poderá editar cada treino antes de publicar.</p></article>
               )}
             </section>
           )}

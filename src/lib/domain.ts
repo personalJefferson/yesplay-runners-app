@@ -63,7 +63,11 @@ export interface CycleDraft {
   summary: string;
   workouts: Workout[];
   status: "rascunho" | "publicado";
-  source: "regras-yesplay" | "ia";
+  source: "regras-yesplay" | "ia" | "manual";
+  /** Título do ciclo (ex.: importado do PDF de dezembro). */
+  title?: string;
+  /** Data de início do ciclo (aaaa-mm-dd), quando conhecida. */
+  startsOn?: string;
 }
 
 export interface CoachAlert {
