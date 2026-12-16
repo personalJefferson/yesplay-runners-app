@@ -1,3 +1,13 @@
+import {
+  daysUntilRace,
+  formatDistanceKm,
+  goalPaceLabel,
+  parseRaceDate,
+  raceTargetLabel,
+  toISODate,
+  type StudentRace,
+} from "./races";
+
 export type Frequency = 3 | 4 | 5;
 export type WorkoutStatus = "pendente" | "feito" | "adaptado" | "nao-feito";
 export type PaymentStatus = "pago" | "pendente" | "atrasado" | "bloqueado";
@@ -379,16 +389,46 @@ function workout(
   };
 }
 
+const WEEKDAY_NAMES = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
+
+function mondayOf(date: Date): Date {
+  const monday = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12);
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  return monday;
+}
+
 export function generateCycle(input: {
   student: Student;
   weeks?: 4 | 5;
   longKm?: number;
   feedbackNote?: string;
+  /** Prova alvo do aluno (próxima prova principal). Sem prova, ciclo como sempre. */
+  race?: StudentRace | null;
+  /** Início do ciclo (aaaa-mm-dd); padrão hoje. A semana 1 é a semana dessa data. */
+  startsOn?: string;
 }): CycleDraft {
   const { student } = input;
   const weeks = input.weeks ?? (student.frequency === 3 ? 4 : 5);
   const baseLong = input.longKm ?? (student.frequency === 3 ? 15 : 16);
   const z = student.zones;
+
+  // Prova alvo: só mira o ciclo se ainda vai acontecer. A semana da prova
+  // vira semana leve (taper) com a prova como treino alvo do dia dela, sem
+  // longo pesado na véspera; prova logo depois do ciclo alivia a última
+  // semana; prova distante vira etapa de construção, com o longo subindo
+  // de forma gradual (teto maior, progressão de 1 km/semana como sempre).
+  const cycleStart = (input.startsOn && parseRaceDate(input.startsOn)) || new Date();
+  const race = input.race && (daysUntilRace(input.race.raceDate, cycleStart) ?? -1) >= 0 ? input.race : null;
+  const raceDate = race ? parseRaceDate(race.raceDate) : null;
+  const cycleMonday = mondayOf(cycleStart);
+  const raceWeek = raceDate
+    ? Math.floor((raceDate.getTime() - cycleMonday.getTime()) / (7 * 86_400_000)) + 1
+    : 0;
+  const raceWeekdayIndex = raceDate ? (raceDate.getDay() + 6) % 7 : -1;
+  const longCapExtra = !race ? 0 : race.distanceKm >= 30 ? 4 : race.distanceKm >= 21 ? 2 : race.distanceKm >= 15 ? 1 : 0;
+  // Prova longa puxa o longo um pouco para cima (+1 km na meia, +2 km na
+  // maratona), mas a progressão continua de 1 km por semana, sem salto.
+  const effectiveBaseLong = baseLong + (!race ? 0 : race.distanceKm >= 30 ? 2 : race.distanceKm >= 21 ? 1 : 0);
   const strongRotation = [
     {
       title: "Intervalado forte",
@@ -459,8 +499,8 @@ export function generateCycle(input: {
     const recovery = weeks === 4 ? week === 3 : week === 4;
     const finalWeek = week === weeks;
     const longKm = recovery
-      ? Math.max(10, baseLong - 1)
-      : Math.min(student.frequency === 3 ? 15 : 20, baseLong + Math.max(0, week - 1) - (finalWeek && weeks === 5 ? 0 : 0));
+      ? Math.max(10, effectiveBaseLong - 1)
+      : Math.min((student.frequency === 3 ? 15 : 20) + longCapExtra, effectiveBaseLong + Math.max(0, week - 1));
     const strong = strongRotation[(week - 1) % strongRotation.length];
     const rhythm = rhythmRotation[(week - 1) % rhythmRotation.length];
 
@@ -501,15 +541,93 @@ export function generateCycle(input: {
     }
   }
 
+  // Ajuste da prova alvo sobre o ciclo montado pelo método.
+  let raceNote = "";
+  if (race && raceDate && raceWeek >= 1 && raceWeek <= weeks) {
+    const goalPace = goalPaceLabel(race);
+    const raceWorkout = workout(
+      student.id, raceWeek, WEEKDAY_NAMES[raceWeekdayIndex],
+      `Prova alvo: ${race.name}`, "prova",
+      [
+        race.distanceKm >= 21
+          ? `Bloco 1 · Aquecimento: 800 m bem leves em Z1${zp(z, "Z1")}, só para soltar as pernas.`
+          : `Bloco 1 · Aquecimento: 1 km leve em Z1${zp(z, "Z1")} + 400 m leve em Z1${zp(z, "Z1")}.`,
+        "Bloco 2 · Educativos: mobilidade + 3 acelerações progressivas de 100 m, sem forçar.",
+        `Bloco 3 · Treino alvo: PROVA ${race.name} — ${formatDistanceKm(race.distanceKm)} km` +
+          `${race.location ? ` em ${race.location}` : ""}` +
+          `${race.goalTime ? `, tempo alvo ${race.goalTime}${goalPace ? ` (${goalPace})` : ""}` : ""}. ` +
+          "Largar controlado, guardar energia para a segunda metade e fechar forte.",
+        `Bloco 4 · Desaquecimento: caminhada e trote bem leve em Z1${zp(z, "Z1")} por 10 minutos, hidratar e se alimentar.`,
+      ].join("\n"),
+      race.distanceKm,
+    );
+    const taperWeek = workouts
+      .filter((item) => item.week === raceWeek)
+      .map((item): Workout => {
+        const index = WEEKDAY_NAMES.indexOf(item.weekday);
+        if (index === raceWeekdayIndex) return raceWorkout;
+        if (index === raceWeekdayIndex - 1) {
+          return {
+            ...item, title: "Descanso ou ativação leve", type: "descanso", distanceKm: 3,
+            description: `Descanso total ou, se preferir, 3 km bem leves em Z1${zp(z, "Z1")} + mobilidade. Amanhã é dia de prova: nada de forçar.`,
+          };
+        }
+        if (index > raceWeekdayIndex) {
+          return {
+            ...item, title: "Rodagem regenerativa pós-prova", type: "rodagem-leve", distanceKm: 5,
+            description: `5 km bem leves em Z1${zp(z, "Z1")} + mobilidade. Soltar as pernas depois da prova.`,
+          };
+        }
+        return {
+          ...item, title: "Rodagem leve pré-prova", type: "rodagem-leve", distanceKm: 5,
+          description: `5 km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + educativos técnicos + 4 acelerações progressivas de 100 m. Semana da prova: guardar energia.`,
+        };
+      });
+    if (!taperWeek.some((item) => item.type === "prova")) taperWeek.push(raceWorkout);
+    taperWeek.sort((a, b) => WEEKDAY_NAMES.indexOf(a.weekday) - WEEKDAY_NAMES.indexOf(b.weekday));
+    const firstIndex = workouts.findIndex((item) => item.week === raceWeek);
+    const rest = workouts.filter((item) => item.week !== raceWeek);
+    workouts.splice(0, workouts.length, ...rest.slice(0, firstIndex), ...taperWeek, ...rest.slice(firstIndex));
+    raceNote =
+      ` A semana ${raceWeek} é a semana da prova: treinos leves (taper), sem longo pesado na véspera, ` +
+      `e a prova entra como treino alvo do dia dela${raceWeek === weeks ? "; o simulado/reavaliação do fechamento vira a própria prova" : ""}.`;
+  } else if (race && raceWeek === weeks + 1) {
+    // Prova logo depois do ciclo: a última semana já alivia (taper).
+    for (let i = 0; i < workouts.length; i += 1) {
+      const item = workouts[i];
+      if (item.week !== weeks) continue;
+      if (item.type === "longo") {
+        const km = Math.max(10, baseLong - 3);
+        workouts[i] = {
+          ...item, title: "Longo leve pré-prova", distanceKm: km,
+          description: `1 km Z1${zp(z, "Z1")} + ${km - 1} km Z2${zp(z, "Z2")}. Todo confortável: a prova é na semana que vem.`,
+        };
+      } else if (item.type !== "rodagem-leve") {
+        workouts[i] = {
+          ...item, title: "Treino controlado pré-prova", distanceKm: 7,
+          description: strongWorkout(z, `6 km controlados em Z2${zp(z, "Z2")}, terminando em Z3${zp(z, "Z3")} sem forçar. Semana que vem tem prova.`),
+        };
+      }
+    }
+    raceNote = " A prova cai logo depois deste ciclo: a última semana já alivia (taper) para chegar descansado, sem longo pesado.";
+  } else if (race) {
+    raceNote =
+      ` Este ciclo é etapa de construção rumo à prova${longCapExtra ? ", com o longo subindo de forma gradual, sem saltos" : ""}; ` +
+      "a semana da prova (taper) entra no ciclo em que ela cair.";
+  }
+
   const totalKm = workouts.reduce((sum, item) => sum + item.distanceKm, 0);
   return {
     studentId: student.id,
     weeks,
     status: "rascunho",
     source: "regras-yesplay",
+    ...(race ? { title: `Ciclo mirando ${race.name}`, startsOn: toISODate(cycleMonday) } : {}),
     summary:
+      (race ? `${raceTargetLabel(race, cycleStart)}. ` : "") +
       `Ciclo de ${weeks} semanas para ${student.name} (${student.frequency} dias/semana), foco em ${student.goal}. ` +
       `Volume planejado de aproximadamente ${totalKm} km, com semana de recuperação e reavaliação ao fim do ciclo.` +
+      raceNote +
       (input.feedbackNote ? ` Ajuste considerado a partir do feedback: ${input.feedbackNote}` : ""),
     workouts,
   };

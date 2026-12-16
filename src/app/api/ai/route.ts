@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { generateCycle, type Student } from "@/lib/domain";
+import type { StudentRace } from "@/lib/races";
 
 export const runtime = "nodejs";
 
@@ -14,11 +15,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "Informe o aluno com frequência, objetivo e zonas." }, { status: 400 });
   }
 
+  const race = body.race && typeof body.race === "object" && typeof body.race.raceDate === "string"
+    ? (body.race as StudentRace)
+    : undefined;
   const fallback = generateCycle({
     student,
     weeks: body.weeks === 4 || body.weeks === 5 ? body.weeks : undefined,
     longKm: typeof body.longKm === "number" ? body.longKm : undefined,
     feedbackNote: typeof body.feedbackNote === "string" ? body.feedbackNote : undefined,
+    race,
   });
 
   if (!process.env.OPENAI_API_KEY) {
@@ -44,6 +49,8 @@ export async function POST(request: Request) {
               "leves/regenerativos (Z1/Z2); se o aluno não tiver zonas cadastradas, não invente pace. " +
               "Treino forte/qualidade vem em blocos (Bloco 1 Aquecimento em Z1, Bloco 2 Educativos, " +
               "Bloco 3 Treino alvo, Bloco 4 Desaquecimento); mantenha essa estrutura. " +
+              "Se houver prova alvo, o ciclo mira essa prova: mantenha a semana leve (taper), " +
+              "a prova como treino alvo do dia dela e nada de longo pesado na véspera. " +
               "Responda somente com um resumo curto em pt-BR e alertas de segurança. " +
               "Nunca aprove nem publique o treino: o treinador decide.",
           },
@@ -51,6 +58,9 @@ export async function POST(request: Request) {
             role: "user",
             content: JSON.stringify({
               aluno: { frequencia: student.frequency, objetivo: student.goal, zonas: student.zones, metas: student.targets },
+              provaAlvo: race
+                ? { nome: race.name, data: race.raceDate, distanciaKm: race.distanceKm, tempoAlvo: race.goalTime || null }
+                : null,
               feedbackRecente: body.feedbackNote || null,
               rascunho: fallback,
             }),
