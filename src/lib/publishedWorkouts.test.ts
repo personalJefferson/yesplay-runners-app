@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import type { Workout } from "./domain";
+import {
+  applyPublishedWorkoutEdit,
+  formatWorkoutDate,
+  groupPublishedWorkouts,
+  publishedWorkoutsForStudent,
+  validatePublishedWorkoutEdit,
+  weekdayNameForISODate,
+} from "./publishedWorkouts";
+
+function workout(partial: Partial<Workout>): Workout {
+  return {
+    id: "w1",
+    studentId: "aluno-1",
+    week: 1,
+    weekday: "Segunda",
+    title: "Intervalado",
+    type: "intervalado",
+    description: "Bloco 1 · Aquecimento: 1 km em Z1",
+    distanceKm: 8,
+    status: "pendente",
+    scheduledOn: "2026-12-14",
+    ...partial,
+  };
+}
+
+describe("treinos publicados do aluno", () => {
+  it("lista só os do aluno, em ordem de data", () => {
+    const list = publishedWorkoutsForStudent(
+      [
+        workout({ id: "b", scheduledOn: "2026-12-19", weekday: "Sábado", title: "Longo" }),
+        workout({ id: "a", scheduledOn: "2026-12-14" }),
+        workout({ id: "outro", studentId: "aluno-2", scheduledOn: "2026-12-14" }),
+      ],
+      "aluno-1",
+    );
+    expect(list.map((item) => item.id)).toEqual(["a", "b"]);
+  });
+
+  it("agrupa por ciclo e semana, ciclo mais recente primeiro", () => {
+    const groups = groupPublishedWorkouts(
+      [
+        workout({ id: "dez-1", cycleId: "ciclo-dez", cycleTitle: "Treinos de dezembro de 2026 (PDF)", cycleStartsOn: "2026-12-07", week: 2, scheduledOn: "2026-12-14" }),
+        workout({ id: "dez-2", cycleId: "ciclo-dez", cycleTitle: "Treinos de dezembro de 2026 (PDF)", cycleStartsOn: "2026-12-07", week: 3, scheduledOn: "2026-12-21" }),
+        workout({ id: "jan-1", cycleId: "ciclo-jan", cycleTitle: "Ciclo de 4 semanas", cycleStartsOn: "2027-01-04", week: 1, scheduledOn: "2027-01-04" }),
+        workout({ id: "antigo", scheduledOn: undefined, week: 1 }),
+      ],
+      "aluno-1",
+    );
+    expect(groups.map((group) => group.title)).toEqual([
+      "Ciclo de 4 semanas",
+      "Treinos de dezembro de 2026 (PDF)",
+      "Treinos publicados",
+    ]);
+    expect(groups[1].weeks.map((week) => week.week)).toEqual([2, 3]);
+    expect(groups[2].workouts.map((item) => item.id)).toEqual(["antigo"]);
+  });
+
+  it("nome do dia acompanha a data", () => {
+    expect(weekdayNameForISODate("2026-12-14")).toBe("Segunda");
+    expect(weekdayNameForISODate("2026-12-20")).toBe("Domingo");
+    expect(weekdayNameForISODate("2026-02-31")).toBeNull();
+    expect(formatWorkoutDate("2026-12-19")).toBe("sábado, 19/12/2026");
+    expect(formatWorkoutDate(undefined)).toBe("sem data marcada");
+  });
+});
+
+describe("editar treino publicado", () => {
+  it("valida título, data, distância com vírgula e descrição", () => {
+    const result = validatePublishedWorkoutEdit(
+      { title: " Longo progressivo ", scheduledOn: "2026-12-20", distanceKm: "15,5", description: "15,5 km progressivo" },
+      "Sábado",
+    );
+    expect(result).toEqual({
+      edit: {
+        title: "Longo progressivo",
+        scheduledOn: "2026-12-20",
+        weekday: "Domingo",
+        distanceKm: 15.5,
+        description: "15,5 km progressivo",
+      },
+    });
+  });
+
+  it("sem data, mantém o dia da semana atual", () => {
+    const result = validatePublishedWorkoutEdit(
+      { title: "Rodagem leve", scheduledOn: "", distanceKm: "6", description: "6 km em Z2" },
+      "Quarta",
+    );
+    expect("edit" in result && result.edit.weekday).toBe("Quarta");
+    expect("edit" in result && result.edit.scheduledOn).toBeUndefined();
+  });
+
+  it("recusa título/descrição vazios, data inexistente e distância inválida", () => {
+    const base = { title: "Treino", scheduledOn: "2026-12-14", distanceKm: "8", description: "8 km" };
+    expect(validatePublishedWorkoutEdit({ ...base, title: " " }, "Segunda")).toHaveProperty("error");
+    expect(validatePublishedWorkoutEdit({ ...base, description: "" }, "Segunda")).toHaveProperty("error");
+    expect(validatePublishedWorkoutEdit({ ...base, scheduledOn: "2026-02-31" }, "Segunda")).toHaveProperty("error");
+    expect(validatePublishedWorkoutEdit({ ...base, distanceKm: "abc" }, "Segunda")).toHaveProperty("error");
+    expect(validatePublishedWorkoutEdit({ ...base, distanceKm: "-1" }, "Segunda")).toHaveProperty("error");
+  });
+
+  it("aplicar a edição preserva feedback, status e dados reais", () => {
+    const original = workout({
+      status: "feito",
+      feedback: "Foi bem",
+      effort: 7,
+      actualKm: 8.2,
+      actualPaceSeconds: 312,
+      feedbackAt: "2026-12-14T22:00:00.000Z",
+    });
+    const result = validatePublishedWorkoutEdit(
+      { title: "Intervalado ajustado", scheduledOn: "2026-12-15", distanceKm: "9", description: "Novo texto" },
+      original.weekday,
+    );
+    if (!("edit" in result)) throw new Error("edição deveria ser válida");
+    const edited = applyPublishedWorkoutEdit(original, result.edit);
+    expect(edited.title).toBe("Intervalado ajustado");
+    expect(edited.weekday).toBe("Terça");
+    expect(edited.distanceKm).toBe(9);
+    expect(edited.status).toBe("feito");
+    expect(edited.feedback).toBe("Foi bem");
+    expect(edited.actualKm).toBe(8.2);
+    expect(edited.actualPaceSeconds).toBe(312);
+    expect(edited.feedbackAt).toBe(original.feedbackAt);
+  });
+});

@@ -57,7 +57,14 @@ import {
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type EvolutionPeriod, type EvolutionRecord } from "@/lib/evolution";
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
-import { studentWeekLabel, studentWeekWindow, visibleStudentWorkouts } from "@/lib/studentWeek";
+import { feedbackStudentWorkouts, studentWeekLabel, studentWeekWindow, visibleStudentWorkouts } from "@/lib/studentWeek";
+import {
+  applyPublishedWorkoutEdit,
+  formatWorkoutDate,
+  groupPublishedWorkouts,
+  validatePublishedWorkoutEdit,
+  type PublishedWorkoutEditInput,
+} from "@/lib/publishedWorkouts";
 import {
   formatDistanceKm,
   formatRaceDate,
@@ -75,7 +82,7 @@ import {
 } from "@/lib/races";
 
 type Role = "coach" | "student" | "blocked" | null;
-type View = "painel" | "alunos" | "gerador" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento";
+type View = "painel" | "alunos" | "gerador" | "treinos" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento";
 
 const paymentLabel: Record<PaymentStatus, string> = {
   pago: "Pago",
@@ -590,6 +597,11 @@ export default function Home() {
   const [raceForm, setRaceForm] = useState<RaceFormInput>(emptyRaceForm);
   const [editingRaceId, setEditingRaceId] = useState<string | null>(null);
   const [raceBusy, setRaceBusy] = useState(false);
+  const [editingWorkoutId, setEditingWorkoutId] = useState<string | null>(null);
+  const [workoutEditForm, setWorkoutEditForm] = useState<PublishedWorkoutEditInput>({
+    title: "", scheduledOn: "", distanceKm: "", description: "",
+  });
+  const [workoutEditBusy, setWorkoutEditBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
   const [deleteConfirmName, setDeleteConfirmName] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -619,6 +631,10 @@ export default function Home() {
   // Aluno só vê a semana atual (segunda a domingo); no domingo já abre a
   // semana seguinte, mesmo com o ciclo do mês inteiro publicado.
   const studentWeekWorkouts = currentStudent ? visibleStudentWorkouts(workouts, currentStudent.id) : [];
+  // No formulário de feedback entram também os pendentes dos últimos 7 dias
+  // que já saíram da semana visível (longão de sábado, prova de domingo),
+  // para o aluno ainda conseguir registrar na segunda.
+  const studentFeedbackWorkouts = currentStudent ? feedbackStudentWorkouts(workouts, currentStudent.id) : [];
 
   useEffect(() => {
     if (role === "student" && currentStudent) setHealthForm(healthFormFromStudent(currentStudent));
@@ -1227,7 +1243,7 @@ export default function Home() {
       supabase.from("payments").select("student_id, status").eq("reference_month", referenceMonth).in("student_id", studentIds),
       supabase
         .from("workouts")
-        .select("*, training_cycles!inner(status)")
+        .select("*, training_cycles!inner(status, title, starts_on)")
         .in("student_id", studentIds)
         .eq("training_cycles.status", "published")
         .order("week_number"),
@@ -1278,6 +1294,9 @@ export default function Home() {
         actualPaceSeconds: paceSeconds || undefined,
         scheduledOn: row.scheduled_on || undefined,
         feedbackAt: fb?.created_at || undefined,
+        cycleId: row.cycle_id || undefined,
+        cycleTitle: row.training_cycles?.title || undefined,
+        cycleStartsOn: row.training_cycles?.starts_on || undefined,
       };
     });
     const mapped: Student[] = data.map((row) => {
@@ -1653,40 +1672,114 @@ export default function Home() {
   async function approveDraft() {
     if (!draft || !selectedStudent) return;
     const published = { ...draft, status: "publicado" as const };
-    setWorkouts((current) => [
-      ...current.filter((workout) => workout.studentId !== selectedStudent.id),
-      ...published.workouts,
-    ]);
+    const cycleTitle = published.title || `Ciclo de ${published.weeks} semanas`;
+    const cycleStartsOn = published.startsOn || new Date().toISOString().slice(0, 10);
+    const localPublished = published.workouts.map((workout) => ({
+      ...workout, cycleTitle, cycleStartsOn,
+    }));
+    // Ciclos anteriores continuam na tela do treinador (Treinos do aluno);
+    // publicar um ciclo novo não apaga o que já estava gerado.
+    setWorkouts((current) => [...current, ...localPublished]);
     setStudents((current) => current.map((student) => student.id === selectedStudent.id
-      ? { ...student, planned: published.workouts.length, completed: 0, adapted: 0 }
+      ? { ...student, planned: student.planned + published.workouts.length }
       : student));
     setDraft(null);
-    setNotice(`Ciclo publicado para ${selectedStudent.name}. O aluno já vê a semana 1 no app.`);
+    setNotice(`Ciclo publicado para ${selectedStudent.name}. O aluno vê a semana atual em Minha semana; você revê e edita em Treinos do aluno.`);
     if (configured) {
       const supabase = getSupabaseBrowserClient();
       const { data: auth } = await supabase!.auth.getUser();
       if (auth.user) {
         const { data: cycle, error: cycleError } = await supabase!.from("training_cycles").insert({
           student_id: selectedStudent.id, coach_id: auth.user.id,
-          title: published.title || `Ciclo de ${published.weeks} semanas`, goal: selectedStudent.goal,
-          weeks: published.weeks, starts_on: published.startsOn || new Date().toISOString().slice(0, 10),
+          title: cycleTitle, goal: selectedStudent.goal,
+          weeks: published.weeks, starts_on: cycleStartsOn,
           status: "published", source: published.source,
           summary: published.summary, approved_at: new Date().toISOString(),
         }).select("id").single();
         if (cycleError || !cycle) {
           setError(`Publicado na tela, mas não salvou no Supabase: ${cycleError?.message || "erro desconhecido"}`);
         } else {
-          const { error: workoutsError } = await supabase!.from("workouts").insert(
+          const { data: inserted, error: workoutsError } = await supabase!.from("workouts").insert(
             published.workouts.map((workout) => ({
               cycle_id: cycle.id, student_id: selectedStudent.id, week_number: workout.week,
               weekday: workout.weekday, title: workout.title, workout_type: workout.type,
               description: workout.description, planned_km: workout.distanceKm,
               scheduled_on: workout.scheduledOn || null,
             })),
-          );
-          if (workoutsError) setError(`Ciclo salvo, mas treinos não salvaram: ${workoutsError.message}`);
+          ).select("id, week_number, weekday, scheduled_on, title");
+          if (workoutsError) {
+            setError(`Ciclo salvo, mas treinos não salvaram: ${workoutsError.message}`);
+          } else if (inserted?.length) {
+            // Troca os ids locais pelos ids reais do banco, para o treinador
+            // já conseguir editar o treino publicado sem recarregar a página.
+            const rows = [...inserted];
+            const idByLocalId = new Map<string, string>();
+            for (const workout of localPublished) {
+              const index = rows.findIndex((row) =>
+                row.week_number === workout.week && row.weekday === workout.weekday
+                && (row.scheduled_on || undefined) === workout.scheduledOn && row.title === workout.title);
+              const row = index >= 0 ? rows.splice(index, 1)[0] : rows.shift();
+              if (row) idByLocalId.set(workout.id, row.id);
+            }
+            setWorkouts((current) => current.map((workout) => idByLocalId.has(workout.id)
+              ? { ...workout, id: idByLocalId.get(workout.id)!, cycleId: cycle.id }
+              : workout));
+          }
         }
       }
+    }
+  }
+
+  function startEditPublishedWorkout(workout: Workout) {
+    setError("");
+    setEditingWorkoutId(workout.id);
+    setWorkoutEditForm({
+      title: workout.title,
+      scheduledOn: workout.scheduledOn || "",
+      distanceKm: String(workout.distanceKm).replace(".", ","),
+      description: workout.description,
+    });
+  }
+
+  async function savePublishedWorkout(workout: Workout) {
+    const result = validatePublishedWorkoutEdit(workoutEditForm, workout.weekday);
+    if ("error" in result) {
+      setError(result.error);
+      return;
+    }
+    const { edit } = result;
+    setWorkoutEditBusy(true);
+    setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const { data, error: updateError } = await supabase!
+          .from("workouts")
+          .update({
+            title: edit.title,
+            scheduled_on: edit.scheduledOn || null,
+            weekday: edit.weekday,
+            planned_km: edit.distanceKm,
+            description: edit.description,
+          })
+          .eq("id", workout.id)
+          .eq("student_id", workout.studentId)
+          .select("id")
+          .single();
+        if (updateError || !data) {
+          throw new Error(updateError?.message || "o treino não foi encontrado no banco. Recarregue a página e tente de novo.");
+        }
+      }
+      // Só muda na tela depois de salvar: feedback, evolução e ranking
+      // continuam como estavam, muda só o treino planejado.
+      setWorkouts((current) => current.map((item) =>
+        item.id === workout.id ? applyPublishedWorkoutEdit(item, edit) : item));
+      setEditingWorkoutId(null);
+      setNotice(`Treino atualizado: ${edit.title} (${formatWorkoutDate(edit.scheduledOn)}). O aluno vê a mudança na semana dele.`);
+    } catch (caught) {
+      setError(`Não consegui salvar a edição: ${caught instanceof Error ? caught.message : "erro desconhecido"}`);
+    } finally {
+      setWorkoutEditBusy(false);
     }
   }
 
@@ -1718,7 +1811,7 @@ export default function Home() {
 
   async function submitFeedback(event: FormEvent) {
     event.preventDefault();
-    const workout = studentWeekWorkouts.find((item) => item.id === feedback.workoutId)
+    const workout = studentFeedbackWorkouts.find((item) => item.id === feedback.workoutId)
       || studentWeekWorkouts.find((item) => item.status === "pendente");
     if (!workout) {
       setError("Nenhum treino pendente para registrar.");
@@ -1982,7 +2075,8 @@ export default function Home() {
     ? [
         { id: "painel", label: "Painel" }, { id: "alunos", label: "Alunos" },
         { id: "evolucao", label: "Evolução" },
-        { id: "gerador", label: "Gerador de ciclo" }, { id: "pagamentos", label: "Pagamentos" },
+        { id: "gerador", label: "Gerador de ciclo" }, { id: "treinos", label: "Treinos do aluno" },
+        { id: "pagamentos", label: "Pagamentos" },
         { id: "mensagens", label: coachUnreadMessages ? `Mensagens (${coachUnreadMessages})` : "Mensagens" },
         { id: "alertas", label: `Alertas (${alerts.length})` }, { id: "ranking", label: "Ranking" },
       ]
@@ -2286,6 +2380,7 @@ export default function Home() {
                           <a className="btn small blue" href={inviteWhatsAppLink(student, inviteLinks[student.email])} target="_blank" rel="noreferrer">Enviar convite no WhatsApp</a>
                         )}
                         <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Montar ciclo</button>
+                        <button className="btn small" onClick={() => { setSelectedStudentId(student.id); setEditingWorkoutId(null); setView("treinos"); window.scrollTo({ top: 0 }); }}>Ver/editar treinos</button>
                         <button className="btn small primary" onClick={() => { setSelectedStudentId(student.id); setView("evolucao"); window.scrollTo({ top: 0 }); }}>📈 Evolução</button>
                         <button className="btn small" onClick={() => openConversation(student.id)}>
                           Mensagem{countUnread(messages, "student", student.id) ? ` (${countUnread(messages, "student", student.id)})` : ""}
@@ -2480,8 +2575,124 @@ export default function Home() {
                   </div>
                 </article>
               ) : (
-                <article className="card"><h2>Nenhum rascunho aberto</h2><p className="muted">Escolha o aluno e gere o ciclo ou importe o PDF do mês. Você poderá editar cada treino antes de publicar.</p></article>
+                <article className="card"><h2>Nenhum rascunho aberto</h2><p className="muted">Escolha o aluno e gere o ciclo ou importe o PDF do mês. Você poderá editar cada treino antes de publicar. Para olhar ou editar treinos de um ciclo já publicado, toque em <strong>Treinos do aluno</strong> no menu.</p></article>
               )}
+            </section>
+          )}
+
+          {view === "treinos" && role === "coach" && (
+            <section className="grid" aria-labelledby="titulo-treinos-aluno">
+              <article className="card">
+                <h2 id="titulo-treinos-aluno">Treinos já gerados do aluno</h2>
+                <p className="muted">
+                  Aqui você olha todos os ciclos já publicados do aluno, semana a semana, e edita
+                  qualquer treino: título, data, distância e descrição. Ao salvar, o aluno vê a
+                  mudança em <strong>Minha semana</strong> (se a data nova cair na semana dele).
+                  Editar não apaga o feedback que ele já enviou nem mexe na evolução e no ranking.
+                </p>
+                {students.length ? (
+                  <label className="form">Aluno
+                    <select value={selectedStudent?.id || ""} onChange={(e) => { setSelectedStudentId(e.target.value); setEditingWorkoutId(null); }}>
+                      {students.map((student) => (
+                        <option key={student.id} value={student.id}>{student.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : <p className="muted">Nenhum aluno cadastrado ainda. Cadastre em Alunos para ver os treinos aqui.</p>}
+              </article>
+              {selectedStudent && (() => {
+                const groups = groupPublishedWorkouts(workouts, selectedStudent.id);
+                if (!groups.length) {
+                  return (
+                    <article className="card">
+                      <h3>Nenhum treino publicado para {selectedStudent.name} ainda</h3>
+                      <p className="muted">
+                        Gere um ciclo ou importe o PDF do mês em <strong>Gerador de ciclo</strong>,
+                        confira o rascunho e toque em <strong>Aprovar e publicar</strong>. Depois os
+                        treinos aparecem aqui para você rever e editar quando quiser.
+                      </p>
+                      <div className="actions">
+                        <button className="btn blue" onClick={() => setView("gerador")}>Montar ciclo de {selectedStudent.name}</button>
+                      </div>
+                    </article>
+                  );
+                }
+                return groups.map((group) => (
+                  <article className="card" key={group.key}>
+                    <h3>{group.title}</h3>
+                    <p className="muted">
+                      {group.workouts.length} treino{group.workouts.length === 1 ? "" : "s"} publicado{group.workouts.length === 1 ? "" : "s"}
+                      {group.startsOn ? ` · início em ${formatWorkoutDate(group.startsOn)}` : ""}
+                    </p>
+                    {group.weeks.map(({ week, workouts: weekWorkouts }) => (
+                      <div key={week} style={{ marginTop: 16 }}>
+                        <h4>Semana {week}</h4>
+                        <div className="list">
+                          {weekWorkouts.map((workout) => (
+                            <div className="row" key={workout.id}>
+                              <div style={{ flex: 1 }}>
+                                <p className="workout-day">Semana {workout.week} · {formatWorkoutDate(workout.scheduledOn)}</p>
+                                {editingWorkoutId === workout.id ? (
+                                  <form
+                                    className="form"
+                                    style={{ marginTop: 10 }}
+                                    onSubmit={(event) => { event.preventDefault(); void savePublishedWorkout(workout); }}
+                                  >
+                                    <label>Título do treino
+                                      <input value={workoutEditForm.title} onChange={(e) => setWorkoutEditForm({ ...workoutEditForm, title: e.target.value })} />
+                                    </label>
+                                    <div className="form-row">
+                                      <label>Data do treino
+                                        <input type="date" value={workoutEditForm.scheduledOn} onChange={(e) => setWorkoutEditForm({ ...workoutEditForm, scheduledOn: e.target.value })} />
+                                      </label>
+                                      <label>Distância planejada (km)
+                                        <input inputMode="decimal" value={workoutEditForm.distanceKm} onChange={(e) => setWorkoutEditForm({ ...workoutEditForm, distanceKm: e.target.value })} />
+                                      </label>
+                                    </div>
+                                    <label>Descrição (treino forte vem em blocos: aquecimento, educativos, treino alvo e desaquecimento)
+                                      <textarea
+                                        rows={Math.max(4, workoutEditForm.description.split("\n").length + 2)}
+                                        value={workoutEditForm.description}
+                                        onChange={(e) => setWorkoutEditForm({ ...workoutEditForm, description: e.target.value })}
+                                      />
+                                    </label>
+                                    {(workout.feedback || workout.status !== "pendente") && (
+                                      <p className="muted">
+                                        Este treino já tem registro do aluno ({statusLabel[workout.status].toLowerCase()}).
+                                        Salvar a edição não apaga o feedback, a evolução nem o ranking.
+                                      </p>
+                                    )}
+                                    <div className="actions">
+                                      <button className="btn primary" disabled={workoutEditBusy}>
+                                        {workoutEditBusy ? "Salvando..." : "Salvar alterações"}
+                                      </button>
+                                      <button type="button" className="btn" disabled={workoutEditBusy} onClick={() => setEditingWorkoutId(null)}>
+                                        Cancelar
+                                      </button>
+                                    </div>
+                                  </form>
+                                ) : (
+                                  <>
+                                    <h3>{workout.title} · {String(workout.distanceKm).replace(".", ",")} km</h3>
+                                    <WorkoutDescription description={workout.description} />
+                                    {workout.feedback && <p className="muted">Feedback do aluno: {workout.feedback}</p>}
+                                    <div className="actions" style={{ marginTop: 10 }}>
+                                      <button className="btn small blue" onClick={() => startEditPublishedWorkout(workout)}>
+                                        Editar este treino
+                                      </button>
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                              <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </article>
+                ));
+              })()}
             </section>
           )}
 
@@ -2731,8 +2942,13 @@ export default function Home() {
                   <label>Treino
                     <select value={feedback.workoutId} onChange={(e) => setFeedback({ ...feedback, workoutId: e.target.value })}>
                       <option value="">Próximo treino pendente</option>
-                      {studentWeekWorkouts.map((workout) => (
-                        <option key={workout.id} value={workout.id}>{workout.weekday} — {workout.title}</option>
+                      {studentFeedbackWorkouts.map((workout) => (
+                        <option key={workout.id} value={workout.id}>
+                          {workout.weekday}
+                          {workout.scheduledOn && !studentWeekWorkouts.some((item) => item.id === workout.id)
+                            ? ` ${workout.scheduledOn.slice(8, 10)}/${workout.scheduledOn.slice(5, 7)} (ainda dá para registrar)`
+                            : ""} — {workout.title}
+                        </option>
                       ))}
                     </select>
                   </label>

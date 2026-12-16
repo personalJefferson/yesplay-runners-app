@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Workout } from "./domain";
-import { studentWeekWindow, visibleStudentWorkouts } from "./studentWeek";
+import { feedbackStudentWorkouts, studentWeekWindow, visibleStudentWorkouts } from "./studentWeek";
 
 function workout(partial: Partial<Workout>): Workout {
   return {
@@ -110,5 +110,38 @@ describe("treinos visíveis para o aluno", () => {
 
   it("sem treino na janela retorna vazio", () => {
     expect(visibleStudentWorkouts(month, "aluno-1", new Date("2027-02-01T12:00:00-03:00"))).toEqual([]);
+  });
+});
+
+describe("treinos registráveis no formulário de feedback", () => {
+  const cycle = [
+    workout({ id: "longao-sab", week: 1, weekday: "Sábado", scheduledOn: "2026-12-19" }),
+    workout({ id: "prova-dom", week: 1, weekday: "Domingo", scheduledOn: "2026-12-20" }),
+    workout({ id: "seg-sem2", week: 2, weekday: "Segunda", scheduledOn: "2026-12-21" }),
+    workout({ id: "sab-sem2", week: 2, weekday: "Sábado", scheduledOn: "2026-12-26" }),
+  ];
+
+  it("na segunda, prova de domingo e longão de sábado pendentes ainda dá para registrar", () => {
+    expect(feedbackStudentWorkouts(cycle, "aluno-1", monday).map((w) => w.id)).toEqual([
+      "longao-sab",
+      "prova-dom",
+      "seg-sem2",
+      "sab-sem2",
+    ]);
+    // Mas "Minha semana" continua só com a semana atual.
+    expect(visibleStudentWorkouts(cycle, "aluno-1", monday).map((w) => w.id)).toEqual([
+      "seg-sem2",
+      "sab-sem2",
+    ]);
+  });
+
+  it("treino passado já registrado não volta para o formulário", () => {
+    const done = cycle.map((w) => (w.id === "prova-dom" ? { ...w, status: "feito" as const } : w));
+    expect(feedbackStudentWorkouts(done, "aluno-1", monday).map((w) => w.id)).not.toContain("prova-dom");
+  });
+
+  it("pendente de mais de 7 dias sai do formulário", () => {
+    const nextMonday = new Date("2026-12-28T08:00:00-03:00");
+    expect(feedbackStudentWorkouts(cycle, "aluno-1", nextMonday).map((w) => w.id)).not.toContain("prova-dom");
   });
 });

@@ -1,0 +1,176 @@
+import { parseDecimalInput, type Workout } from "./domain";
+
+/**
+ * Treinos já gerados/publicados, para o treinador rever e editar.
+ *
+ * A edição manual sempre existiu no rascunho, antes de publicar. Depois
+ * de publicado, o treinador também precisa conseguir olhar o ciclo do
+ * aluno e ajustar um treino (título, data, distância e descrição) sem
+ * gerar o ciclo de novo. Editar não apaga feedback, evolução nem ranking:
+ * só os campos do treino planejado mudam.
+ */
+
+const WEEKDAY_NAMES = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+const WEEKDAY_ORDER: Record<string, number> = {
+  Segunda: 0, Terça: 1, Quarta: 2, Quinta: 3, Sexta: 4, Sábado: 5, Domingo: 6,
+};
+
+function parseISODate(iso: string): Date | null {
+  const match = String(iso ?? "").slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12));
+  // Rejeita data inexistente (ex.: 2026-02-31 viraria março).
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getUTCFullYear() !== Number(match[1]) ||
+    date.getUTCMonth() !== Number(match[2]) - 1 ||
+    date.getUTCDate() !== Number(match[3])
+  ) return null;
+  return date;
+}
+
+/** "Segunda".."Domingo" a partir de uma data aaaa-mm-dd válida. */
+export function weekdayNameForISODate(iso: string): string | null {
+  const date = parseISODate(iso);
+  return date ? WEEKDAY_NAMES[date.getUTCDay()] : null;
+}
+
+/** "segunda, 14/12/2026" para mostrar a data do treino publicado. */
+export function formatWorkoutDate(iso?: string): string {
+  if (!iso || !parseISODate(iso)) return "sem data marcada";
+  const weekday = weekdayNameForISODate(iso)!.toLowerCase();
+  return `${weekday}, ${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+}
+
+function sortWorkouts(list: Workout[]): Workout[] {
+  return [...list].sort(
+    (a, b) =>
+      (a.scheduledOn || "9999-12-31").localeCompare(b.scheduledOn || "9999-12-31") ||
+      a.week - b.week ||
+      (WEEKDAY_ORDER[a.weekday] ?? 7) - (WEEKDAY_ORDER[b.weekday] ?? 7) ||
+      a.title.localeCompare(b.title),
+  );
+}
+
+/** Todos os treinos publicados do aluno, do mais antigo ao mais novo. */
+export function publishedWorkoutsForStudent(workouts: Workout[], studentId: string): Workout[] {
+  return sortWorkouts(workouts.filter((workout) => workout.studentId === studentId));
+}
+
+export interface PublishedCycleGroup {
+  /** cycle_id do banco, ou "sem-ciclo" para treino antigo/demonstração. */
+  key: string;
+  title: string;
+  startsOn?: string;
+  workouts: Workout[];
+  weeks: { week: number; workouts: Workout[] }[];
+}
+
+/**
+ * Agrupa os treinos publicados por ciclo (e, dentro do ciclo, por
+ * semana) para o treinador olhar o mês inteiro de uma vez. Ciclo mais
+ * recente primeiro; treino sem ciclo conhecido cai num grupo próprio,
+ * sem sumir da tela.
+ */
+export function groupPublishedWorkouts(workouts: Workout[], studentId: string): PublishedCycleGroup[] {
+  const own = publishedWorkoutsForStudent(workouts, studentId);
+  const groups = new Map<string, PublishedCycleGroup>();
+  for (const workout of own) {
+    const key = workout.cycleId || "sem-ciclo";
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        title: workout.cycleTitle || (workout.cycleId ? "Ciclo publicado" : "Treinos publicados"),
+        startsOn: workout.cycleStartsOn,
+        workouts: [],
+        weeks: [],
+      };
+      groups.set(key, group);
+    }
+    group.workouts.push(workout);
+    if (!group.startsOn && workout.cycleStartsOn) group.startsOn = workout.cycleStartsOn;
+  }
+  const list = [...groups.values()];
+  for (const group of list) {
+    const byWeek = new Map<number, Workout[]>();
+    for (const workout of group.workouts) {
+      const weekList = byWeek.get(workout.week) || [];
+      weekList.push(workout);
+      byWeek.set(workout.week, weekList);
+    }
+    group.weeks = [...byWeek.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([week, weekWorkouts]) => ({ week, workouts: sortWorkouts(weekWorkouts) }));
+  }
+  // Ciclo mais recente primeiro (pela data de início ou do 1º treino).
+  return list.sort((a, b) => {
+    const aStart = a.startsOn || a.workouts[0]?.scheduledOn || "";
+    const bStart = b.startsOn || b.workouts[0]?.scheduledOn || "";
+    return bStart.localeCompare(aStart);
+  });
+}
+
+export interface PublishedWorkoutEditInput {
+  title: string;
+  /** aaaa-mm-dd; vazio limpa a data (treino antigo sem data). */
+  scheduledOn: string;
+  /** km, aceita vírgula decimal. */
+  distanceKm: string;
+  description: string;
+}
+
+export interface PublishedWorkoutEdit {
+  title: string;
+  scheduledOn?: string;
+  weekday: string;
+  distanceKm: number;
+  description: string;
+}
+
+/**
+ * Valida a edição de um treino publicado. O dia da semana acompanha a
+ * data nova; sem data, mantém o dia que já estava no treino.
+ */
+export function validatePublishedWorkoutEdit(
+  input: PublishedWorkoutEditInput,
+  currentWeekday: string,
+): { edit: PublishedWorkoutEdit } | { error: string } {
+  const title = input.title.trim();
+  if (!title) return { error: "O título do treino não pode ficar vazio." };
+  const description = input.description.trim();
+  if (!description) return { error: "A descrição do treino não pode ficar vazia." };
+  const scheduledOn = input.scheduledOn.trim();
+  if (scheduledOn && !parseISODate(scheduledOn)) {
+    return { error: "Data inválida. Confira o dia, o mês e o ano do treino." };
+  }
+  const distanceKm = parseDecimalInput(input.distanceKm);
+  if (distanceKm === null || Number.isNaN(distanceKm) || distanceKm < 0) {
+    return { error: "Distância inválida. Use km com vírgula, ex.: 8,5 (ou 0 para treino sem distância)." };
+  }
+  return {
+    edit: {
+      title,
+      scheduledOn: scheduledOn || undefined,
+      weekday: scheduledOn ? weekdayNameForISODate(scheduledOn)! : currentWeekday,
+      distanceKm,
+      description,
+    },
+  };
+}
+
+/**
+ * Aplica a edição só nos campos do treino planejado. Status, feedback,
+ * distância/pace reais e esforço do aluno continuam como estavam, para
+ * evolução e ranking não quebrarem ao editar um treino já registrado.
+ */
+export function applyPublishedWorkoutEdit(workout: Workout, edit: PublishedWorkoutEdit): Workout {
+  return {
+    ...workout,
+    title: edit.title,
+    scheduledOn: edit.scheduledOn,
+    weekday: edit.weekday,
+    distanceKm: edit.distanceKm,
+    description: edit.description,
+  };
+}

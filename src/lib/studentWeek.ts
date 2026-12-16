@@ -97,6 +97,40 @@ export function visibleStudentWorkouts(
   );
 }
 
+/**
+ * Treinos que o aluno pode escolher no formulário "Como foi o treino?".
+ *
+ * É a semana visível mais os treinos pendentes dos últimos 7 dias que já
+ * saíram da visão semanal: quem fez o longão de sábado ou a prova de
+ * domingo e só foi registrar na segunda não pode perder o registro, senão
+ * o treino não entra na evolução nem no ranking. "Minha semana" continua
+ * mostrando só a semana atual; isto vale só para o formulário.
+ */
+export function feedbackStudentWorkouts(
+  workouts: Workout[],
+  studentId: string,
+  now: Date = new Date(),
+): Workout[] {
+  const visible = visibleStudentWorkouts(workouts, studentId, now);
+  const visibleIds = new Set(visible.map((workout) => workout.id));
+  const today = parseISODate(todayInSaoPaulo(now))!;
+  const cutoffISO = isoFromUTC(new Date(today.getTime() - 7 * DAY_MS));
+  const todayISO = todayInSaoPaulo(now);
+  const recentPending = workouts
+    .filter(
+      (workout) =>
+        workout.studentId === studentId &&
+        !visibleIds.has(workout.id) &&
+        workout.status === "pendente" &&
+        workout.scheduledOn &&
+        parseISODate(workout.scheduledOn) &&
+        workout.scheduledOn >= cutoffISO &&
+        workout.scheduledOn < todayISO,
+    )
+    .sort((a, b) => (a.scheduledOn || "").localeCompare(b.scheduledOn || ""));
+  return [...recentPending, ...visible];
+}
+
 /** "14/12 a 20/12" para o cabeçalho da semana do aluno. */
 export function studentWeekLabel(now: Date = new Date()): string {
   const { mondayISO, sundayISO } = studentWeekWindow(now);
