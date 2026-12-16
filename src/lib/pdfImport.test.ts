@@ -46,7 +46,7 @@ describe("importação de treinos do PDF", () => {
       centered(715, 265, "DESCANSO"),
       centered(788, 265, "≈ 32 km"),
     ];
-    const result = parsePdfItems(items, "aluno-1");
+    const result = parsePdfItems(items, "aluno-1", "2026-12-01");
     expect(result.recognized).toBe(true);
     expect(result.athleteName).toBe("Aluna Teste");
     expect(result.draft.title).toContain("dezembro de 2026");
@@ -93,7 +93,7 @@ describe("importação de treinos do PDF", () => {
       centered(430, 480, "Aquec. 1 km + 2x4 km Z4", 2),
       centered(430, 470, "≈ 10 km", 2),
     ];
-    const result = parsePdfItems(items, "aluno-2");
+    const result = parsePdfItems(items, "aluno-2", "2026-11-01");
     expect(result.recognized).toBe(true);
     expect(result.draft.weeks).toBe(5);
     expect(result.draft.workouts).toHaveLength(5);
@@ -105,13 +105,42 @@ describe("importação de treinos do PDF", () => {
     expect(simulado.type).toBe("simulado");
   });
 
+  it("importando no meio do ciclo, treinos que já passaram ficam de fora", () => {
+    // Ciclo de dezembro começando 07/12, importado em 16/12: a semana 1
+    // inteira e a segunda da semana 2 já passaram; entra só de hoje em diante.
+    const week = (n: number, y: number, page = 1): PdfTextItem[] => [
+      item(28, y + 30, `Semana ${n} — Teste`, page),
+      ...header(y, page),
+      centered(145, y - 30, "Intervalado forte", page),
+      centered(145, y - 40, "7x1.000 m Z4", page),
+      centered(335, y - 30, "Rodagem leve", page),
+      centered(335, y - 40, "8 km Z2", page),
+      centered(620, y - 30, "Longo progressivo", page),
+      centered(620, y - 40, "= 15 km", page),
+    ];
+    const items: PdfTextItem[] = [
+      item(28, 551, "Dezembro / 2026 — Foco em performance"),
+      item(33, 487, "Atleta: Aluna Teste"),
+      item(183, 487, "Período: 07/12 a 03/01 (4 semanas)"),
+      ...week(1, 430),
+      ...week(2, 300),
+    ];
+    const result = parsePdfItems(items, "aluno-1", "2026-12-16");
+    expect(result.recognized).toBe(true);
+    expect(result.draft.workouts.map((w) => `${w.week}-${w.weekday}`)).toEqual([
+      "2-Quarta",
+      "2-Sábado",
+    ]);
+    expect(result.warnings.join(" ")).toContain("4 treino(s) anteriores a hoje ficaram de fora");
+  });
+
   it("sem tabela reconhecida, abre rascunho com o texto inteiro e aviso", () => {
     const items = [
       item(28, 500, "Treinos de dezembro"),
       item(28, 480, "Segunda: 8 km leve"),
       item(28, 460, "Sábado: longo de 15 km"),
     ];
-    const result = parsePdfItems(items, "aluno-3");
+    const result = parsePdfItems(items, "aluno-3", "2026-12-01");
     expect(result.recognized).toBe(false);
     expect(result.warnings.join(" ")).toContain("Não reconheci a tabela");
     expect(result.draft.workouts).toHaveLength(1);

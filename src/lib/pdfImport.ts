@@ -121,7 +121,48 @@ interface WeekSection {
   cells: Map<string, { lines: string[]; date?: string }>;
 }
 
-export function parsePdfItems(items: PdfTextItem[], studentId: string): PdfImportResult {
+function toISODate(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * Data (aaaa-mm-dd) de um treino do PDF: usa a data escrita na célula
+ * (ex.: "14/12") ou calcula a partir do início do período + semana + dia.
+ * O ano da célula é ajustado para o ciclo (dezembro vira janeiro do ano
+ * seguinte; 30/11 num ciclo de dezembro pertence ao ano do ciclo).
+ */
+function workoutISODate(
+  cellDate: string | undefined,
+  week: number,
+  weekday: string,
+  startsOn: string | undefined,
+  year: number,
+): string | undefined {
+  if (cellDate) {
+    const [day, month] = cellDate.split("/").map(Number);
+    let cellYear = year;
+    if (startsOn) {
+      const [startYear, startMonth] = startsOn.split("-").map(Number);
+      cellYear = startYear + (month < startMonth && startMonth - month > 6 ? 1 : 0);
+      if (month > startMonth && month - startMonth > 6) cellYear = startYear - 1;
+    }
+    return `${cellYear}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+  if (!startsOn) return undefined;
+  const weekdayIndex = WEEKDAYS.findIndex((day) => normalize(day) === normalize(weekday));
+  if (weekdayIndex < 0) return undefined;
+  const [startYear, startMonth, startDay] = startsOn.split("-").map(Number);
+  const date = new Date(startYear, startMonth - 1, startDay + (week - 1) * 7 + weekdayIndex);
+  return toISODate(date);
+}
+
+export function parsePdfItems(
+  items: PdfTextItem[],
+  studentId: string,
+  todayISO: string = toISODate(new Date()),
+): PdfImportResult {
   const lines = groupLines(items);
   const rawText = lines.map((line) => line.text).join("\n");
   const warnings: string[] = [];
@@ -196,12 +237,22 @@ export function parsePdfItems(items: PdfTextItem[], studentId: string): PdfImpor
   }
 
   const workouts: Workout[] = [];
+  let skippedPast = 0;
   for (const section of sections) {
     for (const column of section.columns) {
       const cell = section.cells.get(column.weekday);
       if (!cell || !cell.lines.length) continue;
       const cellLines = [...cell.lines];
       if (normalize(cellLines.join(" ")) === "DESCANSO") continue;
+
+      // Ciclo importado no meio do mês (ex.: dezembro no dia 16): treino
+      // que já passou não entra como pendente, senão o aluno nasce com
+      // atraso no app e a adesão do ranking nunca chega a 100%.
+      const workoutDate = workoutISODate(cell.date, section.week, column.weekday, startsOn, year);
+      if (workoutDate && workoutDate < todayISO) {
+        skippedPast += 1;
+        continue;
+      }
 
       let title = cellLines.shift() ?? "Treino";
       // Título quebrado em duas linhas no PDF (ex.: "Simulado de ritmo (10" + "km)").
@@ -228,7 +279,7 @@ export function parsePdfItems(items: PdfTextItem[], studentId: string): PdfImpor
     ? `Treinos de ${monthMatch[1].toLowerCase()} de ${monthMatch[2]} (PDF)`
     : "Treinos importados do PDF";
 
-  if (!workouts.length) {
+  if (!workouts.length && !skippedPast) {
     warnings.push(
       "Não reconheci a tabela de semanas e dias neste PDF. Abri o rascunho com o texto extraído inteiro: ajuste título, dia e descrição na mão antes de publicar.",
     );
@@ -266,7 +317,12 @@ export function parsePdfItems(items: PdfTextItem[], studentId: string): PdfImpor
       `${withoutDistance.length} treino(s) ficaram sem distância porque o total não está escrito no PDF (ex.: fartlek por tempo). Preencha a distância deles no rascunho antes de publicar.`,
     );
   }
-  const weeks = Math.max(...workouts.map((workout) => workout.week));
+  if (skippedPast) {
+    warnings.push(
+      `${skippedPast} treino(s) anteriores a hoje ficaram de fora do rascunho: o aluno começa daqui para frente, sem pendência atrasada e com a adesão do ranking contando só os treinos que ainda vêm.`,
+    );
+  }
+  const weeks = Math.max(1, ...sections.map((section) => section.week));
   const summaryParts = [
     objective,
     periodLabel && `Período no PDF: ${periodLabel}.`,
