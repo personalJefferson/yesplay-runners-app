@@ -55,6 +55,7 @@ import {
   withoutStudentAlerts,
 } from "@/lib/deletion";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
+import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type EvolutionPeriod, type EvolutionRecord } from "@/lib/evolution";
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
 import {
   formatDistanceKm,
@@ -109,6 +110,151 @@ function WorkoutDescription({ description }: { description: string }) {
         );
       })}
     </>
+  );
+}
+
+
+/** Gráfico de linha simples (SVG), sem biblioteca: pontos + valores. */
+function EvolutionLineChart({ records, values, format, invert, color, ariaLabel }: {
+  records: EvolutionRecord[];
+  values: (number | undefined)[];
+  format: (value: number) => string;
+  invert?: boolean;
+  color: string;
+  ariaLabel: string;
+}) {
+  const present = records
+    .map((record, index) => ({ record, value: values[index] }))
+    .filter((item): item is { record: EvolutionRecord; value: number } => Boolean(item.value));
+  if (!present.length) return null;
+  const points = chartPoints(present.map((item) => item.value), invert);
+  return (
+    <div>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={ariaLabel}
+        style={{ width: "100%", height: 170, display: "block" }}>
+        {[12, 50, 88].map((y) => (
+          <line key={y} x1="0" x2="100" y1={y} y2={y} stroke="var(--border)" strokeWidth="0.4" />
+        ))}
+        {points.length > 1 && (
+          <polyline fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round"
+            points={points.map((point) => `${point.x},${point.y}`).join(" ")} />
+        )}
+        {points.map((point, index) => (
+          <circle key={present[index].record.id} cx={point.x} cy={point.y} r="2.2" fill={color} stroke="#05070a" strokeWidth="0.6">
+            <title>{`${present[index].record.label} · ${present[index].record.title}: ${format(present[index].value)}`}</title>
+          </circle>
+        ))}
+      </svg>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }} className="muted">
+        <span>Primeiro: <strong>{format(present[0].value)}</strong> ({present[0].record.label})</span>
+        {present.length > 1 && (
+          <span>Último: <strong>{format(present[present.length - 1].value)}</strong> ({present[present.length - 1].record.label})</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Evolução do aluno para o treinador (e para o próprio aluno):
+ * distância e pace médio dos feedbacks reais, em gráfico e lista.
+ */
+function EvolutionCharts({ student, workouts }: { student: Student; workouts: Workout[] }) {
+  const [period, setPeriod] = useState<"treino" | EvolutionPeriod>("semana");
+  const summary = summarizeEvolution(student, workouts);
+  const { records } = summary;
+  // Por treino, por semana ou por mês: nos dois últimos, distância somada
+  // do período e pace médio ponderado pela distância.
+  const chartRecords = period === "treino" ? records : aggregateEvolution(records, period);
+  const distanceRecords = chartRecords.filter((record) => record.km);
+  const maxKm = Math.max(...distanceRecords.map((record) => record.km || 0), 0);
+  if (!records.length) {
+    return (
+      <div className="notice" role="status">
+        <h3>Ainda sem dados de evolução de {student.name}</h3>
+        <p className="muted">
+          O gráfico aparece quando o aluno registrar um treino como <strong>feito</strong> ou{" "}
+          <strong>adaptado</strong> preenchendo a <strong>distância real</strong> e o{" "}
+          <strong>pace médio</strong> no feedback — ou importando o arquivo do relógio, que
+          preenche os dois sozinho. Com 1 registro já dá para ver o ponto; a comparação
+          (evolução) aparece a partir do segundo.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="grid">
+      <div className="actions" role="tablist" aria-label="Período do gráfico de evolução" style={{ marginTop: 0 }}>
+        {([["treino", "Por treino"], ["semana", "Semana"], ["mes", "Mês"]] as const).map(([value, label]) => (
+          <button key={value} type="button" role="tab" aria-selected={period === value}
+            className={period === value ? "btn primary small" : "btn small"}
+            onClick={() => setPeriod(value)}>{label}</button>
+        ))}
+        <span className="muted">
+          {period === "treino"
+            ? "Cada ponto/barra é um treino registrado."
+            : period === "semana"
+              ? "Distância somada da semana e pace médio ponderado pela distância."
+              : "Distância somada do mês e pace médio ponderado pela distância."}
+        </span>
+      </div>
+      {period !== "treino" && !chartRecords.length && (
+        <p className="notice" role="status">
+          Os registros de {student.name} ainda não têm data para agrupar por {period === "semana" ? "semana" : "mês"}.
+          Veja em <strong>Por treino</strong>; os próximos feedbacks já entram com data.
+        </p>
+      )}
+      <div className="grid cards">
+        <article className="card"><p className="muted">Treinos registrados</p><p className="metric yellow">{summary.sessions}</p><p className="muted">com distância e/ou pace</p></article>
+        <article className="card"><p className="muted">Distância total</p><p className="metric blue">{formatKm(summary.totalKm)}</p><p className="muted">{summary.longestKm ? `maior treino: ${formatKm(summary.longestKm)}` : "sem distância registrada"}</p></article>
+        <article className="card"><p className="muted">Melhor pace médio</p><p className="metric">{summary.bestPaceSeconds ? formatPace(summary.bestPaceSeconds) : "—"}</p><p className="muted">{summary.latestPaceSeconds ? `último: ${formatPace(summary.latestPaceSeconds)}` : "sem pace registrado"}</p></article>
+        <article className="card"><p className="muted">Variação do pace</p>
+          <p className="metric yellow">{summary.paceDeltaSeconds === undefined ? "—" : `${summary.paceDeltaSeconds > 0 ? "+" : ""}${summary.paceDeltaSeconds}s/km`}</p>
+          <p className="muted">{summary.paceDeltaSeconds === undefined ? "precisa de 2 registros com pace" : summary.paceDeltaSeconds < 0 ? "mais rápido que no primeiro registro" : summary.paceDeltaSeconds > 0 ? "mais lento que no primeiro registro" : "igual ao primeiro registro"}</p>
+        </article>
+      </div>
+      <div className="grid two">
+        <article className="card">
+          <h3>📈 Evolução do pace médio</h3>
+          <p className="muted">Pace menor é mais rápido: a linha <strong>subindo</strong> é o aluno melhorando.</p>
+          {chartRecords.some((record) => record.paceSeconds) ? (
+            <EvolutionLineChart records={chartRecords} values={chartRecords.map((record) => record.paceSeconds)}
+              format={(value) => formatPace(value)} invert color="var(--yellow)"
+              ariaLabel={`Gráfico de evolução do pace médio de ${student.name}`} />
+          ) : <p className="muted">Nenhum pace médio registrado ainda. Peça para o aluno preencher o pace no feedback ou importar do relógio.</p>}
+        </article>
+        <article className="card">
+          <h3>📏 Distância {period === "treino" ? "de cada treino" : period === "semana" ? "por semana" : "por mês"}</h3>
+          <p className="muted">{period === "treino" ? "Distância real registrada em cada treino feito/adaptado." : "Soma da distância real dos treinos do período."}</p>
+          {distanceRecords.length ? (
+            <>
+              <div className="bars" aria-label={`Gráfico de distância por treino de ${student.name}`} style={{ overflowX: "auto" }}>
+                {distanceRecords.slice(-14).map((record) => (
+                  <div className="bar-wrap" key={record.id} style={{ minWidth: 44 }}>
+                    <strong>{formatKm(record.km || 0)}</strong>
+                    <div className="bar" style={{ height: `${Math.max(14, ((record.km || 0) / maxKm) * 110)}px` }} />
+                    <span>{record.label}</span>
+                  </div>
+                ))}
+              </div>
+              {distanceRecords.length > 14 && <p className="muted">Mostrando os 14 períodos mais recentes de {distanceRecords.length} com distância.</p>}
+            </>
+          ) : <p className="muted">Nenhuma distância real registrada ainda. Peça para o aluno preencher a distância no feedback ou importar do relógio.</p>}
+        </article>
+      </div>
+      <article className="card">
+        <h3>Registros (do mais recente para o mais antigo)</h3>
+        <div className="list">
+          {[...records].reverse().slice(0, 12).map((record) => (
+            <div className="row" key={record.id}>
+              <div><h4>{record.title}</h4><p className="muted">{record.label}</p></div>
+              <strong>{[record.km ? formatKm(record.km) : "", record.paceSeconds ? formatPace(record.paceSeconds) : ""].filter(Boolean).join(" · ")}</strong>
+            </div>
+          ))}
+        </div>
+        {records.length === 1 && <p className="muted">Só 1 registro por enquanto: o próximo treino registrado já mostra a evolução.</p>}
+      </article>
+    </div>
   );
 }
 
@@ -909,7 +1055,7 @@ export default function Home() {
       setAlerts((current) => current.filter((item) => item.id !== alert.id));
       if (target.type === "feedback") {
         setWorkouts((current) => current.map((workout) => workout.id === target.workoutId
-          ? { ...workout, status: "pendente" as WorkoutStatus, feedback: undefined, effort: undefined, pain: undefined, actualKm: undefined, actualPace: undefined }
+          ? { ...workout, status: "pendente" as WorkoutStatus, feedback: undefined, effort: undefined, pain: undefined, actualKm: undefined, actualPace: undefined, actualPaceSeconds: undefined, feedbackAt: undefined }
           : workout));
       }
       setNotice(target.type === "feedback" ? "Feedback apagado." : "Alerta apagado.");
@@ -1125,6 +1271,9 @@ export default function Home() {
         pain: fb?.pain || undefined,
         actualKm: fb?.actual_km != null ? Number(fb.actual_km) : undefined,
         actualPace: paceSeconds ? `${Math.floor(paceSeconds / 60)}'${String(paceSeconds % 60).padStart(2, "0")}/km` : undefined,
+        actualPaceSeconds: paceSeconds || undefined,
+        scheduledOn: row.scheduled_on || undefined,
+        feedbackAt: fb?.created_at || undefined,
       };
     });
     const mapped: Student[] = data.map((row) => {
@@ -1528,6 +1677,7 @@ export default function Home() {
               cycle_id: cycle.id, student_id: selectedStudent.id, week_number: workout.week,
               weekday: workout.weekday, title: workout.title, workout_type: workout.type,
               description: workout.description, planned_km: workout.distanceKm,
+              scheduled_on: workout.scheduledOn || null,
             })),
           );
           if (workoutsError) setError(`Ciclo salvo, mas treinos não salvaram: ${workoutsError.message}`);
@@ -1572,7 +1722,9 @@ export default function Home() {
     }
     setWorkouts((current) => current.map((item) => item.id === workout.id ? {
       ...item, status: feedback.status, actualKm: Number(feedback.actualKm.replace(",", ".")) || undefined,
-      actualPace: feedback.pace || undefined, effort: feedback.effort,
+      actualPace: feedback.pace || undefined,
+      actualPaceSeconds: parsePaceToSeconds(feedback.pace) || undefined,
+      feedbackAt: new Date().toISOString(), effort: feedback.effort,
       pain: feedback.pain || undefined, feedback: feedback.comment || undefined,
     } : item));
     setStudents((current) => current.map((student) => {
@@ -1825,6 +1977,7 @@ export default function Home() {
   const navItems: { id: View; label: string }[] = role === "coach"
     ? [
         { id: "painel", label: "Painel" }, { id: "alunos", label: "Alunos" },
+        { id: "evolucao", label: "Evolução" },
         { id: "gerador", label: "Gerador de ciclo" }, { id: "pagamentos", label: "Pagamentos" },
         { id: "mensagens", label: coachUnreadMessages ? `Mensagens (${coachUnreadMessages})` : "Mensagens" },
         { id: "alertas", label: `Alertas (${alerts.length})` }, { id: "ranking", label: "Ranking" },
@@ -2129,6 +2282,7 @@ export default function Home() {
                           <a className="btn small blue" href={inviteWhatsAppLink(student, inviteLinks[student.email])} target="_blank" rel="noreferrer">Enviar convite no WhatsApp</a>
                         )}
                         <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Montar ciclo</button>
+                        <button className="btn small primary" onClick={() => { setSelectedStudentId(student.id); setView("evolucao"); window.scrollTo({ top: 0 }); }}>📈 Evolução</button>
                         <button className="btn small" onClick={() => openConversation(student.id)}>
                           Mensagem{countUnread(messages, "student", student.id) ? ` (${countUnread(messages, "student", student.id)})` : ""}
                         </button>
@@ -2145,6 +2299,30 @@ export default function Home() {
                   {!!students.length && !filteredStudents.length && <p className="muted">Nenhum aluno encontrado com esse nome.</p>}
                 </div>
               </article>
+            </section>
+          )}
+
+
+          {view === "evolucao" && role === "coach" && (
+            <section className="grid" aria-labelledby="titulo-evolucao-treinador">
+              <article className="card">
+                <h2 id="titulo-evolucao-treinador">📈 Evolução dos alunos</h2>
+                <p className="muted">
+                  Pace médio e distância a partir dos feedbacks que o aluno registrou
+                  (manual ou importado do relógio). Escolha o aluno e alterne entre
+                  <strong> Por treino</strong>, <strong>Semana</strong> e <strong>Mês</strong> no gráfico.
+                </p>
+                {students.length ? (
+                  <label className="form">Aluno
+                    <select value={selectedStudent?.id || ""} onChange={(e) => setSelectedStudentId(e.target.value)}>
+                      {students.map((student) => (
+                        <option key={student.id} value={student.id}>{student.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : <p className="muted">Nenhum aluno cadastrado ainda. Cadastre em Alunos para ver a evolução aqui.</p>}
+              </article>
+              {selectedStudent && <EvolutionCharts student={selectedStudent} workouts={workouts} />}
             </section>
           )}
 
@@ -2575,37 +2753,26 @@ export default function Home() {
           )}
 
           {view === "evolucao" && role === "student" && currentStudent && (
-            <section className="grid two" aria-labelledby="titulo-evolucao">
+            <section className="grid" aria-labelledby="titulo-evolucao">
               <article className="card">
-                <h2 id="titulo-evolucao">Volume semanal</h2>
-                {currentStudent.weeklyKm.length ? (
-                  <div className="bars" aria-label="Gráfico de quilômetros por semana">
-                    {currentStudent.weeklyKm.map((km, index) => (
-                      <div className="bar-wrap" key={index}>
-                        <strong>{km} km</strong>
-                        <div className="bar" style={{ height: `${Math.max(18, km * 2.4)}px` }} />
-                        <span>Semana {index + 1}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : <p className="muted">Ainda não há volume registrado.</p>}
+                <h2 id="titulo-evolucao">Minha evolução</h2>
+                <p className="muted">
+                  Seu pace médio e sua distância dos treinos registrados. Alterne entre
+                  <strong> Por treino</strong>, <strong>Semana</strong> e <strong>Mês</strong>.
+                  Adesão atual: <strong>{adherence(currentStudent)}%</strong> da planilha cumprida.
+                </p>
+                {!!currentStudent.targets.length && (
+                  <>
+                    <h3>Metas por distância</h3>
+                    <div className="list">
+                      {currentStudent.targets.map((target) => (
+                        <div className="row" key={target.distance}><span>{target.distance}</span><strong>{target.pace}/km</strong></div>
+                      ))}
+                    </div>
+                  </>
+                )}
               </article>
-              <article className="card">
-                <h2>Evolução do pace</h2>
-                <div className="list">
-                  {currentStudent.paceHistory.map((pace, index) => (
-                    <div className="row" key={index}><span>Registro {index + 1}</span><strong>{formatPace(pace)}</strong></div>
-                  ))}
-                  {!currentStudent.paceHistory.length && <p className="muted">Registre treinos e simulados para ver a evolução.</p>}
-                </div>
-                <p className="muted">Adesão atual: <strong>{adherence(currentStudent)}%</strong> da planilha cumprida.</p>
-                <h3>Metas por distância</h3>
-                <div className="list">
-                  {currentStudent.targets.map((target) => (
-                    <div className="row" key={target.distance}><span>{target.distance}</span><strong>{target.pace}/km</strong></div>
-                  ))}
-                </div>
-              </article>
+              <EvolutionCharts student={currentStudent} workouts={workouts} />
             </section>
           )}
 

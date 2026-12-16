@@ -269,6 +269,7 @@ export function parsePdfItems(
         type: inferType(title),
         description: description || title,
         distanceKm: inferDistanceKm(`${title} ${description}`),
+        scheduledOn: workoutDate,
         status: "pendente",
       });
     }

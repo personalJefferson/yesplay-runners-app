@@ -65,6 +65,12 @@ export interface Workout {
   pain?: string;
   actualKm?: number;
   actualPace?: string;
+  /** Pace médio real do feedback, em segundos por km (avg_pace_seconds). */
+  actualPaceSeconds?: number;
+  /** Data prevista do treino (aaaa-mm-dd), quando conhecida. */
+  scheduledOn?: string;
+  /** Quando o aluno enviou o feedback (ISO), para ordenar a evolução. */
+  feedbackAt?: string;
 }
 
 export interface CycleDraft {
@@ -617,13 +623,23 @@ export function generateCycle(input: {
       "a semana da prova (taper) entra no ciclo em que ela cair.";
   }
 
+  // Data prevista de cada treino (segunda da semana 1 + semana/dia):
+  // alimenta o gráfico de evolução e a coluna scheduled_on ao publicar.
+  for (const item of workouts) {
+    const index = WEEKDAY_NAMES.indexOf(item.weekday);
+    if (index < 0) continue;
+    const date = new Date(cycleMonday);
+    date.setDate(date.getDate() + (item.week - 1) * 7 + index);
+    item.scheduledOn = toISODate(date);
+  }
   const totalKm = workouts.reduce((sum, item) => sum + item.distanceKm, 0);
   return {
     studentId: student.id,
     weeks,
     status: "rascunho",
     source: "regras-yesplay",
-    ...(race ? { title: `Ciclo mirando ${race.name}`, startsOn: toISODate(cycleMonday) } : {}),
+    startsOn: toISODate(cycleMonday),
+    ...(race ? { title: `Ciclo mirando ${race.name}` } : {}),
     summary:
       (race ? `${raceTargetLabel(race, cycleStart)}. ` : "") +
       `Ciclo de ${weeks} semanas para ${student.name} (${student.frequency} dias/semana), foco em ${student.goal}. ` +
