@@ -2699,7 +2699,9 @@ export default function Home() {
                   {currentStudent.name} · {currentStudent.frequency} dias/semana · objetivo: {currentStudent.goal}
                   <br />
                   Semana de {studentWeekLabel()} (segunda a domingo)
-                  {studentWeekWindow().isNextWeek ? " — já é a semana seguinte" : ""}.
+                  {studentWeekWindow().isNextWeek
+                    ? " — já é a semana seguinte; se tiver treino ou prova hoje (domingo), ele aparece no topo"
+                    : ""}.
                   A próxima semana aparece no domingo.
                 </p>
                 <div className="list">

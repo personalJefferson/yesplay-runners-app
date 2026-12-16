@@ -6,7 +6,9 @@ import type { Workout } from "./domain";
  * Regra pedida por Jefferson (2026-12-16): mesmo com o ciclo do mês
  * inteiro publicado, o aluno só vê os treinos de segunda a domingo da
  * semana atual; no domingo, a visão já atualiza para a semana seguinte
- * (segunda a domingo seguintes). O dia é decidido no fuso
+ * (segunda a domingo seguintes), mas um treino/prova marcado para o
+ * próprio domingo continua visível no topo naquele dia, para o aluno
+ * não perder justamente o treino de hoje. O dia é decidido no fuso
  * America/Sao_Paulo, independente do fuso do aparelho.
  *
  * Treino sem data prevista (ciclo antigo, publicado antes de a data ser
@@ -82,9 +84,16 @@ export function visibleStudentWorkouts(
     const firstWeek = Math.min(...own.map((workout) => workout.week));
     return sortWorkouts(own.filter((workout) => workout.week === firstWeek));
   }
-  const { mondayISO, sundayISO } = studentWeekWindow(now);
+  const { mondayISO, sundayISO, isNextWeek } = studentWeekWindow(now);
+  const todayISO = todayInSaoPaulo(now);
   return sortWorkouts(
-    dated.filter((workout) => workout.scheduledOn! >= mondayISO && workout.scheduledOn! <= sundayISO),
+    dated.filter(
+      (workout) =>
+        (workout.scheduledOn! >= mondayISO && workout.scheduledOn! <= sundayISO) ||
+        // Domingo: a semana seguinte já abre, mas o treino/prova de hoje
+        // (domingo) não some no dia dele.
+        (isNextWeek && workout.scheduledOn === todayISO),
+    ),
   );
 }
 

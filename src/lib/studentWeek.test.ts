@@ -76,6 +76,23 @@ describe("treinos visíveis para o aluno", () => {
     ]);
   });
 
+  it("no domingo, treino/prova do próprio domingo continua visível no topo", () => {
+    const withSundayRace = [
+      ...month,
+      workout({ id: "prova-domingo", week: 1, weekday: "Domingo", scheduledOn: "2026-12-20" }),
+    ];
+    expect(visibleStudentWorkouts(withSundayRace, "aluno-1", sunday).map((w) => w.id)).toEqual([
+      "prova-domingo",
+      "seg-sem2",
+      "sab-sem2",
+    ]);
+    // Na segunda, a prova de domingo já saiu da visão semanal.
+    expect(visibleStudentWorkouts(withSundayRace, "aluno-1", monday).map((w) => w.id)).toEqual([
+      "seg-sem2",
+      "sab-sem2",
+    ]);
+  });
+
   it("treino sem data fica fora quando já há treinos com data", () => {
     const withUndated = [...month, workout({ id: "sem-data", week: 4 })];
     expect(visibleStudentWorkouts(withUndated, "aluno-1", wednesday).map((w) => w.id)).not.toContain(
