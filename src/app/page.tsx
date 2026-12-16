@@ -47,6 +47,13 @@ import {
   summarizeConversations,
   type ChatMessage,
 } from "@/lib/messages";
+import {
+  alertDeletionTarget,
+  deleteConfirmationMatches,
+  isDeleteStudentFunctionMissing,
+  withoutStudent,
+  withoutStudentAlerts,
+} from "@/lib/deletion";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
 import {
@@ -436,6 +443,9 @@ export default function Home() {
   const [raceForm, setRaceForm] = useState<RaceFormInput>(emptyRaceForm);
   const [editingRaceId, setEditingRaceId] = useState<string | null>(null);
   const [raceBusy, setRaceBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
+  const [deleteConfirmName, setDeleteConfirmName] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
@@ -622,7 +632,7 @@ export default function Home() {
         }]);
         if (senderRole === "student") {
           setAlerts((current) => [{
-            id: `mensagem-${Date.now()}`, studentName: student.name, kind: "mensagem" as const,
+            id: `mensagem-${Date.now()}`, studentId: student.id, studentName: student.name, kind: "mensagem" as const,
             message: `${student.name} mandou uma mensagem: ${messagePreview(body, 140)}`,
             when: "agora",
           }, ...current]);
@@ -808,6 +818,108 @@ export default function Home() {
     }
   }
 
+  // Excluir aluno: abre a confirmação forte (digitar o nome inteiro) no
+  // topo da lista, para não apagar ninguém com um toque acidental.
+  function askDeleteStudent(student: Student) {
+    setDeleteTarget(student);
+    setDeleteConfirmName("");
+    setError("");
+    requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        document.getElementById("excluir-aluno")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        document.getElementById("excluir-aluno-nome")?.focus({ preventScroll: true });
+      }, 60);
+    });
+  }
+
+  async function deleteStudent() {
+    const student = deleteTarget;
+    if (!student || deleteBusy) return;
+    if (!deleteConfirmationMatches(deleteConfirmName, student.name)) {
+      setError(`Para excluir, digite o nome inteiro do aluno: ${student.name}.`);
+      return;
+    }
+    setDeleteBusy(true);
+    setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+        const { error: deleteError } = await supabase.rpc("delete_student", { p_student_id: student.id });
+        if (deleteError) {
+          if (isDeleteStudentFunctionMissing(deleteError)) {
+            throw new Error("Exclusão ainda não ativada. Execute uma vez o SQL yesplay-excluir-aluno.sql no editor SQL do Supabase e tente de novo.");
+          }
+          throw new Error(`Não consegui excluir o aluno: ${deleteError.message}`);
+        }
+      }
+      // Some de tudo na hora, sem recarregar: listas, ranking, pagamentos,
+      // conversas, provas, treinos e alertas.
+      const remaining = students.filter((item) => item.id !== student.id);
+      setStudents(remaining);
+      setWorkouts((current) => withoutStudent(current, student.id));
+      setMessages((current) => withoutStudent(current, student.id));
+      setRaces((current) => withoutStudent(current, student.id));
+      setAlerts((current) => withoutStudentAlerts(current, student.id, student.name));
+      setInviteLinks((current) => {
+        const next = { ...current };
+        delete next[student.email];
+        return next;
+      });
+      if (selectedStudentId === student.id) setSelectedStudentId(remaining[0]?.id || "");
+      if (currentStudentId === student.id) setCurrentStudentId(remaining[0]?.id || "");
+      if (openConversationId === student.id) setOpenConversationId("");
+      if (editingId === student.id) setEditingId(null);
+      if (selectedStudentId === student.id) { setDraft(null); setPdfImport(null); }
+      setDeleteTarget(null);
+      setDeleteConfirmName("");
+      setNotice(`Aluno ${student.name} excluído, com treinos, feedback, mensagens, provas, pagamentos, convites e alertas.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui excluir o aluno.");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  // Apagar uma mensagem de feedback/alerta individual, sem excluir o aluno.
+  async function deleteAlert(alert: CoachAlert) {
+    if (deleteBusy) return;
+    const target = alertDeletionTarget(alert.id);
+    const question = target.type === "feedback"
+      ? `Apagar o feedback de ${alert.studentName} neste treino? O treino volta a ficar sem feedback registrado.`
+      : `Apagar este alerta de ${alert.studentName}? Apaga só o aviso; o aluno e os treinos continuam.`;
+    if (!window.confirm(question)) return;
+    setDeleteBusy(true);
+    setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+        const query = target.type === "feedback"
+          ? supabase.from("workout_feedback").delete().eq("workout_id", target.workoutId)
+          : supabase.from("coach_notifications").delete().eq("id", target.notificationId);
+        const { data, error: deleteError } = await query.select("id");
+        if (deleteError) {
+          throw new Error(`Não consegui apagar: ${deleteError.message}`);
+        }
+        if (!data?.length && target.type === "feedback") {
+          throw new Error("Não consegui apagar o feedback. Execute uma vez o SQL yesplay-excluir-aluno.sql no editor SQL do Supabase e tente de novo.");
+        }
+      }
+      setAlerts((current) => current.filter((item) => item.id !== alert.id));
+      if (target.type === "feedback") {
+        setWorkouts((current) => current.map((workout) => workout.id === target.workoutId
+          ? { ...workout, status: "pendente" as WorkoutStatus, feedback: undefined, effort: undefined, pain: undefined, actualKm: undefined, actualPace: undefined }
+          : workout));
+      }
+      setNotice(target.type === "feedback" ? "Feedback apagado." : "Alerta apagado.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui apagar.");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   // Atualiza mensagens a cada 30 segundos com o app aberto (sem push por
   // enquanto: a notificação é o contador/alerta dentro do app).
   useEffect(() => {
@@ -855,7 +967,9 @@ export default function Home() {
         .select("role, access_status")
         .eq("id", data.user.id)
         .single();
-      if (profileError) throw profileError;
+      if (profileError) {
+        throw new Error("Seu acesso não está ativo no app. Se você foi excluído ou ainda não tem convite, fale com o treinador.");
+      }
       setMyProfileId(data.user.id);
       void loadMessages();
       void loadRaces();
@@ -973,7 +1087,7 @@ export default function Home() {
         .in("student_id", studentIds)
         .order("created_at", { ascending: false }),
       profileId
-        ? Promise.resolve({ data: [] as never[] })
+        ? Promise.resolve({ data: [] as never[], error: null })
         : supabase
             .from("coach_notifications")
             .select("id, student_id, kind, message, urgent, created_at")
@@ -1067,6 +1181,7 @@ export default function Home() {
     const notificationAlerts = ((notificationResult.data || []) as { id: string; student_id: string | null; kind: string; message: string; urgent: boolean; created_at: string }[])
       .map((row) => ({
         id: row.id,
+        studentId: row.student_id || undefined,
         studentName: (row.student_id && nameByStudent.get(row.student_id)) || "Aluno",
         kind: row.kind as CoachAlert["kind"],
         message: row.message,
@@ -1075,6 +1190,7 @@ export default function Home() {
       }));
     const feedbackAlerts: CoachAlert[] = profileId ? [] : (feedbackRows || []).map((row) => ({
       id: `feedback-${row.workout_id}`,
+      studentId: row.student_id,
       studentName: nameByStudent.get(row.student_id) || "Aluno",
       kind: row.pain ? "dor" : row.status === "missed" ? "treino-perdido" : "feedback",
       message: row.pain || row.comment || `Treino ${row.status === "done" ? "feito" : row.status === "adapted" ? "adaptado" : "não feito"}, esforço ${row.effort ?? "-"}/10.`,
@@ -1091,7 +1207,7 @@ export default function Home() {
       }
       setInviteLinks(links);
     }
-    setAlerts(notificationAlerts.length ? notificationAlerts : feedbackAlerts);
+    setAlerts(notificationResult.error ? feedbackAlerts : notificationAlerts);
     setWorkouts(loadedWorkouts);
     setStudents(mapped);
     setSelectedStudentId(mapped[0].id);
@@ -1470,7 +1586,7 @@ export default function Home() {
     }));
     const kind: CoachAlert["kind"] = feedback.pain ? "dor" : feedback.status === "nao-feito" ? "treino-perdido" : "feedback";
     setAlerts((current) => [{
-      id: `alerta-${Date.now()}`, studentName: currentStudent.name, kind,
+      id: `alerta-${Date.now()}`, studentId: currentStudent.id, studentName: currentStudent.name, kind,
       message: feedback.pain || feedback.comment || `Treino ${statusLabel[feedback.status].toLowerCase()}, esforço ${feedback.effort}/10.`,
       when: "agora", urgent: Boolean(feedback.pain),
     }, ...current]);
@@ -1621,7 +1737,7 @@ export default function Home() {
         }
       } else {
         setAlerts((current) => [{
-          id: `pagamento-${Date.now()}`, studentName: student.name, kind: "pagamento" as const,
+          id: `pagamento-${Date.now()}`, studentId: student.id, studentName: student.name, kind: "pagamento" as const,
           message, when: "agora", urgent: student.paymentStatus === "bloqueado",
         }, ...current]);
       }
@@ -1951,6 +2067,38 @@ export default function Home() {
               </article>
               <article className="card">
                 <h2>Alunos</h2>
+                {deleteTarget && (
+                  <div className="notice error" id="excluir-aluno" role="alert" style={{ marginBottom: 14 }}>
+                    <h3>Excluir {deleteTarget.name} para sempre?</h3>
+                    <p>
+                      Apaga o cadastro, a ficha de saúde, os treinos e ciclos, o feedback,
+                      as mensagens, as provas, os pagamentos, os convites e os alertas
+                      desse aluno. <strong>Não tem volta.</strong> Ele perde o acesso ao app
+                      e só volta com um convite novo.
+                    </p>
+                    <label className="form">Para confirmar, digite o nome inteiro do aluno
+                      <input
+                        id="excluir-aluno-nome"
+                        placeholder={deleteTarget.name}
+                        value={deleteConfirmName}
+                        onChange={(e) => setDeleteConfirmName(e.target.value)}
+                        autoComplete="off"
+                      />
+                    </label>
+                    <div className="actions" style={{ marginTop: 10 }}>
+                      <button
+                        className="btn danger"
+                        disabled={deleteBusy || !deleteConfirmationMatches(deleteConfirmName, deleteTarget.name)}
+                        onClick={() => void deleteStudent()}
+                      >
+                        {deleteBusy ? "Excluindo..." : "Excluir para sempre"}
+                      </button>
+                      <button className="btn" disabled={deleteBusy} onClick={() => { setDeleteTarget(null); setDeleteConfirmName(""); }}>
+                        Cancelar, não excluir
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <label className="form">Pesquisar aluno pelo nome
                   <input type="search" placeholder="Digite o nome do aluno" value={studentSearch} onChange={(e) => setStudentSearch(e.target.value)} />
                 </label>
@@ -1984,6 +2132,7 @@ export default function Home() {
                         <button className="btn small" onClick={() => openConversation(student.id)}>
                           Mensagem{countUnread(messages, "student", student.id) ? ` (${countUnread(messages, "student", student.id)})` : ""}
                         </button>
+                        <button className="btn small danger" disabled={deleteBusy} onClick={() => askDeleteStudent(student)}>Excluir aluno</button>
                         {inviteLinks[student.email] && (
                           <span className="muted" style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>
                             Convite: <a href={inviteLinks[student.email]}>{inviteLinks[student.email]}</a>
@@ -2196,11 +2345,15 @@ export default function Home() {
           {view === "alertas" && role === "coach" && (
             <section className="card" aria-labelledby="titulo-alertas">
               <h2 id="titulo-alertas">Notificações para o treinador</h2>
+              <p className="muted">Feedback, dor, treino perdido, pagamento e mensagem dos alunos. Toque em Excluir para apagar um aviso sem excluir o aluno.</p>
               <div className="list">
                 {alerts.map((alert) => (
                   <div className="row" key={alert.id}>
                     <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
-                    <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                    <div className="actions">
+                      <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                      <button className="btn small danger" disabled={deleteBusy} onClick={() => void deleteAlert(alert)}>Excluir</button>
+                    </div>
                   </div>
                 ))}
                 {!alerts.length && <p className="muted">Nenhuma notificação.</p>}

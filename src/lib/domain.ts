@@ -82,6 +82,7 @@ export interface CycleDraft {
 
 export interface CoachAlert {
   id: string;
+  studentId?: string;
   studentName: string;
   kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso" | "pagamento" | "mensagem";
   message: string;
