@@ -289,6 +289,8 @@ export default function Home() {
   const [openConversationId, setOpenConversationId] = useState("");
   const [messageDraft, setMessageDraft] = useState("");
   const [messageBusy, setMessageBusy] = useState(false);
+  const [messagesLoadError, setMessagesLoadError] = useState("");
+  const [messageSearch, setMessageSearch] = useState("");
 
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
@@ -395,14 +397,21 @@ export default function Home() {
       .order("created_at", { ascending: false })
       .limit(1000);
     if (loadError) {
-      // Sem o SQL executado, a área de mensagens mostra aviso amigável.
-      setMessagesAvailable(false);
-      if (!isMessagesTableMissing(loadError)) {
-        setError(`Não consegui carregar as mensagens: ${loadError.message}`);
+      if (isMessagesTableMissing(loadError)) {
+        // Sem o SQL executado, a área de mensagens mostra aviso amigável,
+        // mas a lista e o campo de escrever continuam visíveis.
+        setMessagesAvailable(false);
+        setMessagesLoadError("");
+      } else {
+        // Erro real do Supabase: mostra o motivo na própria área de
+        // mensagens, sem esconder a lista nem o campo de escrever.
+        setMessagesAvailable(true);
+        setMessagesLoadError(`Não consegui carregar as mensagens: ${loadError.message}`);
       }
       return;
     }
     setMessagesAvailable(true);
+    setMessagesLoadError("");
     setMessages((data || []).map((row) => ({
       id: row.id,
       studentId: row.student_id,
@@ -425,6 +434,21 @@ export default function Home() {
       .eq("student_id", studentId)
       .eq("sender_role", receivedFrom)
       .is("read_at", null);
+  }
+
+  // Abre a conversa (nova ou existente) e leva a tela até o campo de
+  // escrever. Sem isso, no celular a conversa abria abaixo da lista
+  // inteira de alunos, fora da tela, e parecia que não abria.
+  function openConversation(studentId: string) {
+    setOpenConversationId(studentId);
+    setMessageDraft("");
+    setView("mensagens");
+    requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        document.getElementById("conversa-aberta")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        document.getElementById("mensagem-texto-treinador")?.focus({ preventScroll: true });
+      }, 60);
+    });
   }
 
   async function sendMessage(event: FormEvent, student: Student) {
@@ -482,11 +506,14 @@ export default function Home() {
         }]);
       }
       setMessageDraft("");
+      setMessagesLoadError("");
       setNotice(senderRole === "coach"
         ? `Mensagem enviada para ${student.name}. Ela aparece como não lida para ele no app.`
         : "Mensagem enviada ao treinador. Ele recebe um alerta no painel.");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Não consegui enviar a mensagem.");
+      const text = caught instanceof Error ? caught.message : "Não consegui enviar a mensagem.";
+      setError(text);
+      setMessagesLoadError(text);
     } finally {
       setMessageBusy(false);
     }
@@ -495,11 +522,13 @@ export default function Home() {
   // Atualiza mensagens a cada 30 segundos com o app aberto (sem push por
   // enquanto: a notificação é o contador/alerta dentro do app).
   useEffect(() => {
-    if (!configured || !role || messagesAvailable === false) return;
+    if (!configured || !role) return;
+    // Mesmo se a tabela ainda não existia na última tentativa, continua
+    // tentando: depois que o SQL é executado, ativa sozinho sem recarregar.
     const timer = window.setInterval(() => { void loadMessages(); }, 30_000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configured, role, messagesAvailable]);
+  }, [configured, role]);
 
   // Abrir a conversa marca as mensagens recebidas como lidas.
   useEffect(() => {
@@ -1620,7 +1649,7 @@ export default function Home() {
                           <a className="btn small blue" href={inviteWhatsAppLink(student, inviteLinks[student.email])} target="_blank" rel="noreferrer">Enviar convite no WhatsApp</a>
                         )}
                         <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Montar ciclo</button>
-                        <button className="btn small" onClick={() => { setOpenConversationId(student.id); setMessageDraft(""); setView("mensagens"); }}>
+                        <button className="btn small" onClick={() => openConversation(student.id)}>
                           Mensagem{countUnread(messages, "student", student.id) ? ` (${countUnread(messages, "student", student.id)})` : ""}
                         </button>
                         {inviteLinks[student.email] && (
@@ -1759,21 +1788,38 @@ export default function Home() {
           )}
 
           {view === "mensagens" && role === "coach" && (
-            <section className="grid two" aria-labelledby="titulo-mensagens">
-              <article className="card">
+            <section className="grid two mensagens-grid" aria-labelledby="titulo-mensagens">
+              <article className="card" id="lista-conversas">
                 <h2 id="titulo-mensagens">Mensagens dos alunos</h2>
                 <p className="muted">
-                  Conversa privada com cada aluno. Mensagem nova dele cai aqui como não lida
-                  e também vira alerta no seu painel.
+                  Conversa privada com cada aluno. Toque em Conversar para começar uma
+                  conversa nova ou em Abrir conversa para responder. Mensagem nova dele
+                  cai aqui como não lida e também vira alerta no seu painel.
                 </p>
-                {messagesAvailable === false ? (
+                {messagesAvailable === false && (
                   <p className="notice" role="status">
                     <strong>Mensagens ainda não ativadas.</strong> Execute uma vez o SQL
-                    {" "}<code>yesplay-mensagens.sql</code> no editor SQL do Supabase e recarregue o app.
+                    {" "}<code>yesplay-mensagens.sql</code> no editor SQL do Supabase.
+                    Depois toque em Tentar de novo, sem precisar recarregar o app.
+                    {" "}<button type="button" className="btn small blue" onClick={() => void loadMessages()}>Tentar de novo</button>
                   </p>
-                ) : (
-                  <div className="list">
-                    {conversationSummaries.map((summary) => {
+                )}
+                {messagesLoadError && (
+                  <p className="notice error" role="alert">
+                    {messagesLoadError}
+                    {" "}<button type="button" className="btn small blue" onClick={() => void loadMessages()}>Tentar de novo</button>
+                  </p>
+                )}
+                <label className="form" style={{ marginBottom: 14 }}>Buscar aluno
+                  <input type="search" placeholder="Digite o nome do aluno" value={messageSearch} onChange={(event) => setMessageSearch(event.target.value)} />
+                </label>
+                <div className="list">
+                  {conversationSummaries
+                    .filter((summary) => {
+                      const student = students.find((item) => item.id === summary.studentId);
+                      return student && (!messageSearch.trim() || normalizeSearch(student.name).includes(normalizeSearch(messageSearch)));
+                    })
+                    .map((summary) => {
                       const student = students.find((item) => item.id === summary.studentId);
                       if (!student) return null;
                       return (
@@ -1791,21 +1837,24 @@ export default function Home() {
                             {summary.unreadCount > 0 && (
                               <span className="pill nao-lida">{summary.unreadCount} não lida{summary.unreadCount > 1 ? "s" : ""}</span>
                             )}
-                            <button className="btn small blue" onClick={() => { setOpenConversationId(student.id); setMessageDraft(""); }}>
+                            <button className="btn small blue" onClick={() => openConversation(student.id)}>
                               {summary.total ? "Abrir conversa" : "Conversar"}
                             </button>
                           </div>
                         </div>
                       );
                     })}
-                    {!students.length && <p className="muted">Nenhum aluno cadastrado ainda.</p>}
-                  </div>
-                )}
+                  {!students.length && <p className="muted">Nenhum aluno cadastrado ainda.</p>}
+                  {!!students.length && messageSearch.trim() && !conversationSummaries.some((summary) => {
+                    const student = students.find((item) => item.id === summary.studentId);
+                    return student && normalizeSearch(student.name).includes(normalizeSearch(messageSearch));
+                  }) && <p className="muted">Nenhum aluno encontrado com esse nome.</p>}
+                </div>
               </article>
-              <article className="card">
+              <article className={`card conversa-card ${openConversationStudent ? "aberta" : ""}`} id="conversa-aberta">
                 {openConversationStudent ? (
                   <>
-                    <h2>{openConversationStudent.name}</h2>
+                    <h2>Conversa com {openConversationStudent.name}</h2>
                     <ChatThread
                       thread={messagesForStudent(messages, openConversationStudent.id)}
                       myRole="coach"
@@ -1814,6 +1863,7 @@ export default function Home() {
                     <form className="form" style={{ marginTop: 14 }} onSubmit={(event) => sendMessage(event, openConversationStudent)}>
                       <label>Mensagem para {openConversationStudent.name}
                         <textarea
+                          id="mensagem-texto-treinador"
                           placeholder="Ex.: Vi seu feedback, hoje pega leve no regenerativo."
                           maxLength={2000}
                           value={messageDraft}
@@ -1823,12 +1873,19 @@ export default function Home() {
                       <button className="btn primary" disabled={messageBusy || !messageDraft.trim()}>
                         {messageBusy ? "Enviando..." : "Enviar mensagem"}
                       </button>
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => document.getElementById("lista-conversas")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                      >
+                        Voltar para a lista de alunos
+                      </button>
                     </form>
                   </>
                 ) : (
                   <>
                     <h2>Escolha um aluno</h2>
-                    <p className="muted">Toque em Abrir conversa ou Conversar na lista para ver o histórico e responder.</p>
+                    <p className="muted">Toque em Conversar ou Abrir conversa na lista de alunos para escrever. A conversa abre aqui, com o campo de mensagem.</p>
                   </>
                 )}
               </article>
@@ -1843,14 +1900,20 @@ export default function Home() {
                   ? "Mesmo com o acesso bloqueado, você pode falar com o treinador por aqui para resolver a mensalidade. Seus treinos voltam assim que ele liberar."
                   : "Tire dúvidas do treino, avise imprevistos e conte como está se sentindo. O treinador recebe um alerta a cada mensagem sua."}
               </p>
-              {messagesAvailable === false ? (
+              {messagesAvailable === false && (
                 <p className="notice" role="status">
                   <strong>Mensagens ainda não ativadas.</strong> O treinador está ligando esse recurso;
                   por enquanto, chame ele no WhatsApp.
+                  {" "}<button type="button" className="btn small blue" onClick={() => void loadMessages()}>Tentar de novo</button>
                 </p>
-              ) : (
-                <>
-                  <ChatThread
+              )}
+              {messagesLoadError && (
+                <p className="notice error" role="alert">
+                  {messagesLoadError}
+                  {" "}<button type="button" className="btn small blue" onClick={() => void loadMessages()}>Tentar de novo</button>
+                </p>
+              )}
+              <ChatThread
                     thread={messagesForStudent(messages, currentStudent.id)}
                     myRole="student"
                     otherName="Treinador"
@@ -1858,6 +1921,7 @@ export default function Home() {
                   <form className="form" style={{ marginTop: 14 }} onSubmit={(event) => sendMessage(event, currentStudent)}>
                     <label>Sua mensagem
                       <textarea
+                        id="mensagem-texto-aluno"
                         placeholder="Ex.: Professor, senti o joelho no treino de ontem, posso trocar o de amanhã?"
                         maxLength={2000}
                         value={messageDraft}
@@ -1868,8 +1932,6 @@ export default function Home() {
                       {messageBusy ? "Enviando..." : "Enviar ao treinador"}
                     </button>
                   </form>
-                </>
-              )}
             </section>
           )}
 
