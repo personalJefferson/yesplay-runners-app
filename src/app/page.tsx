@@ -57,6 +57,7 @@ import {
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type EvolutionPeriod, type EvolutionRecord } from "@/lib/evolution";
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
+import { studentWeekLabel, studentWeekWindow, visibleStudentWorkouts } from "@/lib/studentWeek";
 import {
   formatDistanceKm,
   formatRaceDate,
@@ -615,6 +616,9 @@ export default function Home() {
   const selectedTargetRace = nextTargetRace(selectedStudentRaces);
   const currentStudentRaces = currentStudent ? racesForStudent(races, currentStudent.id) : [];
   const currentTargetRace = nextTargetRace(currentStudentRaces);
+  // Aluno só vê a semana atual (segunda a domingo); no domingo já abre a
+  // semana seguinte, mesmo com o ciclo do mês inteiro publicado.
+  const studentWeekWorkouts = currentStudent ? visibleStudentWorkouts(workouts, currentStudent.id) : [];
 
   useEffect(() => {
     if (role === "student" && currentStudent) setHealthForm(healthFormFromStudent(currentStudent));
@@ -1714,8 +1718,8 @@ export default function Home() {
 
   async function submitFeedback(event: FormEvent) {
     event.preventDefault();
-    const workout = workouts.find((item) => item.id === feedback.workoutId)
-      || workouts.find((item) => item.studentId === currentStudent.id && item.status === "pendente");
+    const workout = studentWeekWorkouts.find((item) => item.id === feedback.workoutId)
+      || studentWeekWorkouts.find((item) => item.status === "pendente");
     if (!workout) {
       setError("Nenhum treino pendente para registrar.");
       return;
@@ -2691,9 +2695,15 @@ export default function Home() {
             <section className="grid two" aria-labelledby="titulo-semana">
               <article className="card">
                 <h2 id="titulo-semana">Minha semana</h2>
-                <p className="muted">{currentStudent.name} · {currentStudent.frequency} dias/semana · objetivo: {currentStudent.goal}</p>
+                <p className="muted">
+                  {currentStudent.name} · {currentStudent.frequency} dias/semana · objetivo: {currentStudent.goal}
+                  <br />
+                  Semana de {studentWeekLabel()} (segunda a domingo)
+                  {studentWeekWindow().isNextWeek ? " — já é a semana seguinte" : ""}.
+                  A próxima semana aparece no domingo.
+                </p>
                 <div className="list">
-                  {workouts.filter((workout) => workout.studentId === currentStudent.id && workout.week === 1).map((workout) => (
+                  {studentWeekWorkouts.map((workout) => (
                     <div className="row" key={workout.id}>
                       <div>
                         <p className="workout-day">{workout.weekday}</p>
@@ -2704,8 +2714,12 @@ export default function Home() {
                       <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
                     </div>
                   ))}
-                  {!workouts.some((workout) => workout.studentId === currentStudent.id) && (
-                    <p className="muted">Seu treinador ainda não publicou o ciclo desta semana.</p>
+                  {!studentWeekWorkouts.length && (
+                    <p className="muted">
+                      {workouts.some((workout) => workout.studentId === currentStudent.id)
+                        ? "Nenhum treino publicado para esta semana. Fala com seu treinador em Mensagens se achar que falta algo."
+                        : "Seu treinador ainda não publicou o ciclo desta semana."}
+                    </p>
                   )}
                 </div>
               </article>
@@ -2715,7 +2729,7 @@ export default function Home() {
                   <label>Treino
                     <select value={feedback.workoutId} onChange={(e) => setFeedback({ ...feedback, workoutId: e.target.value })}>
                       <option value="">Próximo treino pendente</option>
-                      {workouts.filter((workout) => workout.studentId === currentStudent.id && workout.week === 1).map((workout) => (
+                      {studentWeekWorkouts.map((workout) => (
                         <option key={workout.id} value={workout.id}>{workout.weekday} — {workout.title}</option>
                       ))}
                     </select>

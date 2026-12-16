@@ -1,0 +1,96 @@
+import type { Workout } from "./domain";
+
+/**
+ * Semana visível para o aluno.
+ *
+ * Regra pedida por Jefferson (2026-12-16): mesmo com o ciclo do mês
+ * inteiro publicado, o aluno só vê os treinos de segunda a domingo da
+ * semana atual; no domingo, a visão já atualiza para a semana seguinte
+ * (segunda a domingo seguintes). O dia é decidido no fuso
+ * America/Sao_Paulo, independente do fuso do aparelho.
+ *
+ * Treino sem data prevista (ciclo antigo, publicado antes de a data ser
+ * gravada): se o aluno não tem nenhum treino com data, mostra a menor
+ * semana publicada (comportamento antigo, nada some). Se já existem
+ * treinos com data, os sem data ficam fora da visão semanal para não
+ * vazar semana futura nem misturar ciclo antigo; eles continuam no
+ * painel do treinador, na evolução e no ranking.
+ */
+
+export interface StudentWeekWindow {
+  /** Segunda-feira visível (aaaa-mm-dd). */
+  mondayISO: string;
+  /** Domingo visível (aaaa-mm-dd). */
+  sundayISO: string;
+  /** true quando hoje é domingo e a janela já é a da semana seguinte. */
+  isNextWeek: boolean;
+}
+
+const DAY_MS = 86_400_000;
+
+function isoFromUTC(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function parseISODate(iso: string): Date | null {
+  const match = iso.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** Data de hoje (aaaa-mm-dd) em America/Sao_Paulo. */
+export function todayInSaoPaulo(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  return parts; // en-CA formata como aaaa-mm-dd
+}
+
+export function studentWeekWindow(now: Date = new Date()): StudentWeekWindow {
+  const today = parseISODate(todayInSaoPaulo(now))!;
+  const weekday = today.getUTCDay(); // 0 = domingo
+  const isNextWeek = weekday === 0;
+  const monday = new Date(today.getTime() + (isNextWeek ? 1 : -((weekday + 6) % 7)) * DAY_MS);
+  const sunday = new Date(monday.getTime() + 6 * DAY_MS);
+  return { mondayISO: isoFromUTC(monday), sundayISO: isoFromUTC(sunday), isNextWeek };
+}
+
+const WEEKDAY_ORDER: Record<string, number> = {
+  Segunda: 0, Terça: 1, Quarta: 2, Quinta: 3, Sexta: 4, Sábado: 5, Domingo: 6,
+};
+
+/** Treinos que o aluno vê em "Minha semana", ordenados de segunda a domingo. */
+export function visibleStudentWorkouts(
+  workouts: Workout[],
+  studentId: string,
+  now: Date = new Date(),
+): Workout[] {
+  const own = workouts.filter((workout) => workout.studentId === studentId);
+  const dated = own.filter((workout) => workout.scheduledOn && parseISODate(workout.scheduledOn));
+  const sortWorkouts = (list: Workout[]) =>
+    [...list].sort(
+      (a, b) =>
+        (a.scheduledOn || "").localeCompare(b.scheduledOn || "") ||
+        (WEEKDAY_ORDER[a.weekday] ?? 7) - (WEEKDAY_ORDER[b.weekday] ?? 7),
+    );
+  if (!dated.length) {
+    if (!own.length) return [];
+    const firstWeek = Math.min(...own.map((workout) => workout.week));
+    return sortWorkouts(own.filter((workout) => workout.week === firstWeek));
+  }
+  const { mondayISO, sundayISO } = studentWeekWindow(now);
+  return sortWorkouts(
+    dated.filter((workout) => workout.scheduledOn! >= mondayISO && workout.scheduledOn! <= sundayISO),
+  );
+}
+
+/** "14/12 a 20/12" para o cabeçalho da semana do aluno. */
+export function studentWeekLabel(now: Date = new Date()): string {
+  const { mondayISO, sundayISO } = studentWeekWindow(now);
+  const short = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+  return `${short(mondayISO)} a ${short(sundayISO)}`;
+}
