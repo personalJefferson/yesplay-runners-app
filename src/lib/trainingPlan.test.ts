@@ -127,7 +127,8 @@ describe("geração do período por meta", () => {
     expect(volumes[3]).toBeLessThan(volumes[2]); // semana 4 recua
     expect(draft.weekPlans![11].phase).toBe("Polimento");
     const longs = draft.workouts.filter((w) => w.type === "longo");
-    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(18.5);
+    // Modelo avançado de 21 km (2026-12-17): longão até 20 km.
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(20);
     const final = draft.workouts.filter((w) => w.week === 12);
     const goalWorkout = final.find((w) => w.distanceKm === 21);
     expect(goalWorkout?.weekday).toBe("Sábado");
@@ -137,7 +138,7 @@ describe("geração do período por meta", () => {
     expect(draft.summary).toContain("só os treinos da semana atual");
   });
 
-  it("42 km em 6 meses: 24 semanas e longão com teto de 31 km", () => {
+  it("42 km em 6 meses: 24 semanas e longão com teto de 32 km (modelo avançado derivado)", () => {
     const student = demoStudents[0];
     const draft = generateGoalPlan({
       student, goalKm: 42, months: 6, startsOn: "2027-01-04",
@@ -146,7 +147,7 @@ describe("geração do período por meta", () => {
     expect(draft.weeks).toBe(24);
     expect(draft.workouts).toHaveLength(24 * 4);
     const longs = draft.workouts.filter((w) => w.type === "longo");
-    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(31);
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(32);
     expect(Math.max(...longs.map((w) => w.distanceKm))).toBeGreaterThan(25);
     expect(draft.workouts.some((w) => w.distanceKm === 42 && w.week === 24)).toBe(true);
     const phases = new Set(draft.weekPlans!.map((w) => w.phase));
@@ -281,13 +282,13 @@ describe("matriz nível x meta (regressão do longo de 15 km para iniciante)", (
     expect(draft.summary).toContain("nível intermediário com meta de 10 km");
   });
 
-  it("avançado + meta 21 km sem regressão: longo até 18,5 km e volume alto", () => {
+  it("avançado + meta 21 km sem regressão: longo até 20 km e volume alto", () => {
     const draft = generateGoalPlan({
       student: demoStudents[0], // avançado, 4 dias
       goalKm: 21, months: 3, startsOn: "2026-12-21",
       analysis: { ...emptyAnalysis(), baseWeeklyKm: 36, baseSource: "feedback" },
     });
-    expect(Math.max(...longsOf(draft))).toBeLessThanOrEqual(18.5);
+    expect(Math.max(...longsOf(draft))).toBeLessThanOrEqual(20);
     expect(Math.max(...longsOf(draft))).toBeGreaterThan(15);
     expect(Math.max(...weeklyTotals(draft))).toBeGreaterThan(38);
     expect(draft.summary).toContain("nível avançado com meta de 21 km");
@@ -573,5 +574,89 @@ describe("base das planilhas de Jefferson (2026-12-17)", () => {
     });
     expect(draft.summary).toContain("Prazo curto para a meta");
     expect(draft.summary).toContain("leva 6 meses");
+  });
+});
+
+describe("modelo avançado 21 km e 42 km derivado (planilha de Jefferson, 2026-12-17)", () => {
+  const advanced5 = { ...demoStudents[2], frequency: 5 as const, level: "avançado" as const };
+  const weeklyTotals = (draft: ReturnType<typeof generateGoalPlan>) => {
+    const totals = new Map<number, number>();
+    for (const w of draft.workouts) totals.set(w.week, (totals.get(w.week) ?? 0) + w.distanceKm);
+    return [...totals.values()];
+  };
+
+  it("avançado 21 km em 3 meses, 5 dias: volume 52→72, longo 14→20 com final em ritmo, repetições em 2 blocos", () => {
+    const draft = generateGoalPlan({
+      student: advanced5, goalKm: 21, months: 3, startsOn: "2026-12-21",
+      analysis: emptyAnalysis(), currentKm: 14,
+    });
+    expect(draft.weeks).toBe(12);
+    // Base do modelo sem feedback: 52 km/semana, pico de 72.
+    expect(draft.weekPlans![0].volumeKm).toBe(52);
+    expect(Math.max(...draft.weekPlans!.map((w) => w.volumeKm))).toBe(72);
+    expect(Math.max(...weeklyTotals(draft))).toBeGreaterThan(60);
+    expect(Math.max(...weeklyTotals(draft))).toBeLessThanOrEqual(72);
+    const longs = draft.workouts.filter((w) => w.type === "longo");
+    expect(longs[0].distanceKm).toBe(14);
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBe(20);
+    expect(longs.some((w) => w.description.includes("Longo específico") && w.description.includes("ritmo Z3"))).toBe(true);
+    // Terça de repetições em 2 blocos, quinta de contínuo de ritmo.
+    const tuesday = draft.workouts.find((w) => w.week === 1 && w.weekday === "Terça")!;
+    expect(tuesday.title).toContain("Repetições em 2 blocos");
+    expect(tuesday.description).toContain("2x 4x 800 m");
+    expect(tuesday.description).toContain("Bloco 1 · Aquecimento");
+    expect(tuesday.description).toContain("km/h");
+    const thursday = draft.workouts.find((w) => w.week === 1 && w.weekday === "Quinta")!;
+    expect(thursday.title).toContain("ritmo");
+    // Quarta do modelo de 5 dias continua leve, nunca forte.
+    const wednesdays = draft.workouts.filter((w) => w.weekday === "Quarta");
+    expect(wednesdays.every((w) => w.type === "rodagem-leve")).toBe(true);
+    // Recuperação na 4ª semana cai forte; sem aviso de base/prazo.
+    expect(draft.weekPlans![3].phase).toBe("Recuperação");
+    expect(draft.summary).toContain("Modelo avançado de 21 km");
+    expect(draft.summary).not.toContain("pressupõe já correr");
+    expect(draft.summary).not.toContain("Prazo curto");
+  });
+
+  it("avançado 21 km foco distância: mesmo volume/longo, qualidade controlada sem repetições", () => {
+    const draft = generateGoalPlan({
+      student: advanced5, goalKm: 21, months: 3, startsOn: "2026-12-21",
+      analysis: emptyAnalysis(), currentKm: 14, focus: "distancia",
+    });
+    const longs = draft.workouts.filter((w) => w.type === "longo");
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBe(20);
+    expect(draft.workouts.every((w) => !w.title.includes("Repetições"))).toBe(true);
+    expect(draft.summary).toContain("evoluir na distância");
+  });
+
+  it("avançado 42 km em 4 meses derivado do modelo: volume até 92, longo até 32, polimento de 3 semanas", () => {
+    const draft = generateGoalPlan({
+      student: advanced5, goalKm: 42, months: 4, startsOn: "2026-12-21",
+      analysis: emptyAnalysis(), currentKm: 21,
+    });
+    expect(draft.weeks).toBe(16);
+    expect(draft.weekPlans![0].volumeKm).toBe(62);
+    expect(Math.max(...draft.weekPlans!.map((w) => w.volumeKm))).toBe(92);
+    expect(Math.max(...weeklyTotals(draft))).toBeLessThanOrEqual(92);
+    const longs = draft.workouts.filter((w) => w.type === "longo");
+    expect(longs[0].distanceKm).toBe(21);
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBe(32);
+    expect(longs.some((w) => w.description.includes("Longo específico"))).toBe(true);
+    expect(draft.workouts.some((w) => w.title.includes("Repetições em 2 blocos"))).toBe(true);
+    const taper = draft.weekPlans!.filter((w) => w.phase === "Polimento");
+    expect(taper).toHaveLength(3);
+    expect(draft.workouts.some((w) => w.week === 16 && w.distanceKm === 42)).toBe(true);
+    expect(draft.summary).toContain("Modelo avançado de 42 km");
+    expect(draft.summary).not.toContain("pressupõe já correr");
+  });
+
+  it("avançado 42 km sem base de 21 km e prazo curto: avisa base pressuposta e prazo", () => {
+    const draft = generateGoalPlan({
+      student: advanced5, goalKm: 42, months: 2, startsOn: "2026-12-21",
+      analysis: { ...emptyAnalysis(), baseWeeklyKm: 40, baseSource: "feedback" }, currentKm: 15,
+    });
+    expect(draft.summary).toContain("pressupõe já correr 21 km");
+    expect(draft.summary).toContain("Prazo curto para a meta");
+    expect(draft.status).toBe("rascunho");
   });
 });
