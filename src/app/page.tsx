@@ -1422,7 +1422,7 @@ export default function Home() {
         ? Promise.resolve({ data: [] as never[], error: null })
         : supabase
             .from("coach_notifications")
-            .select("id, student_id, kind, message, urgent, created_at")
+            .select("id, student_id, kind, message, urgent, read_at, created_at")
             .order("created_at", { ascending: false })
             .limit(100),
       profileId
@@ -1516,7 +1516,7 @@ export default function Home() {
       };
     });
     const nameByStudent = new Map(data.map((row) => [row.id, row.full_name]));
-    const notificationAlerts = ((notificationResult.data || []) as { id: string; student_id: string | null; kind: string; message: string; urgent: boolean; created_at: string }[])
+    const notificationAlerts = ((notificationResult.data || []) as { id: string; student_id: string | null; kind: string; message: string; urgent: boolean; read_at: string | null; created_at: string }[])
       .map((row) => ({
         id: row.id,
         studentId: row.student_id || undefined,
@@ -1525,6 +1525,7 @@ export default function Home() {
         message: row.message,
         when: new Date(row.created_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
         urgent: Boolean(row.urgent),
+        isNew: row.kind === "novo-aluno" && !row.read_at,
       }));
     const feedbackAlerts: CoachAlert[] = profileId ? [] : (feedbackRows || []).map((row) => ({
       id: `feedback-${row.workout_id}`,
@@ -2434,7 +2435,7 @@ export default function Home() {
         { id: "gerador", label: "Criação de treinos" }, { id: "treinos", label: "Treinos do aluno" },
         { id: "pagamentos", label: "Pagamentos" },
         { id: "mensagens", label: coachUnreadMessages ? `Mensagens (${coachUnreadMessages})` : "Mensagens" },
-        { id: "alertas", label: `Alertas (${alerts.length})` }, { id: "ranking", label: "Ranking" },
+        { id: "alertas", label: `Alertas (${alerts.length})${alerts.some((alert) => alert.isNew) ? " • novo aluno" : ""}` }, { id: "ranking", label: "Ranking" },
       ]
     : role === "student"
       ? [
@@ -2524,7 +2525,19 @@ export default function Home() {
         <>
           <nav className="nav" aria-label="Navegação principal">
             {navItems.map((item) => (
-              <button key={item.id} aria-current={view === item.id ? "page" : undefined} onClick={() => { setFeedbackSuccess(""); setView(item.id); }}>
+              <button key={item.id} aria-current={view === item.id ? "page" : undefined} onClick={() => {
+                setFeedbackSuccess("");
+                setView(item.id);
+                // Abrir Alertas marca os avisos de novo aluno como vistos
+                // no banco; o selo "novo" continua nesta visita e some ao
+                // recarregar.
+                if (item.id === "alertas" && configured && alerts.some((alert) => alert.isNew)) {
+                  void getSupabaseBrowserClient()?.from("coach_notifications")
+                    .update({ read_at: new Date().toISOString() })
+                    .eq("kind", "novo-aluno")
+                    .is("read_at", null);
+                }
+              }}>
                 {item.label}
               </button>
             ))}
@@ -2556,7 +2569,8 @@ export default function Home() {
                     {alerts.slice(0, 4).map((alert) => (
                       <div className="row" key={alert.id}>
                         <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p></div>
-                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                        {alert.isNew && <span className="pill pago">novo</span>}
+                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
                       </div>
                     ))}
                     {!alerts.length && <p className="muted">Nenhum alerta no momento.</p>}
@@ -3363,13 +3377,14 @@ export default function Home() {
           {view === "alertas" && role === "coach" && (
             <section className="card" aria-labelledby="titulo-alertas">
               <h2 id="titulo-alertas">Notificações para o treinador</h2>
-              <p className="muted">Feedback, dor, treino perdido, pagamento e mensagem dos alunos. Toque em Excluir para apagar um aviso sem excluir o aluno.</p>
+              <p className="muted">Novo aluno no app, feedback, dor, treino perdido, pagamento e mensagem dos alunos. Toque em Excluir para apagar um aviso sem excluir o aluno.</p>
               <div className="list">
                 {alerts.map((alert) => (
                   <div className="row" key={alert.id}>
                     <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
                     <div className="actions">
-                      <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                      {alert.isNew && <span className="pill pago">novo</span>}
+                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
                       <button className="btn small danger" disabled={deleteBusy} onClick={() => void deleteAlert(alert)}>Excluir</button>
                     </div>
                   </div>

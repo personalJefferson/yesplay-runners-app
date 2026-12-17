@@ -107,10 +107,12 @@ export interface CoachAlert {
   id: string;
   studentId?: string;
   studentName: string;
-  kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso" | "pagamento" | "mensagem";
+  kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso" | "pagamento" | "mensagem" | "novo-aluno";
   message: string;
   when: string;
   urgent?: boolean;
+  /** Alerta de novo aluno ainda não visto pelo treinador. */
+  isNew?: boolean;
 }
 
 export interface HealthProfile {
