@@ -5,7 +5,7 @@ export const metadata: Metadata = {
   title: "YesPlay Runners",
   description: "Treinos, evolução, ranking e mensalidade da YesPlay Runners.",
   manifest: "/manifest.webmanifest",
-  icons: { icon: "/logo-yesplay.svg", apple: "/logo-yesplay.svg" },
+  icons: { icon: "/icon-192.png", apple: "/icon-180.png" },
 };
 
 export const viewport: Viewport = {
