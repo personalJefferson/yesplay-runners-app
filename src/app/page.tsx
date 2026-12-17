@@ -982,7 +982,7 @@ export default function Home() {
       setRaceForm(emptyRaceForm);
       setEditingRaceId(null);
       setNotice(role === "coach"
-        ? `Prova salva para ${student.name}. O gerador de ciclo passa a mirar a próxima prova principal dele.`
+        ? `Prova salva para ${student.name}. A Criação de treinos passa a mirar a próxima prova principal dele.`
         : "Prova salva! Seu treinador vê aqui e monta seus treinos mirando essa prova.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não consegui salvar a prova.");
@@ -2253,7 +2253,7 @@ export default function Home() {
     ? [
         { id: "painel", label: "Painel" }, { id: "alunos", label: "Alunos" },
         { id: "evolucao", label: "Evolução" },
-        { id: "gerador", label: "Gerador de ciclo" }, { id: "treinos", label: "Treinos do aluno" },
+        { id: "gerador", label: "Criação de treinos" }, { id: "treinos", label: "Treinos do aluno" },
         { id: "pagamentos", label: "Pagamentos" },
         { id: "mensagens", label: coachUnreadMessages ? `Mensagens (${coachUnreadMessages})` : "Mensagens" },
         { id: "alertas", label: `Alertas (${alerts.length})` }, { id: "ranking", label: "Ranking" },
@@ -2557,7 +2557,7 @@ export default function Home() {
                         {inviteLinks[student.email] && (student.phone || "").replace(/\D/g, "").length >= 12 && (
                           <a className="btn small blue" href={inviteWhatsAppLink(student, inviteLinks[student.email], billingSettings)} target="_blank" rel="noreferrer">Enviar convite no WhatsApp</a>
                         )}
-                        <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Montar ciclo</button>
+                        <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Criação de treinos</button>
                         <button className="btn small" onClick={() => { setSelectedStudentId(student.id); setEditingWorkoutId(null); setView("treinos"); window.scrollTo({ top: 0 }); }}>Ver/editar treinos</button>
                         <button className="btn small primary" onClick={() => { setSelectedStudentId(student.id); setView("evolucao"); window.scrollTo({ top: 0 }); }}>📈 Evolução</button>
                         <button className="btn small" onClick={() => openConversation(student.id)}>
@@ -2606,7 +2606,7 @@ export default function Home() {
           {view === "gerador" && role === "coach" && selectedStudent && (
             <section className="grid" aria-labelledby="titulo-gerador">
               <article className="card">
-                <h2 id="titulo-gerador">Gerador de ciclo com aprovação do treinador</h2>
+                <h2 id="titulo-gerador">Criação de treinos com aprovação do treinador</h2>
                 <p className="muted">
                   A IA ou o gerador por regras cria somente um rascunho a partir do modelo de {selectedStudent.frequency} dias,
                   das zonas e do feedback recente. Nada é publicado sem você revisar e aprovar.
@@ -2663,7 +2663,7 @@ export default function Home() {
                   <p className="notice" role="status">
                     <strong>Provas ainda não ativadas.</strong> Execute uma vez o SQL
                     {" "}<strong>yesplay-provas.sql</strong> no editor SQL do Supabase.
-                    Enquanto isso, o gerador monta o ciclo sem prova alvo, como antes.
+                    Enquanto isso, a Criação de treinos monta os treinos sem prova alvo, como antes.
                     {" "}<button type="button" className="btn small" onClick={() => void loadRaces()}>Tentar de novo</button>
                   </p>
                 ) : selectedTargetRace ? (
@@ -2680,7 +2680,7 @@ export default function Home() {
                 ) : (
                   <p className="muted">
                     Nenhuma prova futura cadastrada para este aluno. Cadastre abaixo (ou peça para ele
-                    cadastrar em <strong>Minhas provas</strong>) e o gerador passa a montar os treinos
+                    cadastrar em <strong>Minhas provas</strong>) e a Criação de treinos passa a montar os treinos
                     mirando a prova alvo.
                   </p>
                 )}
@@ -2811,12 +2811,12 @@ export default function Home() {
                     <article className="card">
                       <h3>Nenhum treino publicado para {selectedStudent.name} ainda</h3>
                       <p className="muted">
-                        Gere um ciclo ou importe o PDF do mês em <strong>Gerador de ciclo</strong>,
+                        Crie os treinos ou importe o PDF do mês em <strong>Criação de treinos</strong>,
                         confira o rascunho e toque em <strong>Aprovar e publicar</strong>. Depois os
                         treinos aparecem aqui para você rever e editar quando quiser.
                       </p>
                       <div className="actions">
-                        <button className="btn blue" onClick={() => setView("gerador")}>Montar ciclo de {selectedStudent.name}</button>
+                        <button className="btn blue" onClick={() => setView("gerador")}>Criação de treinos de {selectedStudent.name}</button>
                       </div>
                     </article>
                   );
