@@ -61,22 +61,18 @@ export function publishedWorkoutsForStudent(workouts: Workout[], studentId: stri
 /**
  * Filtro da tela Treinos do aluno (professor): olhar só o que o aluno
  * já realizou, sem misturar com os pendentes do mês publicado.
- * "feitos" é só status feito; adaptado tem filtro próprio.
+ * "feitos" é só status feito; adaptado e não feito têm filtro próprio.
  */
 export type PublishedWorkoutFilter = "todos" | "feitos" | "adaptados" | "nao-feitos";
-
-const FILTER_STATUS: Record<Exclude<PublishedWorkoutFilter, "todos">, Workout["status"]> = {
-  feitos: "feito",
-  adaptados: "adaptado",
-  "nao-feitos": "nao-feito",
-};
 
 export function filterPublishedWorkouts(
   workouts: Workout[],
   filter: PublishedWorkoutFilter,
+  // Mantido na assinatura para a tela informar a data de referência.
+  _todayISO?: string,
 ): Workout[] {
   if (filter === "todos") return workouts;
-  const status = FILTER_STATUS[filter];
+  const status = filter === "feitos" ? "feito" : filter === "adaptados" ? "adaptado" : "nao-feito";
   return workouts.filter((workout) => workout.status === status);
 }
 
@@ -99,8 +95,9 @@ export function groupPublishedWorkouts(
   workouts: Workout[],
   studentId: string,
   filter: PublishedWorkoutFilter = "todos",
+  todayISO?: string,
 ): PublishedCycleGroup[] {
-  const own = filterPublishedWorkouts(publishedWorkoutsForStudent(workouts, studentId), filter);
+  const own = filterPublishedWorkouts(publishedWorkoutsForStudent(workouts, studentId), filter, todayISO);
   const groups = new Map<string, PublishedCycleGroup>();
   for (const workout of own) {
     const key = workout.cycleId || "sem-ciclo";

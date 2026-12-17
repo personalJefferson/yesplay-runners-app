@@ -4,6 +4,7 @@ import Image from "next/image";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
   adherence,
+  adherenceCounts,
   calculateBmi,
   calculateZonesFromZ5,
   formatHealthNumber,
@@ -72,6 +73,7 @@ import {
 } from "@/lib/billing";
 import {
   applyPublishedWorkoutEdit,
+  filterPublishedWorkouts,
   formatWorkoutDate,
   groupPublishedWorkouts,
   publishedWorkoutEditNoticeMessage,
@@ -94,6 +96,14 @@ import {
   type RaceFormInput,
   type StudentRace,
 } from "@/lib/races";
+import {
+  analyzeLastMonth,
+  formatKmBR,
+  generateGoalPlan,
+  GOAL_SHORTCUTS_KM,
+  monthsUntilRace,
+  validateGoalInput,
+} from "@/lib/trainingPlan";
 
 type Role = "coach" | "student" | "blocked" | null;
 type View = "painel" | "alunos" | "gerador" | "treinos" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento";
@@ -636,6 +646,13 @@ export default function Home() {
     dueDay: String(DEFAULT_BILLING_SETTINGS.dueDay),
   });
   const [billingBusy, setBillingBusy] = useState(false);
+  // Meta e prazo da Criação de treinos: ele coloca a meta (5, 10, 21,
+  // 42 km ou outro valor) e em quantos meses o aluno se prepara; o
+  // rascunho sai do período inteiro, ancorado na média do último mês.
+  const [goalKmText, setGoalKmText] = useState("");
+  const [goalMonthsText, setGoalMonthsText] = useState("");
+  const [goalStartDate, setGoalStartDate] = useState("");
+  const [goalPrefillKey, setGoalPrefillKey] = useState("");
 
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
@@ -672,6 +689,31 @@ export default function Home() {
   // que já saíram da semana visível (longão de sábado, prova de domingo),
   // para o aluno ainda conseguir registrar na segunda.
   const studentFeedbackWorkouts = currentStudent ? feedbackStudentWorkouts(workouts, currentStudent.id) : [];
+  // "Como foi o último mês" do aluno escolhido, do feedback real.
+  const selectedMonthAnalysis = useMemo(
+    () => (selectedStudent ? analyzeLastMonth(workouts, selectedStudent.id, todayISO) : null),
+    [workouts, selectedStudent, todayISO],
+  );
+  const goalInput = validateGoalInput(goalKmText, goalMonthsText);
+  const goalWeeks = goalInput.months ? goalInput.months * 4 : null;
+
+  // Prova alvo em Minhas provas pré-preenche meta e prazo (sem apagar a
+  // prova); Jefferson pode trocar os valores antes de gerar.
+  useEffect(() => {
+    if (!selectedStudent) return;
+    const key = `${selectedStudent.id}:${selectedTargetRace?.id || "sem-prova"}`;
+    if (goalPrefillKey === key) return;
+    setGoalPrefillKey(key);
+    setGoalStartDate(todayInSaoPaulo());
+    if (selectedTargetRace) {
+      setGoalKmText(String(selectedTargetRace.distanceKm).replace(".", ","));
+      setGoalMonthsText(String(monthsUntilRace(selectedTargetRace.raceDate, todayInSaoPaulo())));
+    } else {
+      setGoalKmText("");
+      setGoalMonthsText("");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedStudent?.id, selectedTargetRace?.id]);
 
   useEffect(() => {
     if (role === "student" && currentStudent) setHealthForm(healthFormFromStudent(currentStudent));
@@ -1401,9 +1443,7 @@ export default function Home() {
           Z3: { pace: "—", use: "Moderado" }, Z4: { pace: "—", use: "Limiar" }, Z5: { pace: "—", use: "Velocidade" },
         },
         targets: Array.isArray(row.targets) ? row.targets : [],
-        planned: own.length,
-        completed: own.filter((workout) => workout.status === "feito").length,
-        adapted: own.filter((workout) => workout.status === "adaptado").length,
+        ...adherenceCounts(own, todayInSaoPaulo()),
         streak: (() => {
           let streak = 0;
           for (const fb of (feedbackRows || []).filter((item) => item.student_id === row.id)) {
@@ -1688,6 +1728,31 @@ export default function Home() {
 
   async function generateDraft() {
     if (!selectedStudent) return;
+    // Com meta e prazo preenchidos, gera o período inteiro em cima da
+    // média do último mês (regras do método, aqui no app; a ficha de
+    // saúde não sai daqui). Sem meta, o ciclo de 4–5 semanas como antes.
+    if (goalKmText.trim() || goalMonthsText.trim()) {
+      if (!goalInput.goalKm || !goalInput.months || !selectedMonthAnalysis) {
+        setError(goalInput.error || "Confira a meta e os meses de preparação.");
+        return;
+      }
+      setError("");
+      setPdfImport(null);
+      setDraft(generateGoalPlan({
+        student: selectedStudent,
+        goalKm: goalInput.goalKm,
+        months: goalInput.months,
+        startsOn: goalStartDate || todayInSaoPaulo(),
+        analysis: selectedMonthAnalysis,
+        race: selectedTargetRace,
+      }));
+      setNotice(
+        `Rascunho do período gerado: meta de ${formatDistanceKm(goalInput.goalKm)} km em ${goalInput.months} ${goalInput.months === 1 ? "mês" : "meses"} ` +
+        `(${goalInput.months * 4} semanas). Confira semana a semana, ajuste o que precisar e aprove para publicar. ` +
+        "Para o aluno continua aparecendo só a semana atual.",
+      );
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -1754,7 +1819,7 @@ export default function Home() {
     // publicar um ciclo novo não apaga o que já estava gerado.
     setWorkouts((current) => [...current, ...localPublished]);
     setStudents((current) => current.map((student) => student.id === selectedStudent.id
-      ? { ...student, planned: student.planned + published.workouts.length }
+      ? { ...student, planned: student.planned + adherenceCounts(published.workouts, todayInSaoPaulo()).planned }
       : student));
     setDraft(null);
     setNotice(`Ciclo publicado para ${selectedStudent.name}. O aluno vê a semana atual em Minha semana; você revê e edita em Treinos do aluno.`);
@@ -2625,8 +2690,76 @@ export default function Home() {
                       {students.map((student) => <option key={student.id} value={student.id}>{student.name} — {student.frequency} dias</option>)}
                     </select>
                   </label>
+                  {selectedMonthAnalysis && (
+                    <div className="notice" role="status">
+                      <strong>Como foi o último mês de {selectedStudent.name}</strong>
+                      {selectedMonthAnalysis.sufficient ? (
+                        <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>
+                          <li>{selectedMonthAnalysis.current.done} de {selectedMonthAnalysis.current.dueTotal} treinos feitos
+                            {selectedMonthAnalysis.current.adapted ? ` (+${selectedMonthAnalysis.current.adapted} adaptados)` : ""}
+                            {selectedMonthAnalysis.current.adherencePercent !== null ? ` · adesão de ${selectedMonthAnalysis.current.adherencePercent}%` : ""}</li>
+                          <li>{formatKmBR(selectedMonthAnalysis.current.totalKm)} km no mês · média de {formatKmBR(selectedMonthAnalysis.current.weeklyKm)} km/semana
+                            {selectedMonthAnalysis.current.biggestKm ? ` · maior treino de ${formatKmBR(selectedMonthAnalysis.current.biggestKm)} km` : ""}</li>
+                          {selectedMonthAnalysis.current.avgPaceSeconds && (
+                            <li>Pace médio {formatPace(selectedMonthAnalysis.current.avgPaceSeconds)}
+                              {selectedMonthAnalysis.paceTrend ? ` · ${selectedMonthAnalysis.paceTrend} vs mês anterior` : ""}</li>
+                          )}
+                          {selectedMonthAnalysis.volumeTrend && (
+                            <li>Volume {selectedMonthAnalysis.volumeTrend} vs mês anterior
+                              {selectedMonthAnalysis.volumeDeltaPercent !== null ? ` (${selectedMonthAnalysis.volumeDeltaPercent > 0 ? "+" : ""}${selectedMonthAnalysis.volumeDeltaPercent}%)` : ""}</li>
+                          )}
+                        </ul>
+                      ) : (
+                        <p style={{ margin: "8px 0 0" }}>{selectedMonthAnalysis.summaryLine}</p>
+                      )}
+                      <p className="muted" style={{ margin: "8px 0 0" }}>
+                        A nova preparação é montada em cima dessa média, subindo aos poucos.
+                      </p>
+                    </div>
+                  )}
+                  <div>
+                    <p style={{ margin: "0 0 8px" }}><strong>Meta do aluno</strong></p>
+                    <div className="actions" role="group" aria-label="Atalhos de meta">
+                      {GOAL_SHORTCUTS_KM.map((goal) => (
+                        <button key={goal} type="button"
+                          className={`btn small${goalInput.goalKm === goal ? " primary" : ""}`}
+                          aria-pressed={goalInput.goalKm === goal}
+                          onClick={() => setGoalKmText(String(goal))}>
+                          {goal} km
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="form-row">
+                    <label>Meta (km)
+                      <input inputMode="decimal" placeholder="Ex.: 21 ou 21,1" value={goalKmText}
+                        onChange={(e) => setGoalKmText(e.target.value)} />
+                    </label>
+                    <label>Preparação (meses)
+                      <input type="number" min={1} max={12} inputMode="numeric" placeholder="Ex.: 3" value={goalMonthsText}
+                        onChange={(e) => setGoalMonthsText(e.target.value)} />
+                    </label>
+                    <label>Início da preparação
+                      <input type="date" value={goalStartDate}
+                        onChange={(e) => setGoalStartDate(e.target.value)} />
+                    </label>
+                  </div>
+                  {goalWeeks && goalInput.goalKm ? (
+                    <p className="muted">
+                      Gera <strong>{goalWeeks} semanas</strong> de treinos mirando {formatDistanceKm(goalInput.goalKm)} km,
+                      com subida gradual, recuperação a cada 4ª semana e polimento no fim.
+                      Você revisa e aprova o período inteiro; para o aluno continua aparecendo só a semana atual.
+                    </p>
+                  ) : (
+                    <p className="muted">
+                      Preencha a meta e os meses para gerar o período inteiro. Deixando vazio,
+                      gera o ciclo de 4–5 semanas como antes.
+                    </p>
+                  )}
                   <div className="actions">
-                    <button className="btn primary" disabled={busy} onClick={generateDraft}>{busy ? "Gerando..." : "Gerar rascunho do ciclo"}</button>
+                    <button className="btn primary" disabled={busy} onClick={generateDraft}>
+                      {busy ? "Gerando..." : goalWeeks ? `Gerar rascunho do período (${goalWeeks} semanas)` : "Gerar rascunho do ciclo"}
+                    </button>
                     {draft && <button className="btn blue" onClick={approveDraft}>Aprovar e publicar</button>}
                     {draft && <button className="btn danger" onClick={() => { setDraft(null); setPdfImport(null); }}>Descartar rascunho</button>}
                   </div>
@@ -2705,7 +2838,7 @@ export default function Home() {
               </article>
               {draft ? (
                 <article className="card">
-                  <h2>Rascunho editável — {draft.weeks} semanas</h2>
+                  <h2>Rascunho editável — {draft.weeks} semanas{draft.goalKm ? ` · meta de ${formatDistanceKm(draft.goalKm)} km` : ""}</h2>
                   {(selectedStudent.injuryHistory || selectedStudent.healthConditions) && (
                     <p className="notice error" role="alert">
                       ⚠️ Atenção à ficha de saúde antes de aprovar:
@@ -2717,8 +2850,27 @@ export default function Home() {
                   <label className="form">Resumo do ciclo
                     <textarea value={draft.summary} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} />
                   </label>
-                  <div className="list" style={{ marginTop: 16 }}>
-                    {draft.workouts.map((workout) => (
+                  <p className="muted">
+                    Toque numa semana para abrir e editar os treinos dela. Ao aprovar, o período
+                    inteiro é publicado de uma vez — e o aluno continua vendo só a semana atual.
+                  </p>
+                  {[...new Set(draft.workouts.map((workout) => workout.week))].sort((a, b) => a - b).map((week) => {
+                    const weekWorkouts = draft.workouts.filter((workout) => workout.week === week);
+                    const weekPlan = draft.weekPlans?.find((item) => item.week === week);
+                    const weekVolume = weekWorkouts.reduce((sum, workout) => sum + workout.distanceKm, 0);
+                    const firstDate = weekPlan?.startsOn || weekWorkouts.find((workout) => workout.scheduledOn)?.scheduledOn;
+                    const lastDate = weekPlan?.endsOn || [...weekWorkouts].reverse().find((workout) => workout.scheduledOn)?.scheduledOn;
+                    const shortDate = (iso?: string) => iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : "";
+                    return (
+                      <details key={week} open={week === 1} style={{ marginTop: 12 }}>
+                        <summary style={{ cursor: "pointer", fontWeight: 700, padding: "10px 0" }}>
+                          Semana {week}
+                          {weekPlan ? ` · ${weekPlan.phase}` : ""}
+                          {firstDate && lastDate ? ` · ${shortDate(firstDate)} a ${shortDate(lastDate)}` : ""}
+                          {` · ${formatKmBR(weekVolume)} km · ${weekWorkouts.length} treinos`}
+                        </summary>
+                        <div className="list">
+                    {weekWorkouts.map((workout) => (
                       <div className="row" key={workout.id}>
                         <div style={{ flex: 1 }}>
                           <p className="workout-day">Semana {workout.week} · {workout.weekday}</p>
@@ -2750,6 +2902,13 @@ export default function Home() {
                         </div>
                       </div>
                     ))}
+                        </div>
+                      </details>
+                    );
+                  })}
+                  <div className="actions" style={{ marginTop: 16 }}>
+                    <button className="btn blue" onClick={approveDraft}>Aprovar e publicar o período inteiro</button>
+                    <button className="btn danger" onClick={() => { setDraft(null); setPdfImport(null); }}>Descartar rascunho</button>
                   </div>
                 </article>
               ) : (
@@ -2784,7 +2943,7 @@ export default function Home() {
                     { id: "todos", label: `Todos (${own.length})` },
                     { id: "feitos", label: `Só feitos (${count("feito")})` },
                     { id: "adaptados", label: `Adaptados (${count("adaptado")})` },
-                    { id: "nao-feitos", label: `Não feitos (${count("nao-feito")})` },
+                    { id: "nao-feitos", label: `Não feitos (${filterPublishedWorkouts(own, "nao-feitos", todayISO).length})` },
                   ];
                   return (
                     <div className="actions" style={{ marginTop: 12 }} role="group" aria-label="Filtrar treinos do aluno">
@@ -2805,7 +2964,7 @@ export default function Home() {
               </article>
               {selectedStudent && (() => {
                 const allGroups = groupPublishedWorkouts(workouts, selectedStudent.id);
-                const groups = groupPublishedWorkouts(workouts, selectedStudent.id, workoutFilter);
+                const groups = groupPublishedWorkouts(workouts, selectedStudent.id, workoutFilter, todayISO);
                 if (!allGroups.length) {
                   return (
                     <article className="card">
@@ -2826,7 +2985,7 @@ export default function Home() {
                     ? "Nenhum treino feito ainda"
                     : workoutFilter === "adaptados"
                       ? "Nenhum treino adaptado ainda"
-                      : "Nenhum treino marcado como não feito";
+                      : "Nenhum treino não feito ainda";
                   return (
                     <article className="card">
                       <h3>{emptyLabel}</h3>

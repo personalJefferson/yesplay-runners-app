@@ -45,6 +45,8 @@ describe("ranking por adesão", () => {
     expect(ranking[0].position).toBe(1);
     expect(ranking[0].adherence).toBeGreaterThanOrEqual(ranking[1].adherence);
   });
+
+
 });
 
 describe("modelos de treino", () => {

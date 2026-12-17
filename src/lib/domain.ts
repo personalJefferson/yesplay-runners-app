@@ -88,6 +88,11 @@ export interface CycleDraft {
   title?: string;
   /** Data de início do ciclo (aaaa-mm-dd), quando conhecida. */
   startsOn?: string;
+  /** Meta do período (km) e meses de preparação, quando gerado por meta. */
+  goalKm?: number;
+  goalMonths?: number;
+  /** Resumo por semana do período (fase, datas e volume) para o rascunho. */
+  weekPlans?: { week: number; phase: string; startsOn: string; endsOn: string; volumeKm: number }[];
 }
 
 export interface CoachAlert {
@@ -222,6 +227,19 @@ export function billingState(date: Date, paid: boolean): {
   return { status: "pendente", blocked: false, action, label: `Vence dia ${DUE_DAY}` };
 }
 
+/** Contagens da adesão/ranking a partir dos treinos publicados. */
+export function adherenceCounts(
+  workouts: Pick<Workout, "status" | "scheduledOn">[],
+  // Mantido na assinatura para a tela informar a data de referência.
+  _todayISO?: string,
+): Pick<Student, "planned" | "completed" | "adapted"> {
+  return {
+    planned: workouts.length,
+    completed: workouts.filter((workout) => workout.status === "feito").length,
+    adapted: workouts.filter((workout) => workout.status === "adaptado").length,
+  };
+}
+
 export function adherence(student: Pick<Student, "planned" | "completed" | "adapted">): number {
   if (student.planned <= 0) return 0;
   return Math.min(100, Math.round(((student.completed + student.adapted * 0.5) / student.planned) * 100));
@@ -345,7 +363,7 @@ export function calculateZonesFromZ5(input: string): { zones?: CalculatedZones; 
 }
 
 /** " (pace/km · velocidade)" para colar depois da zona; vazio sem zona cadastrada. */
-function zp(zones: Student["zones"], key: ZoneKey): string {
+export function zp(zones: Student["zones"], key: ZoneKey): string {
   const pace = zonePace(zones, key);
   if (!pace) return "";
   const speed = speedLabelForPace(pace);
@@ -353,7 +371,7 @@ function zp(zones: Student["zones"], key: ZoneKey): string {
 }
 
 /** Faixa combinada, ex.: Z1/Z2 (6'15–5'35 a 5'30–5'05/km · 9,6–11,8 km/h). */
-function zpRange(zones: Student["zones"], from: ZoneKey, to: ZoneKey): string {
+export function zpRange(zones: Student["zones"], from: ZoneKey, to: ZoneKey): string {
   const a = zonePace(zones, from);
   const b = zonePace(zones, to);
   if (!a && !b) return "";
@@ -369,7 +387,7 @@ function zpRange(zones: Student["zones"], from: ZoneKey, to: ZoneKey): string {
  * para o aluno ver separado e o rascunho seguir editável em texto livre.
  * Pace e velocidade aparecem em todas as zonas com zonas cadastradas.
  */
-function strongWorkout(zones: Student["zones"], target: string): string {
+export function strongWorkout(zones: Student["zones"], target: string): string {
   return [
     `Bloco 1 · Aquecimento: 1 km leve em Z1${zp(zones, "Z1")} + 400 m leve em Z1${zp(zones, "Z1")}.`,
     "Bloco 2 · Educativos: educativos técnicos + mobilidade + 3 acelerações de 200 m.",

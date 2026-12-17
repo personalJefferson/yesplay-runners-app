@@ -194,6 +194,7 @@ describe("filtro Só treinos feitos (Treinos do aluno)", () => {
     expect(filterPublishedWorkouts(list, "nao-feitos").map((item) => item.id)).toEqual(["nao-feito-1"]);
   });
 
+
   it("agrupamento com filtro some com semana/ciclo sem treino feito", () => {
     const groups = groupPublishedWorkouts(
       [
