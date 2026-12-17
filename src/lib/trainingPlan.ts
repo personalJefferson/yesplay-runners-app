@@ -435,9 +435,16 @@ export interface GoalWeekPlan {
 }
 
 /**
- * Sequência de volumes do período: sobe ~6,5% nas semanas de carga,
- * recuperação a cada 4ª semana (~-20%), pico antes do polimento e
- * taper nas últimas 1–2 semanas. O longão cresce junto, com teto por meta.
+ * Sequência de volumes do período: sobe 5–10% nas semanas de carga
+ * (regra escrita nas planilhas de base que Jefferson mandou em
+ * 2026-12-17: 5 km/16 sem, 10 km/24 sem, meia e maratona/24 sem),
+ * recuperação a cada 4ª semana com queda forte de volume (~-35%,
+ * como nas planilhas: ex. meia 44→30 km, maratona 50→40 km), pico
+ * antes do polimento e taper nas últimas 1–2 semanas. O longão
+ * cresce junto, com teto por nível/meta — os tetos de volume das
+ * planilhas de meia/maratona (80/105 km/semana, 5–6 dias, com teste
+ * de 10/21 km de entrada) não foram copiados: os alunos dele treinam
+ * 3–5 dias e iniciante não recebe carga de outro nível.
  */
 export function planGoalWeeks(input: {
   goalKm: number;
@@ -538,8 +545,10 @@ export function planGoalWeeks(input: {
         : peak * 0.65;
       longKm = isFinal ? input.goalKm : Math.min(longCap, Math.max(3, loadLong * 0.7));
     } else if (recovery) {
-      volume = loadVolume * 0.8;
-      longKm = Math.max(3, loadLong * 0.8);
+      // Semana regenerativa das planilhas de base: queda forte, não
+      // só um respiro — volume ~-35% e longo ~-30% vs semana de carga.
+      volume = loadVolume * 0.65;
+      longKm = Math.max(3, loadLong * 0.7);
     } else {
       if (week > 1) {
         loadVolume = Math.min(desiredPeak, loadVolume * growthRate);
@@ -597,6 +606,27 @@ function goalWorkout(
     studentId, week, weekday, title, type, description,
     distanceKm: roundHalf(distanceKm), status: "pendente", scheduledOn,
   };
+}
+
+/**
+ * Prazo das planilhas de base de Jefferson (2026-12-17): iniciante
+ * 5 km em 4 meses (16 semanas), 10 km em 6 meses (24), meia e
+ * maratona em 6 meses (24) — e meia/maratona pressupõem base de
+ * entrada (teste de 10 km / 21 km na primeira semana). Prazo menor
+ * que isso não bloqueia, mas o rascunho avisa antes da aprovação.
+ */
+export function recommendedMonths(level: Student["level"], goalKm: number): number {
+  if (level === "iniciante") return goalKm <= 5 ? 4 : 6;
+  if (level === "intermediário") return goalKm >= 42 ? 6 : goalKm >= 21 ? 4 : 3;
+  return goalKm >= 42 ? 4 : 2;
+}
+
+/** Distância de entrada que a planilha da meta pressupõe (km). */
+export function basePrerequisiteKm(level: Student["level"], goalKm: number): number | null {
+  if (level !== "iniciante") return null;
+  if (goalKm >= 42) return 21;
+  if (goalKm >= 21) return 10;
+  return null;
 }
 
 /**
@@ -746,9 +776,53 @@ export function generateGoalPlan(input: {
     // Sessão nenhuma passa do teto do nível/meta (forte, ritmo e leve).
     const share = (fraction: number, cap = caps.strongCapKm) =>
       clamp(roundHalf(nonLong * fraction), 2.5, cap);
-    const strong = distanceFocus
-      ? distanceStrongRotation[(week - 1) % distanceStrongRotation.length]
-      : strongRotation[(week - 1) % strongRotation.length];
+    // Qualidade por fase, como nas planilhas de base: primeiras
+    // semanas só contínuo/fartlek controlado (sem Z5), construção com
+    // intervalado de 1.000 m em Z4 e, no pico de meta curta, tiros
+    // curtos de 500 m em Z5. Meta longa não ganha Z5: intervalado
+    // longo em Z4. Avançado mantém a rotação rápida de sempre.
+    const strongFor = (km: number) => {
+      if (distanceFocus) return distanceStrongRotation[(week - 1) % distanceStrongRotation.length](km);
+      if (student.level === "avançado") return strongRotation[(week - 1) % strongRotation.length](km);
+      const loadTotal = Math.max(1, totalWeeks - (totalWeeks >= 12 ? 2 : 1));
+      const fraction = week / loadTotal;
+      if (fraction <= 0.3) {
+        return [
+          {
+            title: "Contínuo ritmado", type: "ritmado",
+            description: strongWorkout(z, `${formatKmBR(km)} km contínuos entre Z2 e Z3${zpRange(z, "Z2", "Z3")}, base aeróbia sem forçar.`),
+          },
+          {
+            title: "Fartlek controlado", type: "fartlek",
+            description: strongWorkout(z, `${clamp(Math.round(km - 2.4), 3, 8)}x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z2${zp(z, "Z2")}), sem sprint.`),
+          },
+          {
+            title: "Progressivo controlado", type: "progressivo",
+            description: strongWorkout(z, `${formatKmBR(km)} km progressivos: começo em Z2${zp(z, "Z2")}, meio em Z3${zp(z, "Z3")} e fechamento em Z4${zp(z, "Z4")} sem forçar.`),
+          },
+        ][(week - 1) % 3];
+      }
+      if (fraction > 0.7 && goalKm <= 10) {
+        return {
+          title: "Intervalado curto", type: "intervalado",
+          description: strongWorkout(z, `${clamp(Math.round(km), 6, 8)}x500 m em Z5${zp(z, "Z5")} com [2' de trote leve em Z1${zp(z, "Z1")}]. Tiro curto de pico, como nas planilhas de base.`),
+        };
+      }
+      return [
+        {
+          title: "Intervalado forte", type: "intervalado",
+          description: strongWorkout(z, `${clamp(Math.round(km - 2.4), 3, 10)}x1.000 m em Z4${zp(z, "Z4")} com [2' de trote leve em Z1${zp(z, "Z1")}].`),
+        },
+        {
+          title: "Fartlek", type: "fartlek",
+          description: strongWorkout(z, `${clamp(Math.round(km - 2.4), 3, 10)}x (3' forte em Z4${zp(z, "Z4")} / 2' leve em Z2${zp(z, "Z2")}).`),
+        },
+        {
+          title: "Progressivo", type: "progressivo",
+          description: strongWorkout(z, `${formatKmBR(km)} km progressivos: começo em Z2${zp(z, "Z2")}, meio em Z3${zp(z, "Z3")} e fechamento em Z4${zp(z, "Z4")}.`),
+        },
+      ][(week - 1) % 3];
+    };
     const rhythm = distanceFocus
       ? distanceRhythmRotation[(week - 1) % distanceRhythmRotation.length]
       : rhythmRotation[(week - 1) % rhythmRotation.length];
@@ -813,7 +887,7 @@ export function generateGoalPlan(input: {
               ? `${formatKmBR(strongKm)} km controlados em Z2${zp(z, "Z2")}, terminando em Z3${zp(z, "Z3")} sem forçar.`
               : `${formatKmBR(strongKm)} km controlados em Z2${zp(z, "Z2")}, terminando em Z4${zp(z, "Z4")} sem forçar.`),
           })
-        : strongDay("Segunda", strongKm, strong(strongKm)));
+        : strongDay("Segunda", strongKm, strongFor(strongKm)));
       workouts.push(easy("Quarta", share(0.47, caps.easyCapKm), weekPlan.recovery ? "Rodagem regenerativa" : "Rodagem leve"));
       workouts.push(longDay());
     } else {
@@ -826,7 +900,7 @@ export function generateGoalPlan(input: {
               ? `6x (2' em Z3${zp(z, "Z3")} / 2' leve em Z1${zp(z, "Z1")}), tudo controlado.`
               : `6x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z1${zp(z, "Z1")}).`),
           })
-        : strongDay("Terça", strongKm, strong(strongKm)));
+        : strongDay("Terça", strongKm, strongFor(strongKm)));
       if (student.frequency === 5) {
         // Quarta extra do modelo de 5 dias: sempre leve em Z1/Z2.
         workouts.push(goalWorkout(student.id, week, "Quarta", "Rodagem leve Z1/Z2", "rodagem-leve",
@@ -901,11 +975,25 @@ export function generateGoalPlan(input: {
 
   const totalKm = workouts.reduce((sum, workout) => sum + workout.distanceKm, 0);
   const phasesLine = [...new Set(plan.weeks.map((week) => week.phase))].join(" → ");
-  const warning = plan.shortDeadline
-    ? ` ⚠️ Prazo curto para a meta a partir da média atual (${formatKmBR(plan.baseWeeklyKm)} km/semana): ` +
-      `a subida segura não alcança o pico ideal em ${months} ${months === 1 ? "mês" : "meses"}. ` +
-      "Confira se vale dar mais meses de preparação ou baixar a meta antes de aprovar."
-    : "";
+  const recMonths = recommendedMonths(student.level, goalKm);
+  const prerequisiteKm = basePrerequisiteKm(student.level, goalKm);
+  const warnings: string[] = [];
+  if (plan.shortDeadline || months < recMonths) {
+    warnings.push(
+      `⚠️ Prazo curto para a meta a partir da média atual (${formatKmBR(plan.baseWeeklyKm)} km/semana): ` +
+      `a planilha de base de ${student.level} para ${formatDistanceKm(goalKm)} km leva ${recMonths} meses ` +
+      `(${recMonths * 4} semanas) e aqui são ${months} ${months === 1 ? "mês" : "meses"}. ` +
+      "Confira se vale dar mais meses de preparação ou baixar a meta antes de aprovar.",
+    );
+  }
+  if (prerequisiteKm && !neverRan && (currentKm ?? 0) < prerequisiteKm) {
+    warnings.push(
+      `⚠️ A planilha de base de iniciante para ${formatDistanceKm(goalKm)} km pressupõe já correr ` +
+      `${formatKmBR(prerequisiteKm)} km (teste de entrada); hoje ${currentKm ? `corre até ${formatKmBR(currentKm)} km` : "a distância atual não foi informada"}. ` +
+      "O rascunho nasce conservador a partir do que ela corre hoje — confira a progressão antes de aprovar.",
+    );
+  }
+  const warning = warnings.length ? ` ${warnings.join(" ")}` : "";
   return {
     studentId: student.id,
     weeks: totalWeeks,
@@ -936,7 +1024,7 @@ export function generateGoalPlan(input: {
       `(${totalWeeks} semanas, de ${formatRaceDate(monday)} a ${formatRaceDate(endISO)}), ` +
       `modelo de ${student.frequency} dias/semana. Fases: ${phasesLine}. ` +
       `Volume sobe de ${formatKmBR(plan.baseWeeklyKm)} km/semana até o pico de ${formatKmBR(plan.peakWeeklyKm)} km/semana, ` +
-      `com recuperação a cada 4ª semana e polimento no fim; longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km ` +
+      `com semana regenerativa a cada 4ª semana (volume cai ~35%) e polimento no fim; longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km ` +
       `e treino alvo de ${formatDistanceKm(goalKm)} km na última semana. ` +
       `Volume total planejado de aproximadamente ${formatKmBR(totalKm)} km. ` +
       `Montado para nível ${student.level} com meta de ${formatDistanceKm(goalKm)} km` +
@@ -944,6 +1032,8 @@ export function generateGoalPlan(input: {
       `volume de ${formatKmBR(plan.baseWeeklyKm)} até ${formatKmBR(plan.peakWeeklyKm)} km/semana ` +
       `(teto de ${formatKmBR(caps.weeklyCapKm)} km/semana) e longo no máximo ${formatKmBR(caps.longCapKm)} km` +
       (student.level === "iniciante" ? ", começando baixo mesmo se a média do mês vier alta" : "") + ". " +
+      "Complemento das planilhas de base: musculação/resistência de força 2–3x por semana nos dias sem treino forte " +
+      "e flexibilidade (3 séries de 30 segundos) 2x por semana, fora dos dias de corrida do modelo. " +
       "O aluno continua vendo só os treinos da semana atual em Minha semana." +
       warning,
     workouts,

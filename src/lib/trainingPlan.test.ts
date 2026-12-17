@@ -515,3 +515,63 @@ describe("zonas ajustadas pela análise do mês", () => {
     expect(zonesToSaveOnPublish({ ...draft, status: "publicado" })?.Z5.pace).toBe("5'10–4'50");
   });
 });
+
+describe("base das planilhas de Jefferson (2026-12-17)", () => {
+  const beginner = { ...demoStudents[3], frequency: 3 as const, level: "iniciante" as const };
+
+  it("iniciante 5 km em 4 meses: base sem Z5, regenerativa com queda forte, pico com tiro curto", () => {
+    const draft = generateGoalPlan({
+      student: beginner, goalKm: 5, months: 4, startsOn: "2027-01-04",
+      analysis: emptyAnalysis(), currentKm: 3,
+    });
+    expect(draft.weeks).toBe(16);
+    // Primeiras semanas (base): nenhum treino em Z5.
+    const early = draft.workouts.filter((w) => w.week <= 4);
+    expect(early.every((w) => !w.description.includes("Z5"))).toBe(true);
+    // Semana regenerativa cai forte vs semana de carga anterior.
+    const volumes = draft.weekPlans!.map((w) => w.volumeKm);
+    expect(draft.weekPlans![3].phase).toBe("Recuperação");
+    expect(volumes[3]).toBeLessThanOrEqual(volumes[2] * 0.75);
+    // Pico de meta curta ganha tiro curto de 500 m em Z5.
+    expect(draft.workouts.some((w) => w.description.includes("500 m em Z5"))).toBe(true);
+    // Longo continua baixo e sem aviso de prazo (4 meses é o da planilha).
+    const longs = draft.workouts.filter((w) => w.type === "longo");
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(8);
+    expect(draft.summary).not.toContain("Prazo curto");
+    expect(draft.summary).toContain("musculação/resistência de força");
+  });
+
+  it("iniciante meia em 6 meses já correndo 10 km: sem aviso, longo com teto próprio", () => {
+    const draft = generateGoalPlan({
+      student: { ...beginner, frequency: 4 as const }, goalKm: 21, months: 6,
+      startsOn: "2027-01-04", analysis: emptyAnalysis(), currentKm: 10,
+    });
+    expect(draft.weeks).toBe(24);
+    expect(draft.summary).not.toContain("Prazo curto");
+    expect(draft.summary).not.toContain("pressupõe já correr");
+    const longs = draft.workouts.filter((w) => w.type === "longo");
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(14);
+    // Meta longa não ganha tiro em Z5.
+    expect(draft.workouts.every((w) => !w.description.includes("500 m em Z5"))).toBe(true);
+  });
+
+  it("iniciante maratona em 3 meses correndo 10 km: avisa prazo de 6 meses e base de 21 km", () => {
+    const draft = generateGoalPlan({
+      student: { ...beginner, frequency: 4 as const }, goalKm: 42, months: 3,
+      startsOn: "2027-01-04", analysis: emptyAnalysis(), currentKm: 10,
+    });
+    expect(draft.summary).toContain("Prazo curto para a meta");
+    expect(draft.summary).toContain("leva 6 meses");
+    expect(draft.summary).toContain("pressupõe já correr 21 km");
+    expect(draft.status).toBe("rascunho");
+  });
+
+  it("iniciante 10 km em 2 meses: avisa que a planilha de base leva 6 meses", () => {
+    const draft = generateGoalPlan({
+      student: beginner, goalKm: 10, months: 2, startsOn: "2027-01-04",
+      analysis: emptyAnalysis(), currentKm: 5,
+    });
+    expect(draft.summary).toContain("Prazo curto para a meta");
+    expect(draft.summary).toContain("leva 6 meses");
+  });
+});
