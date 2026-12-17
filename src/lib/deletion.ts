@@ -32,6 +32,7 @@ export interface AlertLike {
   id: string;
   studentId?: string;
   studentName: string;
+  kind?: string;
 }
 
 /**
@@ -43,6 +44,33 @@ export function withoutStudentAlerts<T extends AlertLike>(alerts: T[], studentId
   return alerts.filter((alert) => {
     if (alert.studentId) return alert.studentId !== studentId;
     return normalizePersonName(alert.studentName) !== name;
+  });
+}
+
+/** Tipos de alerta que nascem do feedback/treino do aluno. */
+export const WORKOUT_ALERT_KINDS = ["feedback", "dor", "treino-perdido", "evolucao", "evolução"];
+
+/**
+ * Ao excluir todos os treinos de um aluno (mantendo o cadastro), somem os
+ * alertas nascidos do feedback dele — inclusive os montados na tela a
+ * partir do feedback (id "feedback-<workoutId>") — para não ficar aviso
+ * órfão. Mensagem, pagamento, atraso e novo aluno continuam.
+ */
+export function withoutStudentWorkoutAlerts<T extends AlertLike>(
+  alerts: T[],
+  studentId: string,
+  studentName: string,
+  workoutIds: string[],
+): T[] {
+  const name = normalizePersonName(studentName);
+  const feedbackAlertIds = new Set(workoutIds.map((id) => `feedback-${id}`));
+  return alerts.filter((alert) => {
+    if (feedbackAlertIds.has(alert.id)) return false;
+    const belongs = alert.studentId
+      ? alert.studentId === studentId
+      : normalizePersonName(alert.studentName) === name;
+    if (!belongs) return true;
+    return !(alert.kind && WORKOUT_ALERT_KINDS.includes(alert.kind));
   });
 }
 
@@ -68,15 +96,33 @@ export function alertDeletionTarget(alertId: string): AlertDeletionTarget {
  * yesplay-excluir-aluno.sql. Antes disso o PostgREST devolve erro de
  * função ausente (PGRST202/42883) e o app mostra aviso amigável.
  */
-export function isDeleteStudentFunctionMissing(
+function isRpcFunctionMissing(
   error: { code?: string; message?: string } | null | undefined,
+  functionName: string,
 ): boolean {
   if (!error) return false;
   if (error.code === "PGRST202" || error.code === "42883") return true;
   const message = (error.message || "").toLowerCase();
-  return message.includes("delete_student")
+  return message.includes(functionName)
     && (message.includes("does not exist")
       || message.includes("schema cache")
       || message.includes("could not find")
       || message.includes("not find"));
+}
+
+export function isDeleteStudentFunctionMissing(
+  error: { code?: string; message?: string } | null | undefined,
+): boolean {
+  return isRpcFunctionMissing(error, "delete_student");
+}
+
+/**
+ * A função delete_student_workouts só existe depois que o treinador
+ * executa o SQL yesplay-excluir-treinos-aluno.sql (migration 0016).
+ * Antes disso o app avisa e não finge que apagou.
+ */
+export function isDeleteStudentWorkoutsFunctionMissing(
+  error: { code?: string; message?: string } | null | undefined,
+): boolean {
+  return isRpcFunctionMissing(error, "delete_student_workouts");
 }

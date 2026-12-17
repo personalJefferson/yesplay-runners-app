@@ -51,8 +51,10 @@ import {
   alertDeletionTarget,
   deleteConfirmationMatches,
   isDeleteStudentFunctionMissing,
+  isDeleteStudentWorkoutsFunctionMissing,
   withoutStudent,
   withoutStudentAlerts,
+  withoutStudentWorkoutAlerts,
 } from "@/lib/deletion";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type EvolutionPeriod, type EvolutionRecord } from "@/lib/evolution";
@@ -647,6 +649,9 @@ export default function Home() {
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
   const [deleteConfirmName, setDeleteConfirmName] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteWorkoutsOpen, setDeleteWorkoutsOpen] = useState(false);
+  const [deleteWorkoutsConfirmName, setDeleteWorkoutsConfirmName] = useState("");
+  const [deleteWorkoutsBusy, setDeleteWorkoutsBusy] = useState(false);
   // Cobrança da mensalidade: ativa a partir da data configurada (padrão
   // janeiro de 2027) e vencimento no dia configurado (padrão 10). Antes do
   // início, ninguém é cobrado nem bloqueado por mensalidade.
@@ -1215,6 +1220,63 @@ export default function Home() {
       setError(caught instanceof Error ? caught.message : "Não consegui apagar.");
     } finally {
       setDeleteBusy(false);
+    }
+  }
+
+  // Excluir todos os treinos de um aluno mantendo o cadastro: abre a
+  // confirmação forte (digitar o nome inteiro) em Treinos do aluno.
+  function askDeleteStudentWorkouts() {
+    setDeleteWorkoutsOpen(true);
+    setDeleteWorkoutsConfirmName("");
+    setError("");
+    requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        document.getElementById("excluir-treinos-aluno")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        document.getElementById("excluir-treinos-aluno-nome")?.focus({ preventScroll: true });
+      }, 60);
+    });
+  }
+
+  async function deleteStudentWorkouts() {
+    const student = selectedStudent;
+    if (!student || deleteWorkoutsBusy) return;
+    if (!deleteConfirmationMatches(deleteWorkoutsConfirmName, student.name)) {
+      setError(`Para excluir os treinos, digite o nome inteiro do aluno: ${student.name}.`);
+      return;
+    }
+    setDeleteWorkoutsBusy(true);
+    setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+        const { error: deleteError } = await supabase.rpc("delete_student_workouts", { p_student_id: student.id });
+        if (deleteError) {
+          if (isDeleteStudentWorkoutsFunctionMissing(deleteError)) {
+            throw new Error("Excluir treinos ainda não ativado. Execute uma vez o SQL yesplay-excluir-treinos-aluno.sql no editor SQL do Supabase e tente de novo. Nada foi apagado.");
+          }
+          throw new Error(`Não consegui excluir os treinos: ${deleteError.message}`);
+        }
+      }
+      // Some da tela na hora: treinos, feedback/evolução/ranking e os
+      // alertas nascidos do feedback. Cadastro, zonas, ficha, mensagens,
+      // provas, pagamentos e conta continuam.
+      const workoutIds = workouts.filter((workout) => workout.studentId === student.id).map((workout) => workout.id);
+      setWorkouts((current) => withoutStudent(current, student.id));
+      setAlerts((current) => withoutStudentWorkoutAlerts(current, student.id, student.name, workoutIds));
+      setStudents((current) => current.map((item) => item.id === student.id
+        ? { ...item, planned: 0, completed: 0, adapted: 0, streak: 0, weeklyKm: [], paceHistory: [] }
+        : item));
+      if (draft?.studentId === student.id) setDraft(null);
+      setEditingWorkoutId(null);
+      setWorkoutFilter("todos");
+      setDeleteWorkoutsOpen(false);
+      setDeleteWorkoutsConfirmName("");
+      setNotice(`Treinos de ${student.name} excluídos (${workoutIds.length} treino${workoutIds.length === 1 ? "" : "s"}). O cadastro continua: crie os novos em Criação de treinos.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui excluir os treinos.");
+    } finally {
+      setDeleteWorkoutsBusy(false);
     }
   }
 
@@ -3144,7 +3206,7 @@ export default function Home() {
                 </p>
                 {students.length ? (
                   <label className="form">Aluno
-                    <select value={selectedStudent?.id || ""} onChange={(e) => { setSelectedStudentId(e.target.value); setEditingWorkoutId(null); }}>
+                    <select value={selectedStudent?.id || ""} onChange={(e) => { setSelectedStudentId(e.target.value); setEditingWorkoutId(null); setDeleteWorkoutsOpen(false); setDeleteWorkoutsConfirmName(""); }}>
                       {students.map((student) => (
                         <option key={student.id} value={student.id}>{student.name}</option>
                       ))}
@@ -3176,6 +3238,48 @@ export default function Home() {
                     </div>
                   );
                 })()}
+                {selectedStudent && workouts.some((workout) => workout.studentId === selectedStudent.id) && !deleteWorkoutsOpen && (
+                  <div className="actions" style={{ marginTop: 14 }}>
+                    <button className="btn small danger" disabled={deleteWorkoutsBusy} onClick={askDeleteStudentWorkouts}>
+                      Excluir todos os treinos
+                    </button>
+                  </div>
+                )}
+                {selectedStudent && deleteWorkoutsOpen && (
+                  <div className="notice error" id="excluir-treinos-aluno" role="alert" style={{ marginTop: 14 }}>
+                    <h3>Excluir todos os treinos de {selectedStudent.name}?</h3>
+                    <p>
+                      Apaga os ciclos, os treinos e o feedback dele — junto vão a evolução,
+                      o ranking e os alertas de feedback. <strong>Não tem volta.</strong>
+                    </p>
+                    <p>
+                      Continua tudo o resto: cadastro, zonas, ficha de saúde, mensagens,
+                      provas, pagamentos, convite e conta. Depois você cria os treinos
+                      novos em <strong>Criação de treinos</strong>.
+                    </p>
+                    <label className="form">Para confirmar, digite o nome inteiro do aluno
+                      <input
+                        id="excluir-treinos-aluno-nome"
+                        placeholder={selectedStudent.name}
+                        value={deleteWorkoutsConfirmName}
+                        onChange={(e) => setDeleteWorkoutsConfirmName(e.target.value)}
+                        autoComplete="off"
+                      />
+                    </label>
+                    <div className="actions" style={{ marginTop: 10 }}>
+                      <button
+                        className="btn danger"
+                        disabled={deleteWorkoutsBusy || !deleteConfirmationMatches(deleteWorkoutsConfirmName, selectedStudent.name)}
+                        onClick={() => void deleteStudentWorkouts()}
+                      >
+                        {deleteWorkoutsBusy ? "Excluindo..." : "Excluir todos os treinos para sempre"}
+                      </button>
+                      <button className="btn" disabled={deleteWorkoutsBusy} onClick={() => { setDeleteWorkoutsOpen(false); setDeleteWorkoutsConfirmName(""); }}>
+                        Cancelar, não excluir
+                      </button>
+                    </div>
+                  </div>
+                )}
               </article>
               {selectedStudent && (() => {
                 const allGroups = groupPublishedWorkouts(workouts, selectedStudent.id);

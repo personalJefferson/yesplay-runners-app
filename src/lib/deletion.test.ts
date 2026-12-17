@@ -3,9 +3,11 @@ import {
   alertDeletionTarget,
   deleteConfirmationMatches,
   isDeleteStudentFunctionMissing,
+  isDeleteStudentWorkoutsFunctionMissing,
   normalizePersonName,
   withoutStudent,
   withoutStudentAlerts,
+  withoutStudentWorkoutAlerts,
 } from "./deletion";
 
 describe("confirmação de exclusão pelo nome", () => {
@@ -72,5 +74,27 @@ describe("função delete_student ainda não criada", () => {
     expect(isDeleteStudentFunctionMissing({ code: "42501", message: "permission denied" })).toBe(false);
     expect(isDeleteStudentFunctionMissing({ message: "Somente o treinador pode excluir aluno." })).toBe(false);
     expect(isDeleteStudentFunctionMissing(null)).toBe(false);
+  });
+});
+
+describe("excluir todos os treinos mantendo o cadastro", () => {
+  it("some alertas de feedback do aluno e mantém mensagem, pagamento e novo aluno", () => {
+    const alerts = [
+      { id: "n1", studentId: "aluno-a", studentName: "Ana", kind: "feedback" },
+      { id: "n2", studentId: "aluno-a", studentName: "Ana", kind: "dor" },
+      { id: "n3", studentId: "aluno-a", studentName: "Ana", kind: "mensagem" },
+      { id: "n4", studentId: "aluno-a", studentName: "Ana", kind: "pagamento" },
+      { id: "n5", studentId: "aluno-a", studentName: "Ana", kind: "novo-aluno" },
+      { id: "feedback-w1", studentId: "aluno-a", studentName: "Ana", kind: "feedback" },
+      { id: "n6", studentId: "aluno-b", studentName: "Beto", kind: "feedback" },
+    ];
+    expect(withoutStudentWorkoutAlerts(alerts, "aluno-a", "Ana", ["w1"]).map((a) => a.id))
+      .toEqual(["n3", "n4", "n5", "n6"]);
+  });
+
+  it("reconhece a função delete_student_workouts ainda não criada", () => {
+    expect(isDeleteStudentWorkoutsFunctionMissing({ code: "PGRST202", message: "Could not find the function public.delete_student_workouts in the schema cache" })).toBe(true);
+    expect(isDeleteStudentWorkoutsFunctionMissing({ code: "42501", message: "permission denied" })).toBe(false);
+    expect(isDeleteStudentWorkoutsFunctionMissing(null)).toBe(false);
   });
 });
