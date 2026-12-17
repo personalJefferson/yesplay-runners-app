@@ -77,6 +77,7 @@ import {
   publishedWorkoutEditNoticeMessage,
   validatePublishedWorkoutEdit,
   type PublishedWorkoutEditInput,
+  type PublishedWorkoutFilter,
 } from "@/lib/publishedWorkouts";
 import {
   formatDistanceKm,
@@ -617,6 +618,7 @@ export default function Home() {
   const [editingRaceId, setEditingRaceId] = useState<string | null>(null);
   const [raceBusy, setRaceBusy] = useState(false);
   const [editingWorkoutId, setEditingWorkoutId] = useState<string | null>(null);
+  const [workoutFilter, setWorkoutFilter] = useState<PublishedWorkoutFilter>("todos");
   const [workoutEditForm, setWorkoutEditForm] = useState<PublishedWorkoutEditInput>({
     title: "", scheduledOn: "", distanceKm: "", description: "",
   });
@@ -2775,10 +2777,36 @@ export default function Home() {
                     </select>
                   </label>
                 ) : <p className="muted">Nenhum aluno cadastrado ainda. Cadastre em Alunos para ver os treinos aqui.</p>}
+                {selectedStudent && (() => {
+                  const own = workouts.filter((workout) => workout.studentId === selectedStudent.id);
+                  const count = (status: WorkoutStatus) => own.filter((workout) => workout.status === status).length;
+                  const options: { id: PublishedWorkoutFilter; label: string }[] = [
+                    { id: "todos", label: `Todos (${own.length})` },
+                    { id: "feitos", label: `Só feitos (${count("feito")})` },
+                    { id: "adaptados", label: `Adaptados (${count("adaptado")})` },
+                    { id: "nao-feitos", label: `Não feitos (${count("nao-feito")})` },
+                  ];
+                  return (
+                    <div className="actions" style={{ marginTop: 12 }} role="group" aria-label="Filtrar treinos do aluno">
+                      {options.map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          className={`btn small${workoutFilter === option.id ? " primary" : ""}`}
+                          aria-pressed={workoutFilter === option.id}
+                          onClick={() => { setWorkoutFilter(option.id); setEditingWorkoutId(null); }}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
               </article>
               {selectedStudent && (() => {
-                const groups = groupPublishedWorkouts(workouts, selectedStudent.id);
-                if (!groups.length) {
+                const allGroups = groupPublishedWorkouts(workouts, selectedStudent.id);
+                const groups = groupPublishedWorkouts(workouts, selectedStudent.id, workoutFilter);
+                if (!allGroups.length) {
                   return (
                     <article className="card">
                       <h3>Nenhum treino publicado para {selectedStudent.name} ainda</h3>
@@ -2793,11 +2821,32 @@ export default function Home() {
                     </article>
                   );
                 }
+                if (!groups.length) {
+                  const emptyLabel = workoutFilter === "feitos"
+                    ? "Nenhum treino feito ainda"
+                    : workoutFilter === "adaptados"
+                      ? "Nenhum treino adaptado ainda"
+                      : "Nenhum treino marcado como não feito";
+                  return (
+                    <article className="card">
+                      <h3>{emptyLabel}</h3>
+                      <p className="muted">
+                        {selectedStudent.name} ainda não registrou treino assim. Toque em <strong>Todos</strong> para
+                        ver a planilha inteira dele.
+                      </p>
+                      <div className="actions">
+                        <button className="btn blue" onClick={() => setWorkoutFilter("todos")}>Ver todos os treinos</button>
+                      </div>
+                    </article>
+                  );
+                }
                 return groups.map((group) => (
                   <article className="card" key={group.key}>
                     <h3>{group.title}</h3>
                     <p className="muted">
-                      {group.workouts.length} treino{group.workouts.length === 1 ? "" : "s"} publicado{group.workouts.length === 1 ? "" : "s"}
+                      {group.workouts.length} treino{group.workouts.length === 1 ? "" : "s"}{" "}
+                      {workoutFilter === "feitos" ? "feito" : workoutFilter === "adaptados" ? "adaptado" : workoutFilter === "nao-feitos" ? "não feito" : "publicado"}
+                      {group.workouts.length === 1 ? "" : "s"}
                       {group.startsOn ? ` · início em ${formatWorkoutDate(group.startsOn)}` : ""}
                     </p>
                     {group.weeks.map(({ week, workouts: weekWorkouts }) => (

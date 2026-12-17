@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Workout } from "./domain";
 import {
   applyPublishedWorkoutEdit,
+  filterPublishedWorkouts,
   formatWorkoutDate,
   groupPublishedWorkouts,
   publishedWorkoutEditNoticeMessage,
@@ -164,5 +165,53 @@ describe("aviso ao aluno ao editar treino publicado", () => {
       { title: "Fortalecimento", scheduledOn: "2026-12-18", distanceKm: 0 },
       today,
     )).toBe("Atualizei seu treino de 18/12: Fortalecimento. Confere em Minha semana antes de sair para correr.");
+  });
+});
+
+describe("filtro Só treinos feitos (Treinos do aluno)", () => {
+  const list = [
+    workout({ id: "feito-1", status: "feito", scheduledOn: "2026-12-14", feedback: "Foi bem" }),
+    workout({ id: "pendente-1", status: "pendente", scheduledOn: "2026-12-16" }),
+    workout({ id: "adaptado-1", status: "adaptado", scheduledOn: "2026-12-17" }),
+    workout({ id: "nao-feito-1", status: "nao-feito", scheduledOn: "2026-12-19" }),
+    workout({ id: "feito-2", status: "feito", scheduledOn: "2026-12-21", week: 2 }),
+  ];
+
+  it("todos mantém a lista inteira", () => {
+    expect(filterPublishedWorkouts(list, "todos").map((item) => item.id)).toEqual([
+      "feito-1", "pendente-1", "adaptado-1", "nao-feito-1", "feito-2",
+    ]);
+  });
+
+  it("só feitos mostra apenas os realizados, com feedback", () => {
+    const feitos = filterPublishedWorkouts(list, "feitos");
+    expect(feitos.map((item) => item.id)).toEqual(["feito-1", "feito-2"]);
+    expect(feitos[0].feedback).toBe("Foi bem");
+  });
+
+  it("adaptados e não feitos têm filtro próprio", () => {
+    expect(filterPublishedWorkouts(list, "adaptados").map((item) => item.id)).toEqual(["adaptado-1"]);
+    expect(filterPublishedWorkouts(list, "nao-feitos").map((item) => item.id)).toEqual(["nao-feito-1"]);
+  });
+
+  it("agrupamento com filtro some com semana/ciclo sem treino feito", () => {
+    const groups = groupPublishedWorkouts(
+      [
+        ...list,
+        workout({ id: "outro-aluno", studentId: "aluno-2", status: "feito" }),
+        workout({ id: "ciclo-velho", cycleId: "ciclo-nov", cycleStartsOn: "2026-11-02", status: "pendente", scheduledOn: "2026-11-02" }),
+      ],
+      "aluno-1",
+      "feitos",
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0].workouts.map((item) => item.id)).toEqual(["feito-1", "feito-2"]);
+    expect(groups[0].weeks.map((week) => week.week)).toEqual([1, 2]);
+  });
+
+  it("aluno sem nenhum feito fica com lista vazia (estado vazio da tela)", () => {
+    expect(groupPublishedWorkouts(list, "aluno-1", "feitos").length).toBeGreaterThan(0);
+    const semFeitos = list.map((item) => ({ ...item, status: "pendente" as const }));
+    expect(groupPublishedWorkouts(semFeitos, "aluno-1", "feitos")).toEqual([]);
   });
 });

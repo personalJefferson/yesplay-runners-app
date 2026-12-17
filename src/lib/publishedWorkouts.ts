@@ -58,6 +58,28 @@ export function publishedWorkoutsForStudent(workouts: Workout[], studentId: stri
   return sortWorkouts(workouts.filter((workout) => workout.studentId === studentId));
 }
 
+/**
+ * Filtro da tela Treinos do aluno (professor): olhar só o que o aluno
+ * já realizou, sem misturar com os pendentes do mês publicado.
+ * "feitos" é só status feito; adaptado tem filtro próprio.
+ */
+export type PublishedWorkoutFilter = "todos" | "feitos" | "adaptados" | "nao-feitos";
+
+const FILTER_STATUS: Record<Exclude<PublishedWorkoutFilter, "todos">, Workout["status"]> = {
+  feitos: "feito",
+  adaptados: "adaptado",
+  "nao-feitos": "nao-feito",
+};
+
+export function filterPublishedWorkouts(
+  workouts: Workout[],
+  filter: PublishedWorkoutFilter,
+): Workout[] {
+  if (filter === "todos") return workouts;
+  const status = FILTER_STATUS[filter];
+  return workouts.filter((workout) => workout.status === status);
+}
+
 export interface PublishedCycleGroup {
   /** cycle_id do banco, ou "sem-ciclo" para treino antigo/demonstração. */
   key: string;
@@ -73,8 +95,12 @@ export interface PublishedCycleGroup {
  * recente primeiro; treino sem ciclo conhecido cai num grupo próprio,
  * sem sumir da tela.
  */
-export function groupPublishedWorkouts(workouts: Workout[], studentId: string): PublishedCycleGroup[] {
-  const own = publishedWorkoutsForStudent(workouts, studentId);
+export function groupPublishedWorkouts(
+  workouts: Workout[],
+  studentId: string,
+  filter: PublishedWorkoutFilter = "todos",
+): PublishedCycleGroup[] {
+  const own = filterPublishedWorkouts(publishedWorkoutsForStudent(workouts, studentId), filter);
   const groups = new Map<string, PublishedCycleGroup>();
   for (const workout of own) {
     const key = workout.cycleId || "sem-ciclo";
