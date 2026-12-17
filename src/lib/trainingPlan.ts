@@ -76,6 +76,8 @@ export interface MonthWindowStats {
   weeklyKm: number;
   /** Pace médio ponderado pela distância (s/km), quando há pace. */
   avgPaceSeconds: number | null;
+  /** Melhor pace registrado na janela (s/km), quando há pace. */
+  bestPaceSeconds: number | null;
   biggestKm: number | null;
 }
 
@@ -139,6 +141,9 @@ function windowStats(workouts: Workout[], fromISO: string, toISO: string): Month
     totalKm: round1(totalKm),
     weeklyKm: round1((totalKm * 7) / 30),
     avgPaceSeconds: paceKm > 0 ? Math.round(paceWeighted / paceKm) : null,
+    bestPaceSeconds: registered.some((w) => w.actualPaceSeconds && w.actualPaceSeconds > 0)
+      ? Math.min(...registered.filter((w) => w.actualPaceSeconds && w.actualPaceSeconds > 0).map((w) => w.actualPaceSeconds!))
+      : null,
     biggestKm: registered.length ? round1(Math.max(...registered.map(kmOf))) : null,
   };
 }
@@ -220,23 +225,199 @@ export function analyzeLastMonth(
 }
 
 // ---------------------------------------------------------------------
+// Zonas ajustadas pela análise do mês
+// ---------------------------------------------------------------------
+
+export interface ZoneAdjustment {
+  zones: Student["zones"];
+  changed: boolean;
+  /** Segundos/km deslocados: positivo = zonas mais rápidas. */
+  shiftSeconds: number;
+  previousZ5: string;
+  newZ5: string;
+  label: string;
+}
+
+const ZONE_KEYS = ["Z1", "Z2", "Z3", "Z4", "Z5"] as const;
+
+function parseZonePaces(pace: string): number[] {
+  return [...String(pace ?? "").matchAll(/(\d{1,2})['':](\d{2})/g)]
+    .map((m) => Number(m[1]) * 60 + Number(m[2]))
+    .filter((value) => value >= 120 && value <= 900);
+}
+
+function formatPaceSeconds(total: number): string {
+  return `${Math.floor(total / 60)}'${String(Math.round(total % 60)).padStart(2, "0")}`;
+}
+
+const roundDownTo5 = (value: number) => Math.floor(value / 5) * 5;
+
+/**
+ * Recalcula as zonas a partir da evolução real do último mês
+ * (pedido de Jefferson: o pace de cada treino sai da zona do aluno e,
+ * conforme evolui, a análise do mês ajusta as zonas e os treinos do
+ * mês seguinte). Conservador: desloca metade da melhora observada no
+ * pace médio ponderado e no melhor treino, teto de 15 s/km por mês,
+ * arredondando para baixo a 5 s e mantendo o espaçamento entre zonas.
+ * Piorou muito, alivia só 5 s/km; sem evolução ou sem dados, mantém.
+ * No foco distância vale igual: ajusta pelo que ela realmente correu,
+ * sem transformar em cobrança de velocidade.
+ */
+export function adjustZonesFromMonth(
+  zones: Student["zones"],
+  analysis: LastMonthAnalysis,
+): ZoneAdjustment {
+  const previousZ5 = zones?.Z5?.pace?.trim() || "";
+  const unchanged = (label: string): ZoneAdjustment => ({
+    zones, changed: false, shiftSeconds: 0, previousZ5, newZ5: previousZ5, label,
+  });
+  const parsed = ZONE_KEYS.map((key) => parseZonePaces(zones?.[key]?.pace ?? ""));
+  if (parsed.some((paces) => !paces.length)) {
+    return unchanged("Zonas mantidas: ainda faltam zonas cadastradas para ajustar pela análise do mês.");
+  }
+  if (!analysis.sufficient || analysis.paceDeltaSeconds === null) {
+    return unchanged("Zonas mantidas: ainda não há feedback suficiente do último mês para ajustar as zonas sem inventar evolução.");
+  }
+  const bestDelta =
+    analysis.current.bestPaceSeconds !== null && analysis.previous.bestPaceSeconds !== null
+      ? analysis.previous.bestPaceSeconds - analysis.current.bestPaceSeconds
+      : null;
+  const observedDelta = bestDelta === null
+    ? analysis.paceDeltaSeconds
+    : Math.round((analysis.paceDeltaSeconds + bestDelta) / 2);
+  let shift = 0;
+  if (observedDelta > 0) shift = Math.min(15, roundDownTo5(observedDelta / 2));
+  else if (observedDelta <= -20) shift = -5;
+  if (shift === 0) {
+    return unchanged(
+      `Zonas mantidas: pace do último mês ${analysis.paceTrend ?? "estável"} ` +
+      `(${analysis.paceDeltaSeconds > 0 ? "-" : "+"}${Math.abs(analysis.paceDeltaSeconds)} s/km vs mês anterior), sem ajuste por enquanto.`,
+    );
+  }
+  const adjusted = { ...zones } as Student["zones"];
+  ZONE_KEYS.forEach((key, index) => {
+    const paces = parsed[index].map((pace) => Math.max(120, Math.round((pace - shift) / 5) * 5));
+    const prefix = String(zones[key].pace).trim().startsWith("≤") ? "≤" : "";
+    adjusted[key] = {
+      ...zones[key],
+      pace: prefix + paces.map(formatPaceSeconds).join("–"),
+    };
+  });
+  const newZ5 = adjusted.Z5.pace;
+  return {
+    zones: adjusted,
+    changed: true,
+    shiftSeconds: shift,
+    previousZ5,
+    newZ5,
+    label: shift > 0
+      ? `Zonas ajustadas pela análise do mês: Z5 de ${previousZ5} para ${newZ5} ` +
+        `(pace médio melhorou ${analysis.paceDeltaSeconds} s/km; ajuste conservador de ${shift} s/km, ` +
+        "mantendo o espaçamento entre as zonas). O rascunho já usa as zonas novas; " +
+        "ao aprovar e publicar, elas ficam gravadas no cadastro do aluno."
+      : `Zonas aliviadas pela análise do mês: Z5 de ${previousZ5} para ${newZ5} ` +
+        `(pace médio piorou ${Math.abs(analysis.paceDeltaSeconds)} s/km; alívio leve de 5 s/km, sem punir). ` +
+        "Ao aprovar e publicar, as zonas novas ficam gravadas no cadastro do aluno.",
+  };
+}
+
+/**
+ * Zonas que devem ser gravadas no cadastro: só na publicação do
+ * rascunho aprovado. Gerar o rascunho e não publicar não altera nada.
+ */
+export function zonesToSaveOnPublish(draft: CycleDraft): Student["zones"] | null {
+  return draft.status === "publicado" && draft.adjustedZones ? draft.adjustedZones : null;
+}
+
+// ---------------------------------------------------------------------
 // Meta, prazo e progressão
 // ---------------------------------------------------------------------
 
 export const GOAL_SHORTCUTS_KM = [3, 5, 10, 21, 42] as const;
 
-export function validateGoalInput(goalKmText: string, monthsText: string): {
+/**
+ * Foco da preparação (pedido de Jefferson em 2026-12-16): há aluno que
+ * não liga para pace e quer só correr e evoluir nas distâncias — ex.:
+ * aluna que hoje corre 15 km no pace 6'00 (outra no pace 7'00) e quer
+ * os primeiros 21 km em junho. No foco distância, a progressão do
+ * longo e do volume manda e o treino forte fica controlado em Z2/Z3,
+ * sem intervalado pesado; no foco pace, vale a qualidade nas zonas
+ * como antes (avançado de prova curta rápida continua rápido).
+ */
+export type GoalFocus = "distancia" | "pace";
+
+export const GOAL_FOCUS_LABEL: Record<GoalFocus, string> = {
+  distancia: "Evoluir na distância",
+  pace: "Melhorar o pace",
+};
+
+const MONTH_NAMES = [
+  "janeiro", "fevereiro", "março", "abril", "maio", "junho",
+  "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+];
+
+/** "2027-06" ou "2027-06-15" -> "junho de 2027". */
+export function formatGoalDateLabel(goalDate: string): string {
+  const match = String(goalDate ?? "").match(/^(\d{4})-(\d{2})/);
+  if (!match) return goalDate;
+  const month = MONTH_NAMES[Number(match[2]) - 1];
+  return month ? `${month} de ${match[1]}` : goalDate;
+}
+
+/**
+ * Meses de preparação a partir da data da meta (mês/ano ou data).
+ * Dezembro/2026 -> junho/2027 são ~6 meses (24 semanas). Retorna null
+ * quando a data é inválida, já passou ou passa de 12 meses.
+ */
+export function monthsFromGoalDate(startsOn: string, goalDateText: string): number | null {
+  const start = parseISO(startsOn);
+  const text = String(goalDateText ?? "").trim();
+  const match = text.match(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/);
+  if (!start || !match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = match[3] ? Number(match[3]) : 15;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const target = new Date(year, month - 1, day, 12);
+  if (target.getTime() < start.getTime() && !(year === start.getFullYear() && month === start.getMonth() + 1)) {
+    return null;
+  }
+  const calendarMonths = (year - start.getFullYear()) * 12 + (month - (start.getMonth() + 1));
+  const byDays = Math.round((target.getTime() - start.getTime()) / (30.44 * DAY_MS));
+  const months = Math.max(1, calendarMonths, byDays);
+  return months <= 12 ? months : null;
+}
+
+export function validateGoalInput(
+  goalKmText: string,
+  monthsText: string,
+  goalDateText?: string,
+  startsOn?: string,
+): {
   goalKm?: number;
   months?: number;
+  goalDate?: string;
+  /** True quando o prazo veio da data da meta (ela manda nos meses). */
+  monthsFromDate?: boolean;
   error?: string;
 } {
   const goalKm = parseDecimalInput(goalKmText);
   if (goalKm === null || !Number.isFinite(goalKm) || goalKm < 3 || goalKm > 100) {
     return { error: "Meta inválida: informe em km, por exemplo 5, 10, 21 ou 42 (aceita vírgula, ex.: 21,1)." };
   }
+  const goalDate = String(goalDateText ?? "").trim();
+  if (goalDate) {
+    // Data da meta preenchida manda no prazo: os meses são calculados
+    // dela e o campo de meses é ignorado, para os dois não brigarem.
+    const months = monthsFromGoalDate(startsOn || toISODate(new Date()), goalDate);
+    if (months === null) {
+      return { error: "Data da meta inválida: escolha um mês/ano daqui para frente, em até 12 meses (ex.: junho de 2027)." };
+    }
+    return { goalKm: Math.round(goalKm * 10) / 10, months, goalDate, monthsFromDate: true };
+  }
   const months = Number(String(monthsText ?? "").trim().replace(",", "."));
   if (!Number.isInteger(months) || months < 1 || months > 12) {
-    return { error: "Preparação inválida: informe quantos meses, de 1 a 12." };
+    return { error: "Preparação inválida: informe quantos meses, de 1 a 12, ou a data da meta." };
   }
   return { goalKm: Math.round(goalKm * 10) / 10, months };
 }
@@ -268,25 +449,41 @@ export function planGoalWeeks(input: {
   level?: Student["level"];
   /** Maior distância que o aluno corre hoje (km). */
   currentKm?: number | null;
+  /** Foco distância: subida mais gradual do volume e do longo. */
+  focus?: GoalFocus;
 }): { weeks: GoalWeekPlan[]; baseWeeklyKm: number; peakWeeklyKm: number; longCapKm: number; shortDeadline: boolean; initialLongKm: number; currentKm: number | null } {
   const totalWeeks = input.months * 4;
   const monday = mondayISOOf(input.startsOn);
   const level = input.level ?? "avançado";
+  const focus = input.focus ?? "pace";
   const caps = trainingCaps(level, input.frequency, input.goalKm);
+  if (focus === "distancia" && level === "intermediário" && input.goalKm >= 21) {
+    // Intermediária que já corre 15 km rumo aos primeiros 21 km: o pico
+    // do longo chega a ~18,5 km, como no teto geral da meta.
+    caps.longCapKm = Math.max(caps.longCapKm, Math.min(longRunCapKm(input.goalKm), 19));
+  }
   // Base ancorada na média do mês, mas nunca acima do teto do
   // nível/meta — nem quando o volume planejado publicado veio alto
   // (ex.: longo de 15 km já publicado para iniciante de meta 5 km).
   // Sem feedback, o padrão é o do nível (iniciante começa baixo).
   const neverRan = input.currentKm === 0;
-  const base = neverRan
+  const currentKmEarly = input.currentKm && input.currentKm > 0 ? input.currentKm : null;
+  let base = neverRan
     ? input.frequency * 2.2
     : input.baseWeeklyKm && input.baseWeeklyKm > 0
       ? clamp(input.baseWeeklyKm, 6, caps.weeklyCapKm)
       : caps.baseWeeklyKm;
+  if (currentKmEarly && !neverRan) {
+    // Quem já corre 15 km no longo não tem semana de 18 km: a base
+    // comporta o longo atual mais as outras sessões, sem pular volume.
+    base = Math.max(base, Math.min(caps.weeklyCapKm, currentKmEarly * 1.6));
+  }
   const freqFactor = input.frequency === 3 ? 0.85 : input.frequency === 5 ? 1.08 : 1;
   const desiredPeak = Math.min(
     caps.weeklyCapKm,
-    Math.max(clamp(input.goalKm * 1.55, 22, 72) * freqFactor, base * 1.05),
+    focus === "distancia"
+      ? Math.max(clamp(input.goalKm * 1.6, 22, 72) * freqFactor, base * 1.12)
+      : Math.max(clamp(input.goalKm * 1.55, 22, 72) * freqFactor, base * 1.05),
   );
   const longCap = caps.longCapKm;
   const taperWeeks = totalWeeks >= 12 ? 2 : 1;
@@ -298,15 +495,35 @@ export function planGoalWeeks(input: {
   // 3–5 km mesmo se a média/base vier alta; sobe no máximo 0,5 km/semana.
   // "Hoje corre até X km" manda no longo inicial: quem faz só 3 km
   // começa com longo de ~3 km. Iniciante sem esse dado: padrão 3 km.
-  const currentKm = input.currentKm && input.currentKm > 0 ? input.currentKm : null;
+  const currentKm = currentKmEarly;
   const longCeilingStart = neverRan ? 2 : currentKm ?? (level === "iniciante" ? 3 : Infinity);
-  let loadLong = clamp(
-    Math.min(base * 0.38, caps.longStartKm + (level === "avançado" ? 2 : 1), longCeilingStart),
-    2,
-    longCap,
-  );
+  // Longo inicial ancorado no que o aluno já corre: hoje 15 km -> longo
+  // inicial de ~15 km (não recomeça baixo nem pula); hoje 3 km -> 3 km.
+  // Sem esse dado, vale o padrão do nível/meta.
+  let loadLong = neverRan
+    ? 2
+    : currentKm
+      ? clamp(Math.min(currentKm, longCap), 2, longCap)
+      : clamp(
+          Math.min(base * 0.38, caps.longStartKm + (level === "avançado" ? 2 : 1), longCeilingStart),
+          2,
+          longCap,
+        );
+  const initialLoadLong = loadLong;
   const longStepCap = level === "iniciante" ? 0.5 : 1.5;
-  const growthRate = level === "iniciante" ? 1.05 : level === "intermediário" ? 1.06 : 1.065;
+  // O longo sobe espalhado pelo período até o teto (15 -> 18,5 km em
+  // ~6 meses é subida gradual), sem passar do passo seguro da semana.
+  const taperWeekCount = totalWeeks >= 12 ? 2 : 1;
+  const loadWeekTotal = totalWeeks - taperWeekCount;
+  const recoveryWeekCount = Math.floor((loadWeekTotal - 1) / 4);
+  const incrementCount = Math.max(1, loadWeekTotal - 1 - recoveryWeekCount);
+  const longIncrement = Math.min(
+    longStepCap,
+    Math.max(0.15, (longCap - initialLoadLong) / incrementCount),
+  );
+  const growthRate = focus === "distancia"
+    ? level === "iniciante" ? 1.03 : level === "intermediário" ? 1.03 : 1.035
+    : level === "iniciante" ? 1.05 : level === "intermediário" ? 1.06 : 1.065;
   let peak = base;
   for (let week = 1; week <= totalWeeks; week += 1) {
     const taper = week > loadWeeks;
@@ -326,7 +543,9 @@ export function planGoalWeeks(input: {
     } else {
       if (week > 1) {
         loadVolume = Math.min(desiredPeak, loadVolume * growthRate);
-        loadLong = Math.min(longCap, loadLong * 1.07, loadLong + longStepCap);
+        loadLong = focus === "distancia"
+          ? Math.min(longCap, loadLong + longIncrement)
+          : Math.min(longCap, loadLong * 1.07, loadLong + longStepCap);
       }
       volume = loadVolume;
       longKm = loadLong;
@@ -356,8 +575,9 @@ export function planGoalWeeks(input: {
   const reachablePeak = base * Math.pow(growthRate, Math.max(0, loadWeeks - 1));
   const reachableLong = Math.min(
     longCap,
-    clamp(Math.min(base * 0.38, caps.longStartKm + (level === "avançado" ? 2 : 1), longCeilingStart), 2, longCap) *
-      Math.pow(1.07, Math.max(0, loadWeeks - 1)),
+    focus === "distancia"
+      ? initialLoadLong + longIncrement * incrementCount
+      : initialLoadLong * Math.pow(1.07, Math.max(0, loadWeeks - 1)),
   );
   const shortDeadline =
     reachablePeak < desiredPeak * 0.92 || reachableLong < longCap * 0.9;
@@ -393,11 +613,23 @@ export function generateGoalPlan(input: {
   race?: StudentRace | null;
   /** Maior distância atual (km); sem preencher, usa o maior treino do mês. */
   currentKm?: number | null;
+  /** Foco da preparação; padrão "pace" (comportamento anterior). */
+  focus?: GoalFocus;
+  /** Data da meta (aaaa-mm ou aaaa-mm-dd), quando Jefferson informou. */
+  goalDate?: string;
 }): CycleDraft {
   const { student, goalKm, months, analysis } = input;
-  const z = student.zones;
+  const focus = input.focus ?? "pace";
+  const distanceFocus = focus === "distancia";
+  // Pace de cada treino sai das zonas do aluno, já ajustadas pela
+  // análise do último mês (sem mutar o cadastro: só grava ao publicar).
+  const zoneAdjustment = adjustZonesFromMonth(student.zones, analysis);
+  const z = zoneAdjustment.zones;
   const monday = mondayISOOf(input.startsOn);
   const caps = trainingCaps(student.level, student.frequency, goalKm);
+  if (distanceFocus && student.level === "intermediário" && goalKm >= 21) {
+    caps.longCapKm = Math.max(caps.longCapKm, Math.min(longRunCapKm(goalKm), 19));
+  }
   const neverRan = input.currentKm === 0;
   const currentKm = neverRan
     ? 0
@@ -412,7 +644,7 @@ export function generateGoalPlan(input: {
   const plan = planGoalWeeks({
     goalKm, months, frequency: student.frequency,
     baseWeeklyKm: analysis.baseWeeklyKm, startsOn: monday, level: student.level,
-    currentKm,
+    currentKm, focus,
   });
   const totalWeeks = plan.weeks.length;
   const endISO = plan.weeks[totalWeeks - 1].endsOn;
@@ -462,6 +694,46 @@ export function generateGoalPlan(input: {
     }),
   ];
 
+  // Foco distância: qualidade controlada em Z2/Z3, sem intervalado
+  // pesado nem forçar zona alta — quem manda é a progressão do longo
+  // e do volume, no pace que a aluna já corre (6'00, 7'00, tanto faz).
+  const distanceStrongRotation = [
+    (km: number) => ({
+      title: "Progressivo controlado", type: "progressivo",
+      description: strongWorkout(z, `${formatKmBR(km)} km progressivos e controlados: começo em Z2${zp(z, "Z2")} e fechamento em Z3${zp(z, "Z3")}, sem forçar o ritmo. O foco é evoluir na distância.`),
+    }),
+    (km: number) => ({
+      title: "Fartlek leve", type: "fartlek",
+      description: strongWorkout(z, `${clamp(Math.round(km - 2.4), 3, 10)}x (3' em Z3${zp(z, "Z3")} / 2' leve em Z2${zp(z, "Z2")}), tudo controlado, sem sprint.`),
+    }),
+    (km: number) => ({
+      title: "Rodagem ritmada leve", type: "ritmado",
+      description: strongWorkout(z, `${formatKmBR(km)} km contínuos entre Z2 e Z3${zpRange(z, "Z2", "Z3")}, ritmo confortável do começo ao fim.`),
+    }),
+    (km: number) => ({
+      title: "Lombas leves", type: "lombas",
+      description: strongWorkout(z, `${student.level === "iniciante" ? 5 : 8}x lomba de 250 m em esforço controlado Z3${zp(z, "Z3")} com [descida caminhando ou em trote leve em Z1${zp(z, "Z1")}] + rodagem em Z2${zp(z, "Z2")}.`),
+    }),
+  ];
+  const distanceRhythmRotation = [
+    (km: number) => ({
+      title: "Ritmado confortável", type: "ritmado",
+      description: strongWorkout(z, `${formatKmBR(km)} km contínuos em Z2/Z3${zpRange(z, "Z2", "Z3")}, no ritmo que dá para sustentar rumo à meta de ${formatDistanceKm(goalKm)} km.`),
+    }),
+    (km: number) => ({
+      title: "Progressivo de distância", type: "progressivo",
+      description: strongWorkout(z, `${formatKmBR(km)} km: começo em Z2${zp(z, "Z2")} e segunda metade em Z3${zp(z, "Z3")}, sem acelerar além do confortável.`),
+    }),
+    (km: number) => ({
+      title: "Blocos em Z3", type: "ritmado",
+      description: strongWorkout(z, `3x${formatKmBR(Math.max(2, km / 3 - 0.5))} km em Z3${zp(z, "Z3")} com [2' de trote leve em Z1${zp(z, "Z1")}], esforço controlado.`),
+    }),
+    (km: number) => ({
+      title: "Rodagem longa da semana", type: "rodagem-leve",
+      description: `${formatKmBR(km)} km em Z2${zp(z, "Z2")} + mobilidade. Volume confortável para sustentar a evolução na distância.`,
+    }),
+  ];
+
   const workouts: Workout[] = [];
   for (const weekPlan of plan.weeks) {
     const { week } = weekPlan;
@@ -474,8 +746,12 @@ export function generateGoalPlan(input: {
     // Sessão nenhuma passa do teto do nível/meta (forte, ritmo e leve).
     const share = (fraction: number, cap = caps.strongCapKm) =>
       clamp(roundHalf(nonLong * fraction), 2.5, cap);
-    const strong = strongRotation[(week - 1) % strongRotation.length];
-    const rhythm = rhythmRotation[(week - 1) % rhythmRotation.length];
+    const strong = distanceFocus
+      ? distanceStrongRotation[(week - 1) % distanceStrongRotation.length]
+      : strongRotation[(week - 1) % strongRotation.length];
+    const rhythm = distanceFocus
+      ? distanceRhythmRotation[(week - 1) % distanceRhythmRotation.length]
+      : rhythmRotation[(week - 1) % rhythmRotation.length];
     const lightKm = Math.min(weekPlan.recovery || weekPlan.taper ? 5 : 8, caps.easyCapKm);
 
     const easy = (weekday: string, km: number, title = "Rodagem leve") =>
@@ -491,7 +767,9 @@ export function generateGoalPlan(input: {
         "longo",
         weekPlan.recovery || weekPlan.taper
           ? `1 km Z1${zp(z, "Z1")} + ${formatKmBR(Math.max(1, weekPlan.longKm - 1))} km Z2${zp(z, "Z2")}. Todo confortável.`
-          : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} e fechamento em Z4${zp(z, "Z4")} = ${formatKmBR(weekPlan.longKm)} km, rumo à meta de ${formatDistanceKm(goalKm)} km.`,
+          : distanceFocus
+            ? `1 km Z1${zp(z, "Z1")} + restante em Z2${zp(z, "Z2")}, com fechamento controlado em Z3${zp(z, "Z3")} se estiver bem = ${formatKmBR(weekPlan.longKm)} km, rumo à meta de ${formatDistanceKm(goalKm)} km. Sem se preocupar com o pace: completar a distância é o objetivo.`
+            : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} e fechamento em Z4${zp(z, "Z4")} = ${formatKmBR(weekPlan.longKm)} km, rumo à meta de ${formatDistanceKm(goalKm)} km.`,
         weekPlan.longKm, dateOf("Sábado"));
 
     if (finalWeek) {
@@ -517,7 +795,9 @@ export function generateGoalPlan(input: {
           `Bloco 3 · Treino alvo: ${raceInPeriod ? `PROVA ${race!.name} — ` : ""}${formatDistanceKm(goalKm)} km` +
             `${raceInPeriod && race!.location ? ` em ${race!.location}` : ""}` +
             `${raceInPeriod && race!.goalTime ? `, tempo alvo ${race!.goalTime}${goalPace ? ` (${goalPace})` : ""}` : ""}. ` +
-            "Largar controlado, guardar energia para a segunda metade e fechar forte.",
+            (distanceFocus
+              ? "Largar controlado e completar a distância no seu ritmo, sem se preocupar com o pace: chegar é a meta."
+              : "Largar controlado, guardar energia para a segunda metade e fechar forte."),
           `Bloco 4 · Desaquecimento: caminhada e trote bem leve em Z1${zp(z, "Z1")} por 10 minutos, hidratar e se alimentar.`,
         ].join("\n"),
         goalKm, dateOf("Sábado")));
@@ -529,7 +809,9 @@ export function generateGoalPlan(input: {
       workouts.push(weekPlan.recovery
         ? strongDay("Segunda", strongKm, {
             title: "Progressivo de recuperação", type: "progressivo",
-            description: strongWorkout(z, `${formatKmBR(strongKm)} km controlados em Z2${zp(z, "Z2")}, terminando em Z4${zp(z, "Z4")} sem forçar.`),
+            description: strongWorkout(z, distanceFocus
+              ? `${formatKmBR(strongKm)} km controlados em Z2${zp(z, "Z2")}, terminando em Z3${zp(z, "Z3")} sem forçar.`
+              : `${formatKmBR(strongKm)} km controlados em Z2${zp(z, "Z2")}, terminando em Z4${zp(z, "Z4")} sem forçar.`),
           })
         : strongDay("Segunda", strongKm, strong(strongKm)));
       workouts.push(easy("Quarta", share(0.47, caps.easyCapKm), weekPlan.recovery ? "Rodagem regenerativa" : "Rodagem leve"));
@@ -540,7 +822,9 @@ export function generateGoalPlan(input: {
       workouts.push(weekPlan.recovery
         ? strongDay("Terça", strongKm, {
             title: "Fartlek leve", type: "fartlek",
-            description: strongWorkout(z, `6x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z1${zp(z, "Z1")}).`),
+            description: strongWorkout(z, distanceFocus
+              ? `6x (2' em Z3${zp(z, "Z3")} / 2' leve em Z1${zp(z, "Z1")}), tudo controlado.`
+              : `6x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z1${zp(z, "Z1")}).`),
           })
         : strongDay("Terça", strongKm, strong(strongKm)));
       if (student.frequency === 5) {
@@ -631,10 +915,23 @@ export function generateGoalPlan(input: {
     startsOn: monday,
     goalKm,
     goalMonths: months,
+    goalFocus: focus,
+    goalDate: input.goalDate || undefined,
+    adjustedZones: zoneAdjustment.changed ? zoneAdjustment.zones : undefined,
+    zoneAdjustmentLabel: zoneAdjustment.label,
     weekPlans: plan.weeks.map(({ week, phase, startsOn, endsOn, volumeKm }) =>
       ({ week, phase, startsOn, endsOn, volumeKm })),
     summary:
       `${analysis.summaryLine} ` +
+      (distanceFocus
+        ? "Foco: evoluir na distância, não no pace — a progressão do longo e do volume manda, " +
+          "o treino forte fica controlado em Z2/Z3, sem intervalado pesado, e o ritmo é o que a aluna já corre. "
+        : "Foco: melhorar o pace, com treino de qualidade nas zonas. ") +
+      (input.goalDate
+        ? `Data da meta: ${formatGoalDateLabel(input.goalDate)} — a data manda no prazo ` +
+          `(~${months} ${months === 1 ? "mês" : "meses"}, ${totalWeeks} semanas de preparação). `
+        : "") +
+      `${zoneAdjustment.label} ` +
       `Meta de ${formatDistanceKm(goalKm)} km em ${months} ${months === 1 ? "mês" : "meses"} ` +
       `(${totalWeeks} semanas, de ${formatRaceDate(monday)} a ${formatRaceDate(endISO)}), ` +
       `modelo de ${student.frequency} dias/semana. Fases: ${phasesLine}. ` +

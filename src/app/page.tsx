@@ -97,12 +97,17 @@ import {
   type StudentRace,
 } from "@/lib/races";
 import {
+  adjustZonesFromMonth,
   analyzeLastMonth,
+  formatGoalDateLabel,
   formatKmBR,
   generateGoalPlan,
+  GOAL_FOCUS_LABEL,
   GOAL_SHORTCUTS_KM,
   monthsUntilRace,
   validateGoalInput,
+  zonesToSaveOnPublish,
+  type GoalFocus,
 } from "@/lib/trainingPlan";
 
 type Role = "coach" | "student" | "blocked" | null;
@@ -652,6 +657,10 @@ export default function Home() {
   const [goalKmText, setGoalKmText] = useState("");
   const [goalMonthsText, setGoalMonthsText] = useState("");
   const [goalStartDate, setGoalStartDate] = useState("");
+  // Foco da preparação e data da meta (mês/ano): aluno que não liga
+  // para pace evolui na distância; data preenchida manda no prazo.
+  const [goalFocus, setGoalFocus] = useState<GoalFocus>("distancia");
+  const [goalDateText, setGoalDateText] = useState("");
   const [goalPrefillKey, setGoalPrefillKey] = useState("");
   // Nível usado nesta criação: vem do cadastro, trocável aqui sem
   // apagar o cadastro. "Hoje corre até" pré-preenche pelo maior
@@ -701,7 +710,15 @@ export default function Home() {
     () => (selectedStudent ? analyzeLastMonth(workouts, selectedStudent.id, todayISO) : null),
     [workouts, selectedStudent, todayISO],
   );
-  const goalInput = validateGoalInput(goalKmText, goalMonthsText);
+  const goalInput = validateGoalInput(goalKmText, goalMonthsText, goalDateText, goalStartDate || todayISO);
+  // Zonas recalculadas pela análise do último mês: o rascunho já usa as
+  // novas, mas o cadastro só muda quando Jefferson aprova e publica.
+  const selectedZoneAdjustment = useMemo(
+    () => (selectedStudent && selectedMonthAnalysis
+      ? adjustZonesFromMonth(selectedStudent.zones, selectedMonthAnalysis)
+      : null),
+    [selectedStudent, selectedMonthAnalysis],
+  );
   const goalWeeks = goalInput.months ? goalInput.months * 4 : null;
   const selectedCreationLevel: Student["level"] =
     creationLevel && selectedStudent && creationLevel.studentId === selectedStudent.id
@@ -725,9 +742,11 @@ export default function Home() {
     if (selectedTargetRace) {
       setGoalKmText(String(selectedTargetRace.distanceKm).replace(".", ","));
       setGoalMonthsText(String(monthsUntilRace(selectedTargetRace.raceDate, todayInSaoPaulo())));
+      setGoalDateText(selectedTargetRace.raceDate.slice(0, 7));
     } else {
       setGoalKmText("");
       setGoalMonthsText("");
+      setGoalDateText("");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedStudent?.id, selectedTargetRace?.id]);
@@ -1759,7 +1778,7 @@ export default function Home() {
     // Com meta e prazo preenchidos, gera o período inteiro em cima da
     // média do último mês (regras do método, aqui no app; a ficha de
     // saúde não sai daqui). Sem meta, o ciclo de 4–5 semanas como antes.
-    if (goalKmText.trim() || goalMonthsText.trim()) {
+    if (goalKmText.trim() || goalMonthsText.trim() || goalDateText.trim()) {
       if (!goalInput.goalKm || !goalInput.months || !selectedMonthAnalysis) {
         setError(goalInput.error || "Confira a meta e os meses de preparação.");
         return;
@@ -1774,9 +1793,13 @@ export default function Home() {
         analysis: selectedMonthAnalysis,
         race: selectedTargetRace,
         currentKm: currentKmValue,
+        focus: goalFocus,
+        goalDate: goalInput.goalDate,
       }));
       setNotice(
-        `Rascunho do período gerado: meta de ${formatDistanceKm(goalInput.goalKm)} km em ${goalInput.months} ${goalInput.months === 1 ? "mês" : "meses"} ` +
+        `Rascunho do período gerado: meta de ${formatDistanceKm(goalInput.goalKm)} km` +
+        `${goalInput.goalDate ? ` em ${formatGoalDateLabel(goalInput.goalDate)}` : ""} ` +
+        `(${GOAL_FOCUS_LABEL[goalFocus].toLowerCase()}) em ${goalInput.months} ${goalInput.months === 1 ? "mês" : "meses"} ` +
         `(${goalInput.months * 4} semanas). Confira semana a semana, ajuste o que precisar e aprove para publicar. ` +
         "Para o aluno continua aparecendo só a semana atual.",
       );
@@ -1784,6 +1807,17 @@ export default function Home() {
     }
     setBusy(true);
     setError("");
+    const studentWithAdjustedZones: Student = selectedZoneAdjustment?.changed
+      ? { ...creationStudent, zones: selectedZoneAdjustment.zones }
+      : creationStudent;
+    const withZoneAdjustment = (draft: CycleDraft): CycleDraft => selectedZoneAdjustment?.changed
+      ? {
+          ...draft,
+          adjustedZones: selectedZoneAdjustment.zones,
+          zoneAdjustmentLabel: selectedZoneAdjustment.label,
+          summary: `${draft.summary} ${selectedZoneAdjustment.label}`,
+        }
+      : draft;
     try {
       const recentFeedback = workouts
         .filter((workout) => workout.studentId === selectedStudent.id && workout.feedback)
@@ -1794,7 +1828,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         // Ficha de saúde não sai do app: o aviso ao treinador é local, na tela do rascunho.
         body: JSON.stringify({
-          student: { ...creationStudent, injuryHistory: undefined, healthConditions: undefined, weightKg: undefined, heightCm: undefined, bodyFatPercent: undefined, cpf: undefined },
+          student: { ...studentWithAdjustedZones, injuryHistory: undefined, healthConditions: undefined, weightKg: undefined, heightCm: undefined, bodyFatPercent: undefined, cpf: undefined },
           feedbackNote: recentFeedback || undefined,
           race: selectedTargetRace || undefined,
           currentKm: currentKmValue || undefined,
@@ -1802,11 +1836,11 @@ export default function Home() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Não foi possível gerar o rascunho.");
-      setDraft(data.draft);
+      setDraft(withZoneAdjustment(data.draft));
       setNotice(data.configured ? "Rascunho revisado pela IA. Confira e aprove antes de publicar." : "Rascunho gerado pelas regras do método YesPlay. Confira e aprove antes de publicar.");
       if (data.warning) setError(data.warning);
     } catch (caught) {
-      setDraft(generateCycle({ student: creationStudent, race: selectedTargetRace, currentKm: currentKmValue }));
+      setDraft(withZoneAdjustment(generateCycle({ student: studentWithAdjustedZones, race: selectedTargetRace, currentKm: currentKmValue })));
       setError(caught instanceof Error ? caught.message : "IA indisponível; usei o gerador por regras.");
     } finally {
       setBusy(false);
@@ -1845,14 +1879,24 @@ export default function Home() {
     const localPublished = published.workouts.map((workout) => ({
       ...workout, cycleTitle, cycleStartsOn,
     }));
+    // Zonas ajustadas pela análise do mês só entram no cadastro agora,
+    // na publicação aprovada; rascunho descartado não altera nada.
+    const zonesToSave = zonesToSaveOnPublish(published);
     // Ciclos anteriores continuam na tela do treinador (Treinos do aluno);
     // publicar um ciclo novo não apaga o que já estava gerado.
     setWorkouts((current) => [...current, ...localPublished]);
     setStudents((current) => current.map((student) => student.id === selectedStudent.id
-      ? { ...student, planned: student.planned + adherenceCounts(published.workouts, todayInSaoPaulo()).planned }
+      ? {
+          ...student,
+          planned: student.planned + adherenceCounts(published.workouts, todayInSaoPaulo()).planned,
+          ...(zonesToSave ? { zones: zonesToSave } : {}),
+        }
       : student));
     setDraft(null);
-    setNotice(`Ciclo publicado para ${selectedStudent.name}. O aluno vê a semana atual em Minha semana; você revê e edita em Treinos do aluno.`);
+    setNotice(
+      `Ciclo publicado para ${selectedStudent.name}. O aluno vê a semana atual em Minha semana; você revê e edita em Treinos do aluno.` +
+      (zonesToSave ? ` Zonas novas gravadas no cadastro: Z5 ${zonesToSave.Z5.pace}.` : ""),
+    );
     if (configured) {
       const supabase = getSupabaseBrowserClient();
       const { data: auth } = await supabase!.auth.getUser();
@@ -1877,7 +1921,15 @@ export default function Home() {
           ).select("id, week_number, weekday, scheduled_on, title");
           if (workoutsError) {
             setError(`Ciclo salvo, mas treinos não salvaram: ${workoutsError.message}`);
-          } else if (inserted?.length) {
+          }
+          if (!workoutsError && zonesToSave) {
+            const { error: zonesError } = await supabase!.from("students")
+              .update({ zones: zonesToSave }).eq("id", selectedStudent.id);
+            if (zonesError) {
+              setError(`Ciclo publicado, mas as zonas novas não salvaram no cadastro: ${zonesError.message}`);
+            }
+          }
+          if (!workoutsError && inserted?.length) {
             // Troca os ids locais pelos ids reais do banco, para o treinador
             // já conseguir editar o treino publicado sem recarregar a página.
             const rows = [...inserted];
@@ -2755,7 +2807,11 @@ export default function Home() {
                       <li>{selectedStudent.goal?.trim() || goalInput.goalKm || selectedTargetRace ? "✅" : "⚠️"} Objetivo/meta: {selectedStudent.goal?.trim() || "não preenchido"}{goalInput.goalKm ? ` · meta de ${formatDistanceKm(goalInput.goalKm)} km` : ""}{selectedTargetRace ? ` · prova alvo ${selectedTargetRace.name}` : ""}</li>
                       <li>{currentKmValue !== null ? "✅" : "⚠️"} Hoje corre até: {neverRan || currentKmValue === 0 ? "nunca correu — começa corre/caminha em minutos/metros" : currentKmValue ? `${formatKmBR(currentKmValue)} km (longo inicial nasce nesse patamar ou abaixo)` : selectedCreationLevel === "iniciante" ? "não informado — iniciante começa conservador, longo de 3 km" : "não informado — preencha abaixo se souber"}</li>
                       <li>{selectedStudent.zones?.Z5?.pace && !["—", "-"].includes(selectedStudent.zones.Z5.pace.trim()) ? "✅" : "⚠️"} Zonas de pace (Z5): {selectedStudent.zones?.Z5?.pace && !["—", "-"].includes(selectedStudent.zones.Z5.pace.trim()) ? selectedStudent.zones.Z5.pace : "faltando — sem zonas, o treino sai só com a zona, sem pace inventado"}{selectedCreationLevel === "avançado" && goalInput.goalKm && goalInput.goalKm <= 10 && !(selectedStudent.zones?.Z5?.pace && !["—", "-"].includes(selectedStudent.zones.Z5.pace.trim())) ? " — para prova curta rápida, cadastre a Z5 dele para prescrever o pace" : ""}</li>
+                      {selectedZoneAdjustment && (
+                        <li>{selectedZoneAdjustment.changed ? "🔄" : "✅"} {selectedZoneAdjustment.label}</li>
+                      )}
                       <li>{selectedStudent.injuryHistory || selectedStudent.healthConditions || selectedStudent.weightKg || selectedStudent.heightCm || selectedStudent.bodyFatPercent ? "✅" : "⚠️"} Ficha de saúde: {selectedStudent.injuryHistory || selectedStudent.healthConditions ? "com lesão/saúde registrada (aviso acima)" : selectedStudent.weightKg || selectedStudent.heightCm || selectedStudent.bodyFatPercent ? "preenchida" : "vazia — o aluno preenche em Minha ficha de saúde"}</li>
+                      <li>✅ Foco: {GOAL_FOCUS_LABEL[goalFocus]}{goalFocus === "distancia" ? " — progressão do longo e do volume, treino forte controlado, sem se preocupar com o pace" : " — treino de qualidade nas zonas"}</li>
                       <li>{selectedMonthAnalysis?.sufficient ? "✅" : "⚠️"} Feedback do último mês: {selectedMonthAnalysis?.sufficient ? `média de ${formatKmBR(selectedMonthAnalysis.current.weeklyKm)} km/semana` : "ainda sem feedback suficiente — a base é o volume planejado ou o padrão do nível, sem evolução inventada"}</li>
                     </ul>
                     <div className="actions" style={{ marginTop: 8 }}>
@@ -2785,6 +2841,24 @@ export default function Home() {
                     </p>
                   </div>
                   <div>
+                    <p style={{ margin: "0 0 8px" }}><strong>Foco</strong></p>
+                    <div className="actions" role="group" aria-label="Foco da preparação">
+                      {(["distancia", "pace"] as const).map((focus) => (
+                        <button key={focus} type="button"
+                          className={`btn small${goalFocus === focus ? " primary" : ""}`}
+                          aria-pressed={goalFocus === focus}
+                          onClick={() => setGoalFocus(focus)}>
+                          {GOAL_FOCUS_LABEL[focus]}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="muted" style={{ margin: "8px 0 0" }}>
+                      {goalFocus === "distancia"
+                        ? "Para quem quer só correr e evoluir nas distâncias: o longo e o volume sobem aos poucos, o treino forte fica controlado em Z2/Z3 e o pace é o que o aluno já corre."
+                        : "Para quem quer baixar o tempo: treino de qualidade nas zonas, como no método de sempre."}
+                    </p>
+                  </div>
+                  <div>
                     <p style={{ margin: "0 0 8px" }}><strong>Meta do aluno</strong></p>
                     <div className="actions" role="group" aria-label="Atalhos de meta">
                       {GOAL_SHORTCUTS_KM.map((goal) => (
@@ -2804,7 +2878,12 @@ export default function Home() {
                     </label>
                     <label>Preparação (meses)
                       <input type="number" min={1} max={12} inputMode="numeric" placeholder="Ex.: 3" value={goalMonthsText}
+                        disabled={!!goalDateText}
                         onChange={(e) => setGoalMonthsText(e.target.value)} />
+                    </label>
+                    <label>Data da meta (mês/ano)
+                      <input type="month" value={goalDateText}
+                        onChange={(e) => setGoalDateText(e.target.value)} />
                     </label>
                     <label>Início da preparação
                       <input type="date" value={goalStartDate}
@@ -2832,14 +2911,19 @@ export default function Home() {
                   </div>
                   {goalWeeks && goalInput.goalKm ? (
                     <p className="muted">
-                      Gera <strong>{goalWeeks} semanas</strong> de treinos mirando {formatDistanceKm(goalInput.goalKm)} km,
+                      {goalInput.monthsFromDate && goalInput.goalDate
+                        ? <>A <strong>data da meta manda no prazo</strong>: {formatGoalDateLabel(goalInput.goalDate)} são
+                          {" "}~{goalInput.months} {goalInput.months === 1 ? "mês" : "meses"} de preparação. </>
+                        : null}
+                      Gera <strong>{goalWeeks} semanas</strong> de treinos mirando {formatDistanceKm(goalInput.goalKm)} km
+                      {" "}({GOAL_FOCUS_LABEL[goalFocus].toLowerCase()}),
                       com subida gradual, recuperação a cada 4ª semana e polimento no fim.
                       Você revisa e aprova o período inteiro; para o aluno continua aparecendo só a semana atual.
                     </p>
                   ) : (
                     <p className="muted">
-                      Preencha a meta e os meses para gerar o período inteiro. Deixando vazio,
-                      gera o ciclo de 4–5 semanas como antes.
+                      Preencha a meta e os meses — ou a data da meta, ex.: junho de 2027 — para gerar o período inteiro.
+                      Deixando vazio, gera o ciclo de 4–5 semanas como antes.
                     </p>
                   )}
                   <div className="actions">

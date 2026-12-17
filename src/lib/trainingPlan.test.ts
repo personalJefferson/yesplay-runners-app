@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { demoStudents, type Workout } from "./domain";
 import { visibleStudentWorkouts } from "./studentWeek";
 import {
+  adjustZonesFromMonth,
   analyzeLastMonth,
   generateGoalPlan,
   longRunCapKm,
   planGoalWeeks,
   validateGoalInput,
+  zonesToSaveOnPublish,
 } from "./trainingPlan";
 
 const TODAY = "2026-12-16";
@@ -344,5 +346,172 @@ describe("extremos: nunca correu e avançado de prova curta", () => {
     expect(Math.max(...longs.map((w) => w.distanceKm))).toBeGreaterThan(8);
     expect(draft.weekPlans![0].volumeKm).toBeGreaterThan(30);
     expect(draft.summary).toContain("nível avançado com meta de 3 km");
+  });
+});
+
+describe("foco distância e data da meta (15 km hoje -> 21 km em junho)", () => {
+  const zonesForPace = (base: string) =>
+    base === "6"
+      ? {
+          Z1: { pace: "7'00–6'30", use: "Aquecimento" },
+          Z2: { pace: "6'30–6'00", use: "Base" },
+          Z3: { pace: "6'00–5'40", use: "Moderado" },
+          Z4: { pace: "5'40–5'20", use: "Limiar" },
+          Z5: { pace: "5'20–5'00", use: "Velocidade" },
+        }
+      : {
+          Z1: { pace: "8'00–7'30", use: "Aquecimento" },
+          Z2: { pace: "7'30–7'00", use: "Base" },
+          Z3: { pace: "7'00–6'40", use: "Moderado" },
+          Z4: { pace: "6'40–6'20", use: "Limiar" },
+          Z5: { pace: "6'20–6'00", use: "Velocidade" },
+        };
+
+  const draftFor = (pace: string) =>
+    generateGoalPlan({
+      student: {
+        ...demoStudents[1], frequency: 4, level: "intermediário",
+        goal: "fazer os 21 km pela primeira vez", zones: zonesForPace(pace),
+      },
+      goalKm: 21, months: 6, startsOn: "2026-12-21",
+      analysis: { ...emptyAnalysis(), baseWeeklyKm: 32, baseSource: "feedback" },
+      currentKm: 15, focus: "distancia", goalDate: "2027-06",
+    });
+
+  it("data da meta manda no prazo: dezembro -> junho são ~6 meses", () => {
+    expect(validateGoalInput("21", "", "2027-06", "2026-12-21"))
+      .toEqual({ goalKm: 21, months: 6, goalDate: "2027-06", monthsFromDate: true });
+    // Mesmo com meses preenchido diferente, a data manda.
+    expect(validateGoalInput("21", "3", "2027-06", "2026-12-21").months).toBe(6);
+    expect(validateGoalInput("21", "", "2026-01", "2026-12-21").error).toBeTruthy();
+    expect(validateGoalInput("21", "6").months).toBe(6);
+  });
+
+  it("intermediária, hoje 15 km a 6'00, meta 21 km em junho: longo 15 -> pico 18–19 km", () => {
+    const draft = draftFor("6");
+    expect(draft.weeks).toBe(24);
+    expect(draft.goalFocus).toBe("distancia");
+    expect(draft.goalDate).toBe("2027-06");
+    const longs = draft.workouts.filter((w) => w.type === "longo");
+    // Longo inicial ancorado nos 15 km que ela já corre.
+    expect(longs[0].distanceKm).toBeGreaterThanOrEqual(14.5);
+    expect(longs[0].distanceKm).toBeLessThanOrEqual(15.5);
+    // Pico do longo entre 18 e 19 km, sem passar do teto.
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeGreaterThanOrEqual(18);
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(19);
+    // Subida gradual: nenhum salto grande de uma semana de carga para outra.
+    const loadLongs = longs.filter((w) => draft.weekPlans![w.week - 1].phase !== "Recuperação");
+    for (let i = 1; i < loadLongs.length; i += 1) {
+      expect(loadLongs[i].distanceKm - loadLongs[i - 1].distanceKm).toBeLessThanOrEqual(1);
+    }
+    // Recuperação a cada 4ª semana e polimento no fim.
+    expect(draft.weekPlans![3].phase).toBe("Recuperação");
+    expect(draft.weekPlans![23].phase).toBe("Polimento");
+    const volumes = draft.weekPlans!.map((w) => w.volumeKm);
+    expect(Math.max(...volumes)).toBeGreaterThan(volumes[0]);
+    // Última semana leve com os 21 km como treino alvo.
+    const final = draft.workouts.filter((w) => w.week === 24);
+    const goal = final.find((w) => w.distanceKm === 21);
+    expect(goal?.weekday).toBe("Sábado");
+    expect(final.filter((w) => w !== goal).every((w) => w.distanceKm <= 7)).toBe(true);
+    expect(draft.summary).toContain("Foco: evoluir na distância, não no pace");
+    expect(draft.summary).toContain("junho de 2027");
+    expect(draft.summary).toContain("hoje corre até 15 km → longo inicial de 15 km");
+  });
+
+  it("mesma aluna no pace 7'00: mesma lógica de distância, só o pace muda", () => {
+    const six = draftFor("6");
+    const seven = draftFor("7");
+    const longs = (d: ReturnType<typeof draftFor>) =>
+      d.workouts.filter((w) => w.type === "longo").map((w) => w.distanceKm);
+    expect(longs(seven)).toEqual(longs(six));
+    expect(seven.workouts.map((w) => w.distanceKm)).toEqual(six.workouts.map((w) => w.distanceKm));
+    // Zonas mais lentas aparecem, sem exigir velocidade dela.
+    expect(seven.workouts.some((w) => w.description.includes("7'30–7'00"))).toBe(true);
+    expect(seven.summary).toContain("Foco: evoluir na distância");
+  });
+
+  it("foco distância não gera intervalado pesado em Z5", () => {
+    const draft = draftFor("6");
+    expect(draft.workouts.every((w) => !w.description.includes("Z5"))).toBe(true);
+    expect(draft.workouts.every((w) => !/intervalado (forte|rápido)/i.test(w.title))).toBe(true);
+    // Qualidade controlada em Z2/Z3 continua existindo.
+    expect(draft.workouts.some((w) => w.description.includes("Z3"))).toBe(true);
+  });
+});
+
+describe("zonas ajustadas pela análise do mês", () => {
+  const zones = {
+    Z1: { pace: "7'00–6'30", use: "Aquecimento" },
+    Z2: { pace: "6'30–6'00", use: "Base" },
+    Z3: { pace: "6'00–5'40", use: "Moderado" },
+    Z4: { pace: "5'40–5'20", use: "Limiar" },
+    Z5: { pace: "5'20–5'00", use: "Velocidade" },
+  };
+  const monthWorkouts = (prevPace: number, currPace: number): Workout[] => [
+    ...["2026-10-20", "2026-10-27", "2026-11-03", "2026-11-10"].map((date) =>
+      workout({ scheduledOn: date, status: "feito", actualKm: 10, actualPaceSeconds: prevPace })),
+    ...["2026-11-18", "2026-11-25", "2026-12-02", "2026-12-09"].map((date) =>
+      workout({ scheduledOn: date, status: "feito", actualKm: 10, actualPaceSeconds: currPace })),
+  ];
+
+  it("pace melhorou no mês: zonas deslocam para mais rápido dentro do teto", () => {
+    // Pace médio e melhor treino: 6'00 -> 5'40 (melhora de 20 s/km).
+    const analysis = analyzeLastMonth(monthWorkouts(360, 340), "aluno-1", TODAY);
+    const adjustment = adjustZonesFromMonth(zones, analysis);
+    expect(adjustment.changed).toBe(true);
+    // Metade da melhora, teto de 15 s/km: desloca 10 s/km.
+    expect(adjustment.shiftSeconds).toBe(10);
+    expect(adjustment.previousZ5).toBe("5'20–5'00");
+    expect(adjustment.newZ5).toBe("5'10–4'50");
+    expect(adjustment.zones.Z2.pace).toBe("6'20–5'50");
+    expect(adjustment.label).toContain("Zonas ajustadas pela análise do mês: Z5 de 5'20–5'00 para 5'10–4'50");
+    // Cadastro original não é mutado pelo ajuste.
+    expect(zones.Z5.pace).toBe("5'20–5'00");
+  });
+
+  it("melhora enorme respeita o teto mensal de 15 s/km", () => {
+    const analysis = analyzeLastMonth(monthWorkouts(400, 320), "aluno-1", TODAY);
+    const adjustment = adjustZonesFromMonth(zones, analysis);
+    expect(adjustment.shiftSeconds).toBe(15);
+    expect(adjustment.newZ5).toBe("5'05–4'45");
+  });
+
+  it("sem evolução ou sem dados: zonas iguais", () => {
+    const stable = analyzeLastMonth(monthWorkouts(360, 358), "aluno-1", TODAY);
+    expect(adjustZonesFromMonth(zones, stable).changed).toBe(false);
+    expect(adjustZonesFromMonth(zones, stable).zones).toBe(zones);
+    const empty = analyzeLastMonth([], "aluno-1", TODAY);
+    const noData = adjustZonesFromMonth(zones, empty);
+    expect(noData.changed).toBe(false);
+    expect(noData.label).toContain("não há feedback suficiente");
+    const noZones = { ...zones, Z5: { pace: "—", use: "Velocidade" } };
+    expect(adjustZonesFromMonth(noZones, stable).changed).toBe(false);
+  });
+
+  it("piorou muito: alivia só 5 s/km, sem punir", () => {
+    const analysis = analyzeLastMonth(monthWorkouts(340, 380), "aluno-1", TODAY);
+    const adjustment = adjustZonesFromMonth(zones, analysis);
+    expect(adjustment.shiftSeconds).toBe(-5);
+    expect(adjustment.newZ5).toBe("5'25–5'05");
+  });
+
+  it("rascunho usa zonas novas; só publicar grava no cadastro", () => {
+    const analysis = analyzeLastMonth(monthWorkouts(360, 340), "aluno-1", TODAY);
+    const student = { ...demoStudents[1], frequency: 4 as const, level: "intermediário" as const, zones };
+    const draft = generateGoalPlan({
+      student, goalKm: 21, months: 6, startsOn: "2026-12-21",
+      analysis: { ...analysis, baseWeeklyKm: 32, baseSource: "feedback" },
+      currentKm: 15, focus: "distancia", goalDate: "2027-06",
+    });
+    expect(draft.adjustedZones?.Z5.pace).toBe("5'10–4'50");
+    expect(draft.summary).toContain("Zonas ajustadas pela análise do mês");
+    // Treino sai com o pace da zona nova (Z2 6'20–5'50), não da antiga.
+    expect(draft.workouts.some((w) => w.description.includes("6'20–5'50"))).toBe(true);
+    // Gerar não grava: cadastro do aluno continua com as zonas antigas.
+    expect(student.zones.Z5.pace).toBe("5'20–5'00");
+    expect(zonesToSaveOnPublish(draft)).toBeNull();
+    // Publicar grava as zonas novas.
+    expect(zonesToSaveOnPublish({ ...draft, status: "publicado" })?.Z5.pace).toBe("5'10–4'50");
   });
 });

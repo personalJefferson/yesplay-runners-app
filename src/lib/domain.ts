@@ -91,6 +91,14 @@ export interface CycleDraft {
   /** Meta do período (km) e meses de preparação, quando gerado por meta. */
   goalKm?: number;
   goalMonths?: number;
+  /** Foco da preparação: evoluir na distância ou melhorar o pace. */
+  goalFocus?: "distancia" | "pace";
+  /** Data da meta informada (aaaa-mm ou aaaa-mm-dd), quando houver. */
+  goalDate?: string;
+  /** Zonas recalculadas pela análise do mês, aplicadas a este rascunho. */
+  adjustedZones?: Student["zones"];
+  /** Frase do ajuste de zonas para Jefferson ver antes de aprovar. */
+  zoneAdjustmentLabel?: string;
   /** Resumo por semana do período (fase, datas e volume) para o rascunho. */
   weekPlans?: { week: number; phase: string; startsOn: string; endsOn: string; volumeKm: number }[];
 }
