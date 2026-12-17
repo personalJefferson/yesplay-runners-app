@@ -58,6 +58,7 @@ import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } fro
 import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type EvolutionPeriod, type EvolutionRecord } from "@/lib/evolution";
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
 import { feedbackStudentWorkouts, studentWeekLabel, studentWeekWindow, todayInSaoPaulo, visibleStudentWorkouts } from "@/lib/studentWeek";
+import { feedbackSuccessMessage, hasPostedFeedback } from "@/lib/feedbackNotice";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -617,6 +618,11 @@ export default function Home() {
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
   });
+  // Confirmação visível para o aluno ao enviar o feedback: fica na tela
+  // até ele fechar ou navegar, e a tela rola até ela no celular.
+  const [feedbackSuccess, setFeedbackSuccess] = useState("");
+  const [feedbackBusy, setFeedbackBusy] = useState(false);
+  const [feedbackSent, setFeedbackSent] = useState(false);
   const [pixCharge, setPixCharge] = useState<PixCharge | null>(null);
   const [paidNoticeKey, setPaidNoticeKey] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(configured ? [] : demoMessages());
@@ -669,6 +675,11 @@ export default function Home() {
   const [currentKmText, setCurrentKmText] = useState("");
   const [currentKmTouched, setCurrentKmTouched] = useState(false);
   const [neverRan, setNeverRan] = useState(false);
+
+  useEffect(() => {
+    if (!feedbackSuccess) return;
+    document.getElementById("feedback-postado")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [feedbackSuccess]);
 
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
@@ -2075,6 +2086,7 @@ export default function Home() {
           ? current.comment.replace(/Importado do relógio:[^\n]*/, importedLine)
           : [current.comment.trim(), importedLine].filter(Boolean).join("\n"),
       }));
+      setFeedbackSent(false);
       setNotice(
         `Treino do relógio importado: ${workout.distanceKm.toFixed(2).replace(".", ",")} km, ` +
         `pace ${formatWatchPace(workout.paceSecondsPerKm)}. Confira, marque o esforço e envie o feedback.`,
@@ -2084,6 +2096,11 @@ export default function Home() {
     }
   }
 
+  function updateFeedback(patch: Partial<typeof feedback>) {
+    setFeedbackSent(false);
+    setFeedback((current) => ({ ...current, ...patch }));
+  }
+
   async function submitFeedback(event: FormEvent) {
     event.preventDefault();
     const workout = studentFeedbackWorkouts.find((item) => item.id === feedback.workoutId)
@@ -2091,6 +2108,43 @@ export default function Home() {
     if (!workout) {
       setError("Nenhum treino pendente para registrar.");
       return;
+    }
+    if (feedbackBusy || feedbackSent) return;
+    const isFeedbackUpdate = hasPostedFeedback(workout);
+    setFeedbackBusy(true);
+    setFeedbackSuccess("");
+    setError("");
+    if (configured) {
+      const supabase = getSupabaseBrowserClient();
+      const dbStatus = feedback.status === "feito" ? "done" : feedback.status === "adaptado" ? "adapted" : "missed";
+      const { error: feedbackError } = await supabase!.from("workout_feedback").upsert({
+        workout_id: workout.id,
+        student_id: currentStudent.id,
+        status: dbStatus,
+        actual_km: Number(feedback.actualKm.replace(",", ".")) || null,
+        avg_pace_seconds: parsePaceToSeconds(feedback.pace),
+        effort: feedback.effort,
+        pain: feedback.pain || null,
+        comment: feedback.comment || null,
+      }, { onConflict: "workout_id" });
+      if (feedbackError) {
+        // Falhou: erro visível junto do formulário, sem aviso de sucesso.
+        setError(`Não consegui enviar o feedback: ${feedbackError.message}. Confira a internet e toque em enviar de novo.`);
+        setFeedbackBusy(false);
+        document.getElementById("como-foi-treino")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      await supabase!.from("workouts").update({ status: dbStatus }).eq("id", workout.id);
+      const { data: studentRow } = await supabase!.from("students").select("coach_id").eq("id", currentStudent.id).maybeSingle();
+      if (studentRow?.coach_id && !isFeedbackUpdate) {
+        await supabase!.from("coach_notifications").insert({
+          coach_id: studentRow.coach_id,
+          student_id: currentStudent.id,
+          kind: feedback.pain ? "dor" : feedback.status === "nao-feito" ? "treino-perdido" : "feedback",
+          message: feedback.pain || feedback.comment || `Treino ${statusLabel[feedback.status].toLowerCase()}, esforço ${feedback.effort}/10.`,
+          urgent: Boolean(feedback.pain),
+        });
+      }
     }
     setWorkouts((current) => current.map((item) => item.id === workout.id ? {
       ...item, status: feedback.status, actualKm: Number(feedback.actualKm.replace(",", ".")) || undefined,
@@ -2109,38 +2163,15 @@ export default function Home() {
       };
     }));
     const kind: CoachAlert["kind"] = feedback.pain ? "dor" : feedback.status === "nao-feito" ? "treino-perdido" : "feedback";
-    setAlerts((current) => [{
+    // Atualizar feedback não gera alerta novo: sem contar em dobro.
+    if (!isFeedbackUpdate) setAlerts((current) => [{
       id: `alerta-${Date.now()}`, studentId: currentStudent.id, studentName: currentStudent.name, kind,
       message: feedback.pain || feedback.comment || `Treino ${statusLabel[feedback.status].toLowerCase()}, esforço ${feedback.effort}/10.`,
       when: "agora", urgent: Boolean(feedback.pain),
     }, ...current]);
-    if (configured) {
-      const supabase = getSupabaseBrowserClient();
-      const dbStatus = feedback.status === "feito" ? "done" : feedback.status === "adaptado" ? "adapted" : "missed";
-      const { error: feedbackError } = await supabase!.from("workout_feedback").upsert({
-        workout_id: workout.id,
-        student_id: currentStudent.id,
-        status: dbStatus,
-        actual_km: Number(feedback.actualKm.replace(",", ".")) || null,
-        avg_pace_seconds: parsePaceToSeconds(feedback.pace),
-        effort: feedback.effort,
-        pain: feedback.pain || null,
-        comment: feedback.comment || null,
-      }, { onConflict: "workout_id" });
-      if (feedbackError) setError(`Feedback ficou na tela, mas não salvou no Supabase: ${feedbackError.message}`);
-      await supabase!.from("workouts").update({ status: dbStatus }).eq("id", workout.id);
-      const { data: studentRow } = await supabase!.from("students").select("coach_id").eq("id", currentStudent.id).maybeSingle();
-      if (studentRow?.coach_id) {
-        await supabase!.from("coach_notifications").insert({
-          coach_id: studentRow.coach_id,
-          student_id: currentStudent.id,
-          kind: feedback.pain ? "dor" : feedback.status === "nao-feito" ? "treino-perdido" : "feedback",
-          message: feedback.pain || feedback.comment || `Treino ${statusLabel[feedback.status].toLowerCase()}, esforço ${feedback.effort}/10.`,
-          urgent: Boolean(feedback.pain),
-        });
-      }
-    }
-    setNotice("Feedback enviado. O treinador foi notificado para ajustar o próximo treino.");
+    setFeedbackSuccess(feedbackSuccessMessage(feedback.status, isFeedbackUpdate));
+    setFeedbackSent(true);
+    setFeedbackBusy(false);
     setFeedback({ ...feedback, actualKm: "", pace: "", pain: "", comment: "" });
   }
 
@@ -2493,7 +2524,7 @@ export default function Home() {
         <>
           <nav className="nav" aria-label="Navegação principal">
             {navItems.map((item) => (
-              <button key={item.id} aria-current={view === item.id ? "page" : undefined} onClick={() => setView(item.id)}>
+              <button key={item.id} aria-current={view === item.id ? "page" : undefined} onClick={() => { setFeedbackSuccess(""); setView(item.id); }}>
                 {item.label}
               </button>
             ))}
@@ -3517,6 +3548,7 @@ export default function Home() {
                         <h3>{workout.title} · {workout.distanceKm} km</h3>
                         <WorkoutDescription description={workout.description} />
                         {workout.feedback && <p className="muted">Seu feedback: {workout.feedback}</p>}
+                        {hasPostedFeedback(workout) && <p className="muted"><strong>Feedback postado ✓</strong></p>}
                       </div>
                       <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
                     </div>
@@ -3530,11 +3562,18 @@ export default function Home() {
                   )}
                 </div>
               </article>
-              <article className="card">
+              <article className="card" id="como-foi-treino">
                 <h2>Como foi o treino?</h2>
+                {feedbackSuccess && (
+                  <div className="notice success" id="feedback-postado" role="status" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14 }}>
+                    <strong>{feedbackSuccess}</strong>
+                    <button type="button" className="btn small" onClick={() => setFeedbackSuccess("")}>Fechar</button>
+                  </div>
+                )}
+                {error && <p className="notice error" role="alert" style={{ marginBottom: 14 }}>{error}</p>}
                 <form className="form" onSubmit={submitFeedback}>
                   <label>Treino
-                    <select value={feedback.workoutId} onChange={(e) => setFeedback({ ...feedback, workoutId: e.target.value })}>
+                    <select value={feedback.workoutId} onChange={(e) => updateFeedback({ workoutId: e.target.value })}>
                       <option value="">Próximo treino pendente</option>
                       {studentFeedbackWorkouts.map((workout) => (
                         <option key={workout.id} value={workout.id}>
@@ -3547,7 +3586,7 @@ export default function Home() {
                     </select>
                   </label>
                   <label>Resultado
-                    <select value={feedback.status} onChange={(e) => setFeedback({ ...feedback, status: e.target.value as WorkoutStatus })}>
+                    <select value={feedback.status} onChange={(e) => updateFeedback({ status: e.target.value as WorkoutStatus })}>
                       <option value="feito">Feito</option><option value="adaptado">Adaptado</option><option value="nao-feito">Não feito</option>
                     </select>
                   </label>
@@ -3564,15 +3603,17 @@ export default function Home() {
                     No <strong>Garmin Connect</strong>: abra a atividade → Exportar (GPX, TCX ou FIT).
                   </p>
                   <div className="form-row">
-                    <label>Distância real (km)<input inputMode="decimal" placeholder="8,2" value={feedback.actualKm} onChange={(e) => setFeedback({ ...feedback, actualKm: e.target.value })} /></label>
-                    <label>Pace médio<input placeholder="5'12/km" value={feedback.pace} onChange={(e) => setFeedback({ ...feedback, pace: e.target.value })} /></label>
+                    <label>Distância real (km)<input inputMode="decimal" placeholder="8,2" value={feedback.actualKm} onChange={(e) => updateFeedback({ actualKm: e.target.value })} /></label>
+                    <label>Pace médio<input placeholder="5'12/km" value={feedback.pace} onChange={(e) => updateFeedback({ pace: e.target.value })} /></label>
                   </div>
                   <label>Esforço percebido: {feedback.effort}/10
-                    <input type="range" min="1" max="10" value={feedback.effort} onChange={(e) => setFeedback({ ...feedback, effort: Number(e.target.value) })} />
+                    <input type="range" min="1" max="10" value={feedback.effort} onChange={(e) => updateFeedback({ effort: Number(e.target.value) })} />
                   </label>
-                  <label>Dor ou desconforto<input placeholder="Ex.: joelho direito leve" value={feedback.pain} onChange={(e) => setFeedback({ ...feedback, pain: e.target.value })} /></label>
-                  <label>Comentário<textarea placeholder="Conta como foi, o que sentiu e se precisou adaptar." value={feedback.comment} onChange={(e) => setFeedback({ ...feedback, comment: e.target.value })} /></label>
-                  <button className="btn primary">Enviar feedback ao treinador</button>
+                  <label>Dor ou desconforto<input placeholder="Ex.: joelho direito leve" value={feedback.pain} onChange={(e) => updateFeedback({ pain: e.target.value })} /></label>
+                  <label>Comentário<textarea placeholder="Conta como foi, o que sentiu e se precisou adaptar." value={feedback.comment} onChange={(e) => updateFeedback({ comment: e.target.value })} /></label>
+                  <button className="btn primary" disabled={feedbackBusy || feedbackSent}>
+                    {feedbackBusy ? "Enviando…" : feedbackSent ? "Feedback enviado ✓" : hasPostedFeedback(studentFeedbackWorkouts.find((item) => item.id === feedback.workoutId) || studentWeekWorkouts.find((item) => item.status === "pendente") || { status: "pendente" as WorkoutStatus }) ? "Atualizar feedback" : "Enviar feedback ao treinador"}
+                  </button>
                 </form>
               </article>
             </section>
