@@ -653,6 +653,13 @@ export default function Home() {
   const [goalMonthsText, setGoalMonthsText] = useState("");
   const [goalStartDate, setGoalStartDate] = useState("");
   const [goalPrefillKey, setGoalPrefillKey] = useState("");
+  // Nível usado nesta criação: vem do cadastro, trocável aqui sem
+  // apagar o cadastro. "Hoje corre até" pré-preenche pelo maior
+  // treino do último mês e Jefferson pode corrigir.
+  const [creationLevel, setCreationLevel] = useState<{ studentId: string; level: Student["level"] } | null>(null);
+  const [currentKmText, setCurrentKmText] = useState("");
+  const [currentKmTouched, setCurrentKmTouched] = useState(false);
+  const [neverRan, setNeverRan] = useState(false);
 
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
@@ -696,6 +703,16 @@ export default function Home() {
   );
   const goalInput = validateGoalInput(goalKmText, goalMonthsText);
   const goalWeeks = goalInput.months ? goalInput.months * 4 : null;
+  const selectedCreationLevel: Student["level"] =
+    creationLevel && selectedStudent && creationLevel.studentId === selectedStudent.id
+      ? creationLevel.level
+      : selectedStudent?.level || "intermediário";
+  const currentKmInput = parseDecimalInput(currentKmText);
+  const currentKmValue = neverRan
+    ? 0
+    : currentKmInput !== null && Number.isFinite(currentKmInput) && currentKmInput >= 0 && currentKmInput <= 100
+      ? currentKmInput
+      : null;
 
   // Prova alvo em Minhas provas pré-preenche meta e prazo (sem apagar a
   // prova); Jefferson pode trocar os valores antes de gerar.
@@ -714,6 +731,12 @@ export default function Home() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedStudent?.id, selectedTargetRace?.id]);
+
+  useEffect(() => {
+    if (currentKmTouched) return;
+    const biggest = selectedMonthAnalysis?.current.biggestKm;
+    setCurrentKmText(biggest ? String(biggest).replace(".", ",") : "");
+  }, [currentKmTouched, selectedMonthAnalysis?.current.biggestKm, selectedStudent?.id]);
 
   useEffect(() => {
     if (role === "student" && currentStudent) setHealthForm(healthFormFromStudent(currentStudent));
@@ -1728,6 +1751,11 @@ export default function Home() {
 
   async function generateDraft() {
     if (!selectedStudent) return;
+    if (currentKmText.trim() && currentKmValue === null) {
+      setError("Confira o campo Hoje corre até (km): informe a maior distância atual, ex.: 3.");
+      return;
+    }
+    const creationStudent: Student = { ...selectedStudent, level: selectedCreationLevel };
     // Com meta e prazo preenchidos, gera o período inteiro em cima da
     // média do último mês (regras do método, aqui no app; a ficha de
     // saúde não sai daqui). Sem meta, o ciclo de 4–5 semanas como antes.
@@ -1739,12 +1767,13 @@ export default function Home() {
       setError("");
       setPdfImport(null);
       setDraft(generateGoalPlan({
-        student: selectedStudent,
+        student: creationStudent,
         goalKm: goalInput.goalKm,
         months: goalInput.months,
         startsOn: goalStartDate || todayInSaoPaulo(),
         analysis: selectedMonthAnalysis,
         race: selectedTargetRace,
+        currentKm: currentKmValue,
       }));
       setNotice(
         `Rascunho do período gerado: meta de ${formatDistanceKm(goalInput.goalKm)} km em ${goalInput.months} ${goalInput.months === 1 ? "mês" : "meses"} ` +
@@ -1765,9 +1794,10 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         // Ficha de saúde não sai do app: o aviso ao treinador é local, na tela do rascunho.
         body: JSON.stringify({
-          student: { ...selectedStudent, injuryHistory: undefined, healthConditions: undefined, weightKg: undefined, heightCm: undefined, bodyFatPercent: undefined, cpf: undefined },
+          student: { ...creationStudent, injuryHistory: undefined, healthConditions: undefined, weightKg: undefined, heightCm: undefined, bodyFatPercent: undefined, cpf: undefined },
           feedbackNote: recentFeedback || undefined,
           race: selectedTargetRace || undefined,
+          currentKm: currentKmValue || undefined,
         }),
       });
       const data = await response.json();
@@ -1776,7 +1806,7 @@ export default function Home() {
       setNotice(data.configured ? "Rascunho revisado pela IA. Confira e aprove antes de publicar." : "Rascunho gerado pelas regras do método YesPlay. Confira e aprove antes de publicar.");
       if (data.warning) setError(data.warning);
     } catch (caught) {
-      setDraft(generateCycle({ student: selectedStudent, race: selectedTargetRace }));
+      setDraft(generateCycle({ student: creationStudent, race: selectedTargetRace, currentKm: currentKmValue }));
       setError(caught instanceof Error ? caught.message : "IA indisponível; usei o gerador por regras.");
     } finally {
       setBusy(false);
@@ -2686,7 +2716,7 @@ export default function Home() {
                 )}
                 <div className="form">
                   <label>Aluno
-                    <select value={selectedStudent.id} onChange={(e) => { setSelectedStudentId(e.target.value); setDraft(null); }}>
+                    <select value={selectedStudent.id} onChange={(e) => { setSelectedStudentId(e.target.value); setDraft(null); setCurrentKmTouched(false); setCurrentKmText(""); setNeverRan(false); }}>
                       {students.map((student) => <option key={student.id} value={student.id}>{student.name} — {student.frequency} dias</option>)}
                     </select>
                   </label>
@@ -2717,6 +2747,43 @@ export default function Home() {
                       </p>
                     </div>
                   )}
+                  <div className="notice" role="status">
+                    <strong>O que alimenta a criação</strong>
+                    <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>
+                      <li>✅ Frequência: {selectedStudent.frequency} dias/semana</li>
+                      <li>✅ Nível: {selectedCreationLevel}{selectedCreationLevel !== selectedStudent.level ? ` (cadastro: ${selectedStudent.level})` : ""} — trocável abaixo</li>
+                      <li>{selectedStudent.goal?.trim() || goalInput.goalKm || selectedTargetRace ? "✅" : "⚠️"} Objetivo/meta: {selectedStudent.goal?.trim() || "não preenchido"}{goalInput.goalKm ? ` · meta de ${formatDistanceKm(goalInput.goalKm)} km` : ""}{selectedTargetRace ? ` · prova alvo ${selectedTargetRace.name}` : ""}</li>
+                      <li>{currentKmValue !== null ? "✅" : "⚠️"} Hoje corre até: {neverRan || currentKmValue === 0 ? "nunca correu — começa corre/caminha em minutos/metros" : currentKmValue ? `${formatKmBR(currentKmValue)} km (longo inicial nasce nesse patamar ou abaixo)` : selectedCreationLevel === "iniciante" ? "não informado — iniciante começa conservador, longo de 3 km" : "não informado — preencha abaixo se souber"}</li>
+                      <li>{selectedStudent.zones?.Z5?.pace && !["—", "-"].includes(selectedStudent.zones.Z5.pace.trim()) ? "✅" : "⚠️"} Zonas de pace (Z5): {selectedStudent.zones?.Z5?.pace && !["—", "-"].includes(selectedStudent.zones.Z5.pace.trim()) ? selectedStudent.zones.Z5.pace : "faltando — sem zonas, o treino sai só com a zona, sem pace inventado"}{selectedCreationLevel === "avançado" && goalInput.goalKm && goalInput.goalKm <= 10 && !(selectedStudent.zones?.Z5?.pace && !["—", "-"].includes(selectedStudent.zones.Z5.pace.trim())) ? " — para prova curta rápida, cadastre a Z5 dele para prescrever o pace" : ""}</li>
+                      <li>{selectedStudent.injuryHistory || selectedStudent.healthConditions || selectedStudent.weightKg || selectedStudent.heightCm || selectedStudent.bodyFatPercent ? "✅" : "⚠️"} Ficha de saúde: {selectedStudent.injuryHistory || selectedStudent.healthConditions ? "com lesão/saúde registrada (aviso acima)" : selectedStudent.weightKg || selectedStudent.heightCm || selectedStudent.bodyFatPercent ? "preenchida" : "vazia — o aluno preenche em Minha ficha de saúde"}</li>
+                      <li>{selectedMonthAnalysis?.sufficient ? "✅" : "⚠️"} Feedback do último mês: {selectedMonthAnalysis?.sufficient ? `média de ${formatKmBR(selectedMonthAnalysis.current.weeklyKm)} km/semana` : "ainda sem feedback suficiente — a base é o volume planejado ou o padrão do nível, sem evolução inventada"}</li>
+                    </ul>
+                    <div className="actions" style={{ marginTop: 8 }}>
+                      <button type="button" className="btn small" onClick={() => editStudent(selectedStudent)}>
+                        Editar aluno (nível, zonas, objetivo)
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <p style={{ margin: "0 0 8px" }}><strong>Nível do aluno</strong> <span className="muted">(vem do cadastro; trocar aqui não apaga o cadastro)</span></p>
+                    <div className="actions" role="group" aria-label="Nível do aluno">
+                      {(["iniciante", "intermediário", "avançado"] as const).map((level) => (
+                        <button key={level} type="button"
+                          className={`btn small${selectedCreationLevel === level ? " primary" : ""}`}
+                          aria-pressed={selectedCreationLevel === level}
+                          onClick={() => setCreationLevel({ studentId: selectedStudent.id, level })}>
+                          {level === "iniciante" ? "Iniciante" : level === "intermediário" ? "Intermediário" : "Avançado"}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="muted" style={{ margin: "8px 0 0" }}>
+                      {selectedCreationLevel === "iniciante"
+                        ? "Iniciante: base baixa, longo curto começando no que ele já corre hoje, forte mais curto e leve, podendo alternar trote e caminhada."
+                        : selectedCreationLevel === "intermediário"
+                          ? "Intermediário: meio-termo de volume, longo e intensidade entre iniciante e avançado."
+                          : "Avançado: mantém o método das suas planilhas, com longo e volume maiores."}
+                    </p>
+                  </div>
                   <div>
                     <p style={{ margin: "0 0 8px" }}><strong>Meta do aluno</strong></p>
                     <div className="actions" role="group" aria-label="Atalhos de meta">
@@ -2743,6 +2810,25 @@ export default function Home() {
                       <input type="date" value={goalStartDate}
                         onChange={(e) => setGoalStartDate(e.target.value)} />
                     </label>
+                    <label>Hoje corre até (km)
+                      <input inputMode="decimal" placeholder="Ex.: 3 (0 = nunca correu)" value={currentKmText}
+                        onChange={(e) => { setCurrentKmTouched(true); setCurrentKmText(e.target.value); if (e.target.value.trim() !== "0") setNeverRan(false); }} />
+                    </label>
+                  </div>
+                  <div className="actions">
+                    <button type="button"
+                      className={`btn small${neverRan ? " primary" : ""}`}
+                      aria-pressed={neverRan}
+                      onClick={() => {
+                        const next = !neverRan;
+                        setNeverRan(next);
+                        setCurrentKmTouched(true);
+                        setCurrentKmText(next ? "0" : "");
+                        if (next) setCreationLevel({ studentId: selectedStudent.id, level: "iniciante" });
+                      }}>
+                      Nunca correu (corre e caminha)
+                    </button>
+                    {neverRan && <span className="muted">Começa em minutos/metros alternando trote e caminhada, subindo até o trote contínuo.</span>}
                   </div>
                   {goalWeeks && goalInput.goalKm ? (
                     <p className="muted">

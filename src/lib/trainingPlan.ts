@@ -1,7 +1,9 @@
 import {
   formatPace,
+  longRunCapKm,
   parseDecimalInput,
   strongWorkout,
+  trainingCaps,
   zp,
   zpRange,
   type CycleDraft,
@@ -25,6 +27,8 @@ import { formatDistanceKm, formatRaceDate, goalPaceLabel, parseRaceDate, toISODa
  * (nunca forte). Treino forte em 4 blocos, pace+velocidade em todas as
  * zonas, rascunho editável e publicação só com aprovação do treinador.
  */
+
+export { longRunCapKm };
 
 const DAY_MS = 86_400_000;
 const WEEKDAY_NAMES = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
@@ -219,7 +223,7 @@ export function analyzeLastMonth(
 // Meta, prazo e progressão
 // ---------------------------------------------------------------------
 
-export const GOAL_SHORTCUTS_KM = [5, 10, 21, 42] as const;
+export const GOAL_SHORTCUTS_KM = [3, 5, 10, 21, 42] as const;
 
 export function validateGoalInput(goalKmText: string, monthsText: string): {
   goalKm?: number;
@@ -237,21 +241,6 @@ export function validateGoalInput(goalKmText: string, monthsText: string): {
   return { goalKm: Math.round(goalKm * 10) / 10, months };
 }
 
-/** Teto seguro do longão de sábado para cada meta (interpolado). */
-export function longRunCapKm(goalKm: number): number {
-  const points: [number, number][] = [[5, 8], [10, 14], [21, 18.5], [42, 31]];
-  if (goalKm <= points[0][0]) return Math.max(6, goalKm * 1.6);
-  for (let i = 1; i < points.length; i += 1) {
-    const [x1, y1] = points[i - 1];
-    const [x2, y2] = points[i];
-    if (goalKm <= x2) return roundHalf(y1 + ((goalKm - x1) / (x2 - x1)) * (y2 - y1));
-  }
-  return 32;
-}
-
-const MODEL_BASE_KM = { 3: 24, 4: 36, 5: 44 } as const;
-const MODEL_FLOOR_KM = { 3: 15, 4: 22, 5: 28 } as const;
-const MODEL_CEIL_KM = { 3: 48, 4: 62, 5: 72 } as const;
 
 export interface GoalWeekPlan {
   week: number;
@@ -275,23 +264,49 @@ export function planGoalWeeks(input: {
   frequency: Student["frequency"];
   baseWeeklyKm: number | null;
   startsOn: string;
-}): { weeks: GoalWeekPlan[]; baseWeeklyKm: number; peakWeeklyKm: number; longCapKm: number; shortDeadline: boolean } {
+  /** Nível do aluno: iniciante tem teto de volume/longo bem menor. */
+  level?: Student["level"];
+  /** Maior distância que o aluno corre hoje (km). */
+  currentKm?: number | null;
+}): { weeks: GoalWeekPlan[]; baseWeeklyKm: number; peakWeeklyKm: number; longCapKm: number; shortDeadline: boolean; initialLongKm: number; currentKm: number | null } {
   const totalWeeks = input.months * 4;
   const monday = mondayISOOf(input.startsOn);
-  const base = clamp(
-    input.baseWeeklyKm && input.baseWeeklyKm > 0 ? input.baseWeeklyKm : MODEL_BASE_KM[input.frequency],
-    MODEL_FLOOR_KM[input.frequency],
-    MODEL_CEIL_KM[input.frequency],
-  );
+  const level = input.level ?? "avançado";
+  const caps = trainingCaps(level, input.frequency, input.goalKm);
+  // Base ancorada na média do mês, mas nunca acima do teto do
+  // nível/meta — nem quando o volume planejado publicado veio alto
+  // (ex.: longo de 15 km já publicado para iniciante de meta 5 km).
+  // Sem feedback, o padrão é o do nível (iniciante começa baixo).
+  const neverRan = input.currentKm === 0;
+  const base = neverRan
+    ? input.frequency * 2.2
+    : input.baseWeeklyKm && input.baseWeeklyKm > 0
+      ? clamp(input.baseWeeklyKm, 6, caps.weeklyCapKm)
+      : caps.baseWeeklyKm;
   const freqFactor = input.frequency === 3 ? 0.85 : input.frequency === 5 ? 1.08 : 1;
-  const desiredPeak = Math.min(MODEL_CEIL_KM[input.frequency], Math.max(clamp(input.goalKm * 1.55, 22, 72) * freqFactor, base * 1.05));
-  const longCap = longRunCapKm(input.goalKm);
+  const desiredPeak = Math.min(
+    caps.weeklyCapKm,
+    Math.max(clamp(input.goalKm * 1.55, 22, 72) * freqFactor, base * 1.05),
+  );
+  const longCap = caps.longCapKm;
   const taperWeeks = totalWeeks >= 12 ? 2 : 1;
   const loadWeeks = totalWeeks - taperWeeks;
 
   const weeks: GoalWeekPlan[] = [];
   let loadVolume = base;
-  let loadLong = clamp(base * 0.38, 5, longCap);
+  // Longo inicial proporcional: iniciante de meta 5 km começa em
+  // 3–5 km mesmo se a média/base vier alta; sobe no máximo 0,5 km/semana.
+  // "Hoje corre até X km" manda no longo inicial: quem faz só 3 km
+  // começa com longo de ~3 km. Iniciante sem esse dado: padrão 3 km.
+  const currentKm = input.currentKm && input.currentKm > 0 ? input.currentKm : null;
+  const longCeilingStart = neverRan ? 2 : currentKm ?? (level === "iniciante" ? 3 : Infinity);
+  let loadLong = clamp(
+    Math.min(base * 0.38, caps.longStartKm + (level === "avançado" ? 2 : 1), longCeilingStart),
+    2,
+    longCap,
+  );
+  const longStepCap = level === "iniciante" ? 0.5 : 1.5;
+  const growthRate = level === "iniciante" ? 1.05 : level === "intermediário" ? 1.06 : 1.065;
   let peak = base;
   for (let week = 1; week <= totalWeeks; week += 1) {
     const taper = week > loadWeeks;
@@ -302,16 +317,16 @@ export function planGoalWeeks(input: {
       const isFinal = week === totalWeeks;
       // Semana final leve: sessões curtas + treino alvo da meta no sábado.
       volume = isFinal
-        ? Math.max(input.goalKm + 8, peak * 0.45)
+        ? Math.min(caps.weeklyCapKm, Math.max(input.goalKm + 6, peak * 0.45))
         : peak * 0.65;
-      longKm = isFinal ? input.goalKm : Math.max(6, loadLong * 0.7);
+      longKm = isFinal ? input.goalKm : Math.min(longCap, Math.max(3, loadLong * 0.7));
     } else if (recovery) {
       volume = loadVolume * 0.8;
-      longKm = Math.max(5, loadLong * 0.8);
+      longKm = Math.max(3, loadLong * 0.8);
     } else {
       if (week > 1) {
-        loadVolume = Math.min(desiredPeak, loadVolume * 1.065);
-        loadLong = Math.min(longCap, loadLong * 1.07);
+        loadVolume = Math.min(desiredPeak, loadVolume * growthRate);
+        loadLong = Math.min(longCap, loadLong * 1.07, loadLong + longStepCap);
       }
       volume = loadVolume;
       longKm = loadLong;
@@ -338,11 +353,19 @@ export function planGoalWeeks(input: {
     });
   }
   // Prazo curto: a subida segura não alcança o pico/longão da meta.
-  const reachablePeak = base * Math.pow(1.065, Math.max(0, loadWeeks - 1));
-  const reachableLong = clamp(base * 0.38, 5, longCap) * Math.pow(1.07, Math.max(0, loadWeeks - 1));
+  const reachablePeak = base * Math.pow(growthRate, Math.max(0, loadWeeks - 1));
+  const reachableLong = Math.min(
+    longCap,
+    clamp(Math.min(base * 0.38, caps.longStartKm + (level === "avançado" ? 2 : 1), longCeilingStart), 2, longCap) *
+      Math.pow(1.07, Math.max(0, loadWeeks - 1)),
+  );
   const shortDeadline =
     reachablePeak < desiredPeak * 0.92 || reachableLong < longCap * 0.9;
-  return { weeks, baseWeeklyKm: round1(base), peakWeeklyKm: roundHalf(peak), longCapKm: longCap, shortDeadline };
+  return {
+    weeks, baseWeeklyKm: round1(base), peakWeeklyKm: roundHalf(peak), longCapKm: longCap,
+    shortDeadline, initialLongKm: weeks[0]?.longKm ?? roundHalf(loadLong),
+    currentKm: neverRan ? 0 : currentKm,
+  };
 }
 
 function goalWorkout(
@@ -368,27 +391,48 @@ export function generateGoalPlan(input: {
   startsOn: string;
   analysis: LastMonthAnalysis;
   race?: StudentRace | null;
+  /** Maior distância atual (km); sem preencher, usa o maior treino do mês. */
+  currentKm?: number | null;
 }): CycleDraft {
   const { student, goalKm, months, analysis } = input;
   const z = student.zones;
   const monday = mondayISOOf(input.startsOn);
+  const caps = trainingCaps(student.level, student.frequency, goalKm);
+  const neverRan = input.currentKm === 0;
+  const currentKm = neverRan
+    ? 0
+    : input.currentKm && input.currentKm > 0
+      ? input.currentKm
+      : analysis.current.biggestKm;
+  if (neverRan || currentKm || student.level === "iniciante") {
+    const sessionCap = neverRan ? 3 : (currentKm ?? 3) + 1;
+    caps.strongCapKm = Math.min(caps.strongCapKm, sessionCap);
+    caps.easyCapKm = Math.min(caps.easyCapKm, sessionCap);
+  }
   const plan = planGoalWeeks({
     goalKm, months, frequency: student.frequency,
-    baseWeeklyKm: analysis.baseWeeklyKm, startsOn: monday,
+    baseWeeklyKm: analysis.baseWeeklyKm, startsOn: monday, level: student.level,
+    currentKm,
   });
   const totalWeeks = plan.weeks.length;
   const endISO = plan.weeks[totalWeeks - 1].endsOn;
   const race = input.race && parseISO(input.race.raceDate) ? input.race : null;
   const raceInPeriod = race !== null && race.raceDate >= monday && race.raceDate <= endISO;
 
+  const advancedShortGoal = student.level === "avançado" && goalKm <= 10;
   const strongRotation = [
-    (km: number) => ({
-      title: "Intervalado forte", type: "intervalado",
-      description: strongWorkout(z, `${clamp(Math.round(km * 0.75), 4, 10)}x1.000 m em Z4${zp(z, "Z4")} com [2' de trote leve em Z1${zp(z, "Z1")}].`),
-    }),
+    (km: number) => advancedShortGoal
+      ? {
+          title: "Intervalado rápido", type: "intervalado",
+          description: strongWorkout(z, `${clamp(Math.round(km), 6, 12)}x600 m em Z5${zp(z, "Z5")} com [2' de trote leve em Z1${zp(z, "Z1")}]. Ritmo de prova curta, guiado pela sua Z5.`),
+        }
+      : {
+          title: "Intervalado forte", type: "intervalado",
+          description: strongWorkout(z, `${clamp(Math.round(km - 2.4), 3, 10)}x1.000 m em Z4${zp(z, "Z4")} com [2' de trote leve em Z1${zp(z, "Z1")}].`),
+        },
     (km: number) => ({
       title: "Fartlek", type: "fartlek",
-      description: strongWorkout(z, `${clamp(Math.round(km * 0.9), 5, 10)}x (3' forte em Z4/Z5${zpRange(z, "Z4", "Z5")} / 2' leve em Z2${zp(z, "Z2")}).`),
+      description: strongWorkout(z, `${clamp(Math.round(km - 2.4), 3, 10)}x (3' forte em Z4/Z5${zpRange(z, "Z4", "Z5")} / 2' leve em Z2${zp(z, "Z2")}).`),
     }),
     (km: number) => ({
       title: "Progressivo", type: "progressivo",
@@ -396,7 +440,7 @@ export function generateGoalPlan(input: {
     }),
     (km: number) => ({
       title: "Força em lombas", type: "lombas",
-      description: strongWorkout(z, `10x lomba de 250 m forte em Z5${zp(z, "Z5")} com [descida em trote leve em Z1${zp(z, "Z1")}] + fortalecimento.`),
+      description: strongWorkout(z, `${student.level === "iniciante" ? 6 : 10}x lomba de 250 m forte em Z5${zp(z, "Z5")} com [descida em trote leve em Z1${zp(z, "Z1")}] + fortalecimento.`),
     }),
   ];
   const rhythmRotation = [
@@ -410,7 +454,7 @@ export function generateGoalPlan(input: {
     }),
     (km: number) => ({
       title: "Lombas de potência", type: "lombas",
-      description: strongWorkout(z, `8x250 m em subida, esforço Z5${zp(z, "Z5")}, com [descida em trote leve em Z1${zp(z, "Z1")}] + rodagem em Z2${zp(z, "Z2")}.`),
+      description: strongWorkout(z, `${student.level === "iniciante" ? 5 : 8}x250 m em subida, esforço Z5${zp(z, "Z5")}, com [descida em trote leve em Z1${zp(z, "Z1")}] + rodagem em Z2${zp(z, "Z2")}.`),
     }),
     (km: number) => ({
       title: "Simulado de ritmo", type: "simulado",
@@ -427,14 +471,18 @@ export function generateGoalPlan(input: {
     // Distribui o volume da semana: longão fixo no sábado e o restante
     // entre as sessões do modelo (quarta do modelo de 5 dias sempre leve).
     const nonLong = Math.max(6, weekPlan.volumeKm - weekPlan.longKm);
-    const share = (fraction: number) => Math.max(3, roundHalf(nonLong * fraction));
+    // Sessão nenhuma passa do teto do nível/meta (forte, ritmo e leve).
+    const share = (fraction: number, cap = caps.strongCapKm) =>
+      clamp(roundHalf(nonLong * fraction), 2.5, cap);
     const strong = strongRotation[(week - 1) % strongRotation.length];
     const rhythm = rhythmRotation[(week - 1) % rhythmRotation.length];
-    const lightKm = weekPlan.recovery || weekPlan.taper ? 5 : 8;
+    const lightKm = Math.min(weekPlan.recovery || weekPlan.taper ? 5 : 8, caps.easyCapKm);
 
     const easy = (weekday: string, km: number, title = "Rodagem leve") =>
       goalWorkout(student.id, week, weekday, title, "rodagem-leve",
-        `${formatKmBR(km)} km em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`, km, dateOf(weekday));
+        `${formatKmBR(km)} km em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.` +
+        (student.level === "iniciante" ? " Pode alternar trote e caminhada para completar sem forçar." : ""),
+        km, dateOf(weekday));
     const strongDay = (weekday: string, km: number, session: { title: string; type: string; description: string }) =>
       goalWorkout(student.id, week, weekday, session.title, session.type, session.description, km, dateOf(weekday));
     const longDay = () =>
@@ -450,12 +498,12 @@ export function generateGoalPlan(input: {
       // Última semana leve, com o treino alvo/simulado da meta no fim.
       if (student.frequency === 3) {
         workouts.push(easy("Segunda", lightKm, "Rodagem leve pré-meta"));
-        workouts.push(easy("Quarta", 4, "Ativação leve"));
+        workouts.push(easy("Quarta", Math.min(4, caps.easyCapKm), "Ativação leve"));
       } else {
         workouts.push(easy("Segunda", lightKm, "Rodagem leve de regeneração"));
-        workouts.push(easy("Terça", 5, "Rodagem leve pré-meta"));
-        if (student.frequency === 5) workouts.push(easy("Quarta", 4, "Rodagem leve Z1/Z2"));
-        workouts.push(easy("Quinta", 4, "Ativação leve"));
+        workouts.push(easy("Terça", Math.min(5, caps.easyCapKm), "Rodagem leve pré-meta"));
+        if (student.frequency === 5) workouts.push(easy("Quarta", Math.min(4, caps.easyCapKm), "Rodagem leve Z1/Z2"));
+        workouts.push(easy("Quinta", Math.min(4, caps.easyCapKm), "Ativação leve"));
       }
       const goalPace = race ? goalPaceLabel(race) : "";
       workouts.push(goalWorkout(student.id, week, "Sábado",
@@ -484,10 +532,10 @@ export function generateGoalPlan(input: {
             description: strongWorkout(z, `${formatKmBR(strongKm)} km controlados em Z2${zp(z, "Z2")}, terminando em Z4${zp(z, "Z4")} sem forçar.`),
           })
         : strongDay("Segunda", strongKm, strong(strongKm)));
-      workouts.push(easy("Quarta", share(0.47), weekPlan.recovery ? "Rodagem regenerativa" : "Rodagem leve"));
+      workouts.push(easy("Quarta", share(0.47, caps.easyCapKm), weekPlan.recovery ? "Rodagem regenerativa" : "Rodagem leve"));
       workouts.push(longDay());
     } else {
-      workouts.push(easy("Segunda", share(student.frequency === 5 ? 0.2 : 0.24), "Rodagem leve de regeneração"));
+      workouts.push(easy("Segunda", share(student.frequency === 5 ? 0.2 : 0.24, caps.easyCapKm), "Rodagem leve de regeneração"));
       const strongKm = share(student.frequency === 5 ? 0.26 : 0.34);
       workouts.push(weekPlan.recovery
         ? strongDay("Terça", strongKm, {
@@ -498,12 +546,41 @@ export function generateGoalPlan(input: {
       if (student.frequency === 5) {
         // Quarta extra do modelo de 5 dias: sempre leve em Z1/Z2.
         workouts.push(goalWorkout(student.id, week, "Quarta", "Rodagem leve Z1/Z2", "rodagem-leve",
-          `${formatKmBR(share(0.2))} km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`,
-          share(0.2), dateOf("Quarta")));
+          `${formatKmBR(share(0.2, caps.easyCapKm))} km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`,
+          share(0.2, caps.easyCapKm), dateOf("Quarta")));
       }
       const rhythmKm = share(student.frequency === 5 ? 0.34 : 0.42);
       workouts.push(strongDay("Quinta", rhythmKm, rhythm(rhythmKm)));
       workouts.push(longDay());
+    }
+  }
+
+  if (neverRan) {
+    // Nunca correu: sessões em minutos/metros alternando trote e
+    // caminhada, proporção de trote subindo até o contínuo; sem
+    // treino forte em Z4/Z5 e sem longo alto. A última semana fecha
+    // na meta, corre/caminha conforme conseguir.
+    for (const item of workouts) {
+      const fraction = totalWeeks <= 1 ? 1 : (item.week - 1) / (totalWeeks - 1);
+      const ratio = fraction < 0.25 ? "1 min trotando + 2 min caminhando"
+        : fraction < 0.5 ? "2 min trotando + 1 min caminhando"
+        : fraction < 0.75 ? "4 min trotando + 1 min caminhando"
+        : "trote contínuo bem leve, caminhando só se precisar";
+      const isGoalDay = item.week === totalWeeks && item.weekday === "Sábado";
+      if (!isGoalDay) {
+        item.distanceKm = Math.min(item.distanceKm, item.weekday === "Sábado" ? 2 + (item.week - 1) * 0.4 : 3);
+        item.title = item.weekday === "Sábado" ? "Corre e caminha (o mais longo da semana)" : "Corre e caminha";
+        item.type = "corre-caminha";
+        item.description =
+          `${Math.round(item.distanceKm * 9)} min alternando ${ratio}, em ritmo de conversa ` +
+          `(Z1/Z2${zpRange(z, "Z1", "Z2")}), total de aproximadamente ${formatKmBR(item.distanceKm * 1000)} m. ` +
+          "Sem forçar: terminar querendo voltar.";
+      } else {
+        item.title = `Treino alvo da meta: ${formatDistanceKm(goalKm)} km (corre e caminha)`;
+        item.description =
+          `${formatDistanceKm(goalKm)} km alternando ${ratio}, em ritmo de conversa ` +
+          `(Z1/Z2${zpRange(z, "Z1", "Z2")}). Completar a distância é a meta, sem se preocupar com o tempo.`;
+      }
     }
   }
 
@@ -532,8 +609,8 @@ export function generateGoalPlan(input: {
     if (finalGoal) {
       finalGoal.title = "Rodagem regenerativa pós-meta";
       finalGoal.type = "rodagem-leve";
-      finalGoal.distanceKm = 5;
-      finalGoal.description = `5 km bem leves em Z1${zp(z, "Z1")} + mobilidade. Soltar as pernas depois da prova.`;
+      finalGoal.distanceKm = Math.min(5, caps.easyCapKm);
+      finalGoal.description = `${formatKmBR(Math.min(5, caps.easyCapKm))} km bem leves em Z1${zp(z, "Z1")} + mobilidade. Soltar as pernas depois da prova.`;
     }
     workouts.sort((a, b) => (a.scheduledOn || "").localeCompare(b.scheduledOn || ""));
   }
@@ -565,6 +642,11 @@ export function generateGoalPlan(input: {
       `com recuperação a cada 4ª semana e polimento no fim; longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km ` +
       `e treino alvo de ${formatDistanceKm(goalKm)} km na última semana. ` +
       `Volume total planejado de aproximadamente ${formatKmBR(totalKm)} km. ` +
+      `Montado para nível ${student.level} com meta de ${formatDistanceKm(goalKm)} km` +
+      `${neverRan ? `; nunca correu → começa corre/caminha em minutos/metros, sessão mais longa inicial de ${formatKmBR(plan.initialLongKm)} km` : currentKm ? `; hoje corre até ${formatKmBR(currentKm)} km → longo inicial de ${formatKmBR(plan.initialLongKm)} km` : student.level === "iniciante" ? `; sem distância atual informada, longo inicial conservador de ${formatKmBR(plan.initialLongKm)} km` : ""}: ` +
+      `volume de ${formatKmBR(plan.baseWeeklyKm)} até ${formatKmBR(plan.peakWeeklyKm)} km/semana ` +
+      `(teto de ${formatKmBR(caps.weeklyCapKm)} km/semana) e longo no máximo ${formatKmBR(caps.longCapKm)} km` +
+      (student.level === "iniciante" ? ", começando baixo mesmo se a média do mês vier alta" : "") + ". " +
       "O aluno continua vendo só os treinos da semana atual em Minha semana." +
       warning,
     workouts,

@@ -426,6 +426,94 @@ function mondayOf(date: Date): Date {
   return monday;
 }
 
+
+/** Meta em km escrita no objetivo do aluno ("fazer até 5 km", "primeiros 10 km"). */
+export function parseGoalKmFromText(goal: string): number | null {
+  const match = String(goal ?? "").toLowerCase().match(/(\d+(?:[.,]\d+)?)\s*(?:km|k\b)/);
+  if (!match) return null;
+  const value = Number(match[1].replace(",", "."));
+  return Number.isFinite(value) && value >= 3 && value <= 100 ? value : null;
+}
+
+/** Teto seguro do longão de sábado para cada meta (interpolado). */
+export function longRunCapKm(goalKm: number): number {
+  const points: [number, number][] = [[5, 8], [10, 14], [21, 18.5], [42, 31]];
+  if (goalKm <= points[0][0]) return Math.max(6, Math.round(goalKm * 1.6 * 2) / 2);
+  for (let i = 1; i < points.length; i += 1) {
+    const [x1, y1] = points[i - 1];
+    const [x2, y2] = points[i];
+    if (goalKm <= x2) return Math.round((y1 + ((goalKm - x1) / (x2 - x1)) * (y2 - y1)) * 2) / 2;
+  }
+  return 32;
+}
+
+export interface TrainingCaps {
+  /** Teto de volume semanal (km) por nível + meta. */
+  weeklyCapKm: number;
+  /** Volume semanal padrão quando não há feedback nem planejado. */
+  baseWeeklyKm: number;
+  /** Teto do longão de sábado (km) por nível + meta. */
+  longCapKm: number;
+  /** Longão da primeira semana (km): iniciante começa baixo. */
+  longStartKm: number;
+  /** Teto de uma sessão forte/ritmo (km). */
+  strongCapKm: number;
+  /** Teto de uma rodagem leve (km). */
+  easyCapKm: number;
+}
+
+/**
+ * Tetos por nível + meta, valendo em todos os caminhos da Criação de
+ * treinos (com meta e meses, sem meta, sem feedback, base planejada
+ * alta). Sem isso, aluna iniciante com meta de 5 km recebia longo de
+ * 15 km do padrão antigo (relato de Jefferson em 2026-12-16): o ciclo
+ * sem meta ignorava nível e objetivo, e a base do modelo era alta.
+ * Avançado sem meta curta mantém os volumes de sempre.
+ */
+export function trainingCaps(
+  level: Student["level"],
+  frequency: Frequency,
+  goalKm?: number | null,
+): TrainingCaps {
+  const goal = goalKm && goalKm > 0 ? goalKm : null;
+  const weeklyByLevel = {
+    iniciante: { 3: 20, 4: 24, 5: 28 },
+    "intermediário": { 3: 36, 4: 48, 5: 56 },
+    "avançado": { 3: 48, 4: 62, 5: 72 },
+  }[level][frequency];
+  const weeklyByGoal = !goal ? Infinity
+    : goal <= 5 ? { iniciante: 20, "intermediário": 26, "avançado": 48 }[level]
+    : goal <= 10 ? { iniciante: 24, "intermediário": 36, "avançado": 44 }[level]
+    : goal <= 21 ? { iniciante: 32, "intermediário": 52, "avançado": 62 }[level]
+    : Infinity;
+  const baseWeeklyKm = {
+    iniciante: { 3: 10, 4: 13, 5: 16 },
+    "intermediário": { 3: 18, 4: 26, 5: 32 },
+    "avançado": { 3: 24, 4: 36, 5: 44 },
+  }[level][frequency];
+  const longByLevel = level === "iniciante"
+    ? (!goal ? 10 : goal <= 5 ? 8 : goal <= 10 ? 10 : goal <= 21 ? 14 : 20)
+    : level === "intermediário"
+      ? (!goal ? 16 : goal <= 5 ? 8 : goal <= 10 ? 12 : goal <= 21 ? 17 : 24)
+      : (!goal ? 20 : goal <= 3 ? 10 : goal <= 5 ? 12 : longRunCapKm(goal));
+  const longCapKm = level === "avançado" && goal && goal <= 5
+    ? longByLevel
+    : Math.min(longByLevel, goal ? longRunCapKm(goal) : Infinity);
+  const longStartKm = Math.min(longCapKm, level === "iniciante"
+    ? (!goal ? 5 : goal <= 5 ? 4 : goal <= 10 ? 5 : goal <= 21 ? 7 : 8)
+    : level === "intermediário"
+      ? (!goal ? 10 : goal <= 5 ? 6 : goal <= 10 ? 8 : goal <= 21 ? 11 : 13)
+      : (!goal ? (frequency === 3 ? 15 : 16) : goal <= 3 ? 8 : goal <= 5 ? 8 : goal <= 10 ? 10 : goal <= 21 ? 15 : 18));
+  return {
+    weeklyCapKm: Math.min(weeklyByLevel, weeklyByGoal),
+    baseWeeklyKm,
+    longCapKm,
+    longStartKm,
+    strongCapKm: level === "iniciante" ? (goal && goal <= 5 ? 5 : 6) : level === "intermediário" ? 7.5 : 10,
+    easyCapKm: level === "iniciante" ? 5 : level === "intermediário" ? 7 : 8,
+  };
+}
+
 export function generateCycle(input: {
   student: Student;
   weeks?: 4 | 5;
@@ -435,10 +523,11 @@ export function generateCycle(input: {
   race?: StudentRace | null;
   /** Início do ciclo (aaaa-mm-dd); padrão hoje. A semana 1 é a semana dessa data. */
   startsOn?: string;
+  /** Maior distância que o aluno corre hoje (km): longo inicial nasce aí ou abaixo. */
+  currentKm?: number | null;
 }): CycleDraft {
   const { student } = input;
   const weeks = input.weeks ?? (student.frequency === 3 ? 4 : 5);
-  const baseLong = input.longKm ?? (student.frequency === 3 ? 15 : 16);
   const z = student.zones;
 
   // Prova alvo: só mira o ciclo se ainda vai acontecer. A semana da prova
@@ -454,10 +543,29 @@ export function generateCycle(input: {
     ? Math.floor((raceDate.getTime() - cycleMonday.getTime()) / (7 * 86_400_000)) + 1
     : 0;
   const raceWeekdayIndex = raceDate ? (raceDate.getDay() + 6) % 7 : -1;
-  const longCapExtra = !race ? 0 : race.distanceKm >= 30 ? 4 : race.distanceKm >= 21 ? 2 : race.distanceKm >= 15 ? 1 : 0;
-  // Prova longa puxa o longo um pouco para cima (+1 km na meia, +2 km na
-  // maratona), mas a progressão continua de 1 km por semana, sem salto.
-  const effectiveBaseLong = baseLong + (!race ? 0 : race.distanceKm >= 30 ? 2 : race.distanceKm >= 21 ? 1 : 0);
+  // Tetos por nível + meta valem também sem meta preenchida: a meta sai
+  // da prova alvo ou do objetivo escrito ("fazer até 5 km"). Iniciante
+  // nunca recebe o longo padrão de 15/16 km, mesmo sem feedback.
+  // Objetivo escrito só limita iniciante/intermediário; avançado sem
+  // prova mantém o método das planilhas (longo 15–20 km). Prova/meta
+  // explícita limita todos os níveis.
+  const goalKm = race?.distanceKm ??
+    (student.level === "avançado" ? null : parseGoalKmFromText(student.goal));
+  const caps = trainingCaps(student.level, student.frequency, goalKm);
+  // "Hoje corre até X km": longo inicial nesse patamar ou abaixo.
+  // Iniciante sem esse dado começa conservador, em 3 km.
+  const neverRan = input.currentKm === 0;
+  const currentKm = input.currentKm && input.currentKm > 0 ? input.currentKm : null;
+  const longCeilingStart = neverRan ? 2 : currentKm ?? (student.level === "iniciante" ? 3 : Infinity);
+  const baseLong = Math.min(input.longKm ?? caps.longStartKm, caps.longCapKm, longCeilingStart);
+  if (neverRan || currentKm || student.level === "iniciante") {
+    const sessionCap = neverRan ? 3 : (currentKm ?? 3) + 1;
+    caps.strongCapKm = Math.min(caps.strongCapKm, sessionCap);
+    caps.easyCapKm = Math.min(caps.easyCapKm, sessionCap);
+  }
+  const effectiveBaseLong = baseLong;
+  const fmtKm = (value: number) =>
+    (Math.round(value * 10) / 10).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
   const strongRotation = [
     {
       title: "Intervalado forte",
@@ -523,50 +631,91 @@ export function generateCycle(input: {
     },
   ];
 
+  // Quando o teto do nível/meta corta a sessão, a descrição acompanha a
+  // distância (nada de "7x1.000 m" num treino de 5 km de iniciante).
+  const scaledStrong = (type: string, km: number): string => {
+    const reps = Math.max(3, Math.min(10, Math.round(km - 2.4)));
+    if (type === "intervalado") return strongWorkout(z, `${reps}x1.000 m em Z4${zp(z, "Z4")} com [2' de trote leve em Z1${zp(z, "Z1")}].`);
+    if (type === "fartlek") return strongWorkout(z, `${reps}x (2' forte em Z4${zp(z, "Z4")} / 2' leve em Z2${zp(z, "Z2")}).`);
+    if (type === "lombas") return strongWorkout(z, `${Math.max(4, reps)}x lomba de 200 m forte em Z5${zp(z, "Z5")} com [descida em trote leve em Z1${zp(z, "Z1")}] + fortalecimento leve.`);
+    if (type === "ritmado") return strongWorkout(z, `${fmtKm(km)} km contínuos em Z3${zp(z, "Z3")}, sem forçar.`);
+    if (type === "simulado") return strongWorkout(z, `${fmtKm(Math.max(3, km - 2.4))} km em Z4${zp(z, "Z4")} como reavaliação, sem forçar.`);
+    return strongWorkout(z, `${fmtKm(km)} km progressivos: começo em Z2${zp(z, "Z2")} e fechamento em Z3/Z4${zpRange(z, "Z3", "Z4")}.`);
+  };
+  const capSession = (session: { title: string; type: string; description: string; km: number }) => {
+    const km = Math.min(session.km, caps.strongCapKm);
+    return { ...session, km, description: km < session.km ? scaledStrong(session.type, km) : session.description };
+  };
+
   const workouts: Workout[] = [];
   for (let week = 1; week <= weeks; week += 1) {
     const recovery = weeks === 4 ? week === 3 : week === 4;
     const finalWeek = week === weeks;
+    const longStep = student.level === "iniciante" ? 0.5 : 1;
     const longKm = recovery
-      ? Math.max(10, effectiveBaseLong - 1)
-      : Math.min((student.frequency === 3 ? 15 : 20) + longCapExtra, effectiveBaseLong + Math.max(0, week - 1));
-    const strong = strongRotation[(week - 1) % strongRotation.length];
-    const rhythm = rhythmRotation[(week - 1) % rhythmRotation.length];
+      ? Math.max(3, Math.min(caps.longCapKm, effectiveBaseLong - 1))
+      : Math.min(caps.longCapKm, effectiveBaseLong + Math.max(0, week - 1) * longStep);
+    const strong = capSession(strongRotation[(week - 1) % strongRotation.length]);
+    const rhythm = capSession(rhythmRotation[(week - 1) % rhythmRotation.length]);
+    const easyKm = Math.min(8, caps.easyCapKm);
+    const recoveryEasyKm = Math.min(6, caps.easyCapKm);
 
     if (student.frequency === 3) {
       workouts.push(
         workout(student.id, week, "Segunda", recovery ? "Progressivo de recuperação" : strong.title, strong.type,
-          recovery ? strongWorkout(z, `8 km controlados em Z2${zp(z, "Z2")}, terminando em Z4${zp(z, "Z4")} sem forçar.`) : strong.description, strong.km),
+          recovery ? strongWorkout(z, `${fmtKm(Math.min(8, caps.strongCapKm))} km controlados em Z2${zp(z, "Z2")}, terminando em Z4${zp(z, "Z4")} sem forçar.`) : strong.description,
+          recovery ? Math.min(8, caps.strongCapKm) : strong.km),
         workout(student.id, week, "Quarta", recovery ? "Rodagem regenerativa" : "Rodagem leve", "rodagem-leve",
           recovery
-            ? `6 km em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`
-            : `8 km em Z2${zp(z, "Z2")} + educativos técnicos.`, recovery ? 6 : 8),
+            ? `${fmtKm(recoveryEasyKm)} km em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`
+            : `${fmtKm(easyKm)} km em Z2${zp(z, "Z2")} + educativos técnicos.` +
+              (student.level === "iniciante" ? " Pode alternar trote e caminhada para completar sem forçar." : ""),
+            recovery ? recoveryEasyKm : easyKm),
         workout(student.id, week, "Sábado", recovery ? "Longo leve" : "Longo progressivo", "longo",
           recovery
-            ? `1 km Z1${zp(z, "Z1")} + ${longKm - 1} km Z2${zp(z, "Z2")}. Todo confortável.`
-            : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} e fechamento em Z4${zp(z, "Z4")} = ${longKm} km.`, longKm),
+            ? `1 km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)} km Z2${zp(z, "Z2")}. Todo confortável.`
+            : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} e fechamento em Z4${zp(z, "Z4")} = ${fmtKm(longKm)} km.`, longKm),
       );
     } else {
       workouts.push(
         workout(student.id, week, "Segunda", "Rodagem leve de regeneração", "rodagem-leve",
-          `8 km em Z1${zp(z, "Z1")} + 4 acelerações progressivas de 100 m${recovery ? " + mobilidade" : ""}.`, 8),
+          `${fmtKm(easyKm)} km em Z1${zp(z, "Z1")} + 4 acelerações progressivas de 100 m${recovery ? " + mobilidade" : ""}.`, easyKm),
         workout(student.id, week, "Terça", recovery ? "Fartlek leve" : strong.title, strong.type,
-          recovery ? strongWorkout(z, `6x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z1${zp(z, "Z1")}).`) : strong.description,
-          recovery ? 7 : strong.km),
+          recovery ? strongWorkout(z, `${student.level === "iniciante" ? 4 : 6}x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z1${zp(z, "Z1")}).`) : strong.description,
+          recovery ? Math.min(7, caps.strongCapKm) : strong.km),
       );
       if (student.frequency === 5) {
         workouts.push(
           workout(student.id, week, "Quarta", "Rodagem leve Z1/Z2", "rodagem-leve",
-            `${recovery ? 6 : 8} km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`, recovery ? 6 : 8),
+            `${fmtKm(recovery ? recoveryEasyKm : easyKm)} km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`,
+            recovery ? recoveryEasyKm : easyKm),
         );
       }
       workouts.push(
         workout(student.id, week, "Quinta", rhythm.title, rhythm.type, rhythm.description, rhythm.km),
         workout(student.id, week, "Sábado", recovery ? "Longo leve" : finalWeek ? "Longo em blocos fortes" : "Longo progressivo", "longo",
           recovery
-            ? `1 km Z1${zp(z, "Z1")} + ${longKm - 1} km Z2${zp(z, "Z2")}. Recuo planejado.`
-            : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} com trechos Z3→Z4${zpRange(z, "Z3", "Z4")} = ${longKm} km.`, longKm),
+            ? `1 km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)} km Z2${zp(z, "Z2")}. Recuo planejado.`
+            : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} com trechos Z3→Z4${zpRange(z, "Z3", "Z4")} = ${fmtKm(longKm)} km.`, longKm),
       );
+    }
+  }
+
+  if (neverRan) {
+    // Quem nunca correu começa em minutos/metros, alternando trote leve
+    // e caminhada, sem treino forte em Z4/Z5; a proporção de trote sobe
+    // semana a semana até o trote contínuo leve.
+    for (const item of workouts) {
+      const ratio = item.week <= 1 ? "1 min trotando + 2 min caminhando"
+        : item.week === 2 ? "2 min trotando + 1 min caminhando"
+        : item.week === 3 ? "4 min trotando + 1 min caminhando"
+        : "trote contínuo bem leve, caminhando só se precisar";
+      const minutes = Math.round(item.distanceKm * 9);
+      item.title = item.type === "longo" ? "Corre e caminha (o mais longo da semana)" : "Corre e caminha";
+      item.type = "corre-caminha";
+      item.description =
+        `${minutes} min alternando ${ratio}, em ritmo de conversa (Z1/Z2${zpRange(z, "Z1", "Z2")}), ` +
+        `total de aproximadamente ${fmtKm(item.distanceKm * 1000)} m. Sem forçar: terminar querendo voltar.`;
     }
   }
 
@@ -603,13 +752,15 @@ export function generateCycle(input: {
         }
         if (index > raceWeekdayIndex) {
           return {
-            ...item, title: "Rodagem regenerativa pós-prova", type: "rodagem-leve", distanceKm: 5,
-            description: `5 km bem leves em Z1${zp(z, "Z1")} + mobilidade. Soltar as pernas depois da prova.`,
+            ...item, title: "Rodagem regenerativa pós-prova", type: "rodagem-leve",
+            distanceKm: Math.min(5, caps.easyCapKm),
+            description: `${fmtKm(Math.min(5, caps.easyCapKm))} km bem leves em Z1${zp(z, "Z1")} + mobilidade. Soltar as pernas depois da prova.`,
           };
         }
         return {
-          ...item, title: "Rodagem leve pré-prova", type: "rodagem-leve", distanceKm: 5,
-          description: `5 km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + educativos técnicos + 4 acelerações progressivas de 100 m. Semana da prova: guardar energia.`,
+          ...item, title: "Rodagem leve pré-prova", type: "rodagem-leve",
+          distanceKm: Math.min(5, caps.easyCapKm),
+          description: `${fmtKm(Math.min(5, caps.easyCapKm))} km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + educativos técnicos + 4 acelerações progressivas de 100 m. Semana da prova: guardar energia.`,
         };
       });
     if (!taperWeek.some((item) => item.type === "prova")) taperWeek.push(raceWorkout);
@@ -626,22 +777,23 @@ export function generateCycle(input: {
       const item = workouts[i];
       if (item.week !== weeks) continue;
       if (item.type === "longo") {
-        const km = Math.max(10, baseLong - 3);
+        const km = Math.max(3, Math.min(caps.longCapKm, baseLong - (student.level === "iniciante" ? 1 : 3)));
         workouts[i] = {
           ...item, title: "Longo leve pré-prova", distanceKm: km,
-          description: `1 km Z1${zp(z, "Z1")} + ${km - 1} km Z2${zp(z, "Z2")}. Todo confortável: a prova é na semana que vem.`,
+          description: `1 km Z1${zp(z, "Z1")} + ${fmtKm(km - 1)} km Z2${zp(z, "Z2")}. Todo confortável: a prova é na semana que vem.`,
         };
       } else if (item.type !== "rodagem-leve") {
+        const km = Math.min(7, caps.strongCapKm);
         workouts[i] = {
-          ...item, title: "Treino controlado pré-prova", distanceKm: 7,
-          description: strongWorkout(z, `6 km controlados em Z2${zp(z, "Z2")}, terminando em Z3${zp(z, "Z3")} sem forçar. Semana que vem tem prova.`),
+          ...item, title: "Treino controlado pré-prova", distanceKm: km,
+          description: strongWorkout(z, `${fmtKm(Math.max(3, km - 1))} km controlados em Z2${zp(z, "Z2")}, terminando em Z3${zp(z, "Z3")} sem forçar. Semana que vem tem prova.`),
         };
       }
     }
     raceNote = " A prova cai logo depois deste ciclo: a última semana já alivia (taper) para chegar descansado, sem longo pesado.";
   } else if (race) {
     raceNote =
-      ` Este ciclo é etapa de construção rumo à prova${longCapExtra ? ", com o longo subindo de forma gradual, sem saltos" : ""}; ` +
+      ` Este ciclo é etapa de construção rumo à prova, com o longo subindo de forma gradual, sem saltos; ` +
       "a semana da prova (taper) entra no ciclo em que ela cair.";
   }
 
@@ -665,7 +817,13 @@ export function generateCycle(input: {
     summary:
       (race ? `${raceTargetLabel(race, cycleStart)}. ` : "") +
       `Ciclo de ${weeks} semanas para ${student.name} (${student.frequency} dias/semana), foco em ${student.goal}. ` +
-      `Volume planejado de aproximadamente ${totalKm} km, com semana de recuperação e reavaliação ao fim do ciclo.` +
+      `Volume planejado de aproximadamente ${fmtKm(totalKm)} km, com semana de recuperação e reavaliação ao fim do ciclo.` +
+      ` Montado para nível ${student.level}${goalKm ? ` com meta de ${fmtKm(goalKm)} km` : ""}` +
+      `${neverRan ? `; nunca correu → começa corre/caminha em minutos, sessão mais longa de ${fmtKm(baseLong)} km` : currentKm ? `; hoje corre até ${fmtKm(currentKm)} km → longo inicial de ${fmtKm(baseLong)} km` : student.level === "iniciante" ? `; sem distância atual informada, longo inicial conservador de ${fmtKm(baseLong)} km` : ""}.` +
+      (student.level === "iniciante" || (goalKm !== null && goalKm <= 10)
+        ? ` Teto aplicado para ${student.level}${goalKm ? ` com meta de ${fmtKm(goalKm)} km` : ""}: ` +
+          `longo de sábado começando em ${fmtKm(baseLong)} km e no máximo ${fmtKm(caps.longCapKm)} km neste ciclo.`
+        : "") +
       raceNote +
       (input.feedbackNote ? ` Ajuste considerado a partir do feedback: ${input.feedbackNote}` : ""),
     workouts,

@@ -23,6 +23,7 @@ export async function POST(request: Request) {
     weeks: body.weeks === 4 || body.weeks === 5 ? body.weeks : undefined,
     longKm: typeof body.longKm === "number" ? body.longKm : undefined,
     feedbackNote: typeof body.feedbackNote === "string" ? body.feedbackNote : undefined,
+    currentKm: typeof body.currentKm === "number" && body.currentKm > 0 ? body.currentKm : undefined,
     race,
   });
 

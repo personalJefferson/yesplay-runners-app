@@ -154,7 +154,7 @@ describe("modelos de treino", () => {
     }
     // parte principal continua com séries, zona, pace e velocidade
     const intervalado = casos[0].cycle.workouts.find((w) => w.week === 1 && w.weekday === "Segunda")!;
-    expect(intervalado.description).toContain("Bloco 3 · Treino alvo: 7x1.000 m em Z4 (4'34–4'21/km · 13,1–13,8 km/h)");
+    expect(intervalado.description).toContain("Bloco 3 · Treino alvo: 5x1.000 m em Z4 (4'34–4'21/km · 13,1–13,8 km/h)");
     // semana de recuperação mantém os blocos, sem forçar
     const recuperacao = casos[0].cycle.workouts.find((w) => w.title === "Progressivo de recuperação")!;
     expect(recuperacao.description).toContain("Bloco 3 · Treino alvo:");
@@ -238,5 +238,49 @@ describe("ficha de saúde", () => {
   it("resumo mostra peso, altura, IMC e gordura só quando preenchidos", () => {
     expect(healthSummary({ weightKg: 72.5, heightCm: 175, bodyFatPercent: 15 })).toContain("IMC 23,7");
     expect(healthSummary({})).toBe("");
+  });
+});
+
+describe("tetos por nível e meta (regressão: iniciante de 5 km com longo de 15 km)", () => {
+  const iniciante5km = {
+    ...demoStudents[3], frequency: 3 as const, level: "iniciante" as const,
+    goal: "fazer até 5 km",
+  };
+
+  it("iniciante sem meta preenchida não recebe longo de 15 km", () => {
+    for (const frequency of [3, 4, 5] as const) {
+      const cycle = generateCycle({ student: { ...iniciante5km, frequency }, weeks: 4 });
+      const longs = cycle.workouts.filter((w) => w.type === "longo");
+      expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(8);
+      // Sem distância atual informada, começa conservador em 3 km.
+      expect(longs[0].distanceKm).toBeLessThanOrEqual(3.5);
+      expect(cycle.workouts.every((w) => w.distanceKm <= 8)).toBe(true);
+      expect(cycle.summary).toContain("nível iniciante com meta de 5 km");
+    }
+  });
+
+  it("iniciante que hoje corre só 3 km começa com longo de 3 km", () => {
+    const cycle = generateCycle({ student: iniciante5km, weeks: 4, currentKm: 3 });
+    const longs = cycle.workouts.filter((w) => w.type === "longo");
+    expect(longs[0].distanceKm).toBeLessThanOrEqual(3.5);
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(8);
+    expect(cycle.summary).toContain("hoje corre até 3 km → longo inicial de 3 km");
+    // Forte e leve também proporcionais, com caminhada/trote permitido.
+    expect(cycle.workouts.every((w) => w.distanceKm <= 8)).toBe(true);
+    expect(cycle.workouts.some((w) => w.description.includes("caminhada"))).toBe(true);
+  });
+
+  it("iniciante sem objetivo em km também não recebe longo de 15 km", () => {
+    const cycle = generateCycle({
+      student: { ...iniciante5km, goal: "evoluir na corrida" }, weeks: 4,
+    });
+    const longs = cycle.workouts.filter((w) => w.type === "longo");
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(10);
+  });
+
+  it("avançado mantém o método: longo de 15–20 km sem meta curta", () => {
+    const cycle = generateCycle({ student: demoStudents[0], weeks: 5 });
+    const longs = cycle.workouts.filter((w) => w.type === "longo");
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBe(20);
   });
 });
