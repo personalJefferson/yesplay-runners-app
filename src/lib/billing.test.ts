@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import {
+  billingCycleState,
+  billingScheduleDates,
+  billingStartLabel,
+  currentDueDate,
+  DEFAULT_BILLING_SETTINGS,
+  firstDueDate,
+  isBillingActive,
+  loadBillingSettings,
+  normalizeBillingSettings,
+  validateBillingSettings,
+} from "./billing";
+
+describe("cobrança ativa a partir de janeiro de 2027", () => {
+  it("padrão é 01/01/2027 com vencimento dia 10", () => {
+    expect(DEFAULT_BILLING_SETTINGS).toEqual({ billingStartDate: "2027-01-01", dueDay: 10 });
+    expect(billingStartLabel(DEFAULT_BILLING_SETTINGS)).toBe("janeiro de 2027");
+    expect(firstDueDate(DEFAULT_BILLING_SETTINGS)).toBe("2027-01-10");
+  });
+
+  it("antes do início não cobra, não atrasa e não bloqueia", () => {
+    for (const today of ["2026-12-16", "2026-12-25", "2026-12-31"]) {
+      const state = billingCycleState(DEFAULT_BILLING_SETTINGS, today, false);
+      expect(state.active).toBe(false);
+      expect(state.blocked).toBe(false);
+      expect(state.status).toBe("pendente");
+      expect(state.action).toBe("nenhuma");
+      expect(state.label).toBe("Mensalidade começa em janeiro de 2027");
+      expect(state.dueDate).toBe("2027-01-10");
+      expect(state.referenceMonth).toBe("2027-01-01");
+    }
+    expect(isBillingActive(DEFAULT_BILLING_SETTINGS, "2026-12-31")).toBe(false);
+    expect(isBillingActive(DEFAULT_BILLING_SETTINGS, "2027-01-01")).toBe(true);
+  });
+
+  it("a partir do início volta a régua: dias 5, 10, 13, 17, 24 e bloqueio dia 25", () => {
+    const at = (today: string, paid = false) => billingCycleState(DEFAULT_BILLING_SETTINGS, today, paid);
+    expect(at("2027-01-05").action).toBe("lembrete-antecipado");
+    expect(at("2027-01-10").action).toBe("vencimento");
+    expect(at("2027-01-13").action).toBe("atraso-3");
+    expect(at("2027-01-17").action).toBe("atraso-7");
+    expect(at("2027-01-24").action).toBe("ultimo-aviso");
+    expect(at("2027-01-24").blocked).toBe(false);
+    expect(at("2027-01-25").action).toBe("bloquear");
+    expect(at("2027-01-25").blocked).toBe(true);
+    expect(at("2027-01-25", true).blocked).toBe(false);
+    expect(at("2027-01-11").status).toBe("atrasado");
+    expect(at("2027-01-09").status).toBe("pendente");
+  });
+
+  it("trocar o dia do vencimento muda a régua e o bloqueio é 15 dias depois", () => {
+    const settings = { billingStartDate: "2027-01-01", dueDay: 20 };
+    expect(firstDueDate(settings)).toBe("2027-01-20");
+    expect(billingScheduleDates("2027-01-20")).toEqual({
+      reminder: "2027-01-15",
+      due: "2027-01-20",
+      overdue3: "2027-01-23",
+      overdue7: "2027-01-27",
+      lastWarning: "2027-02-03",
+      block: "2027-02-04",
+    });
+    expect(billingCycleState(settings, "2027-02-03", false).blocked).toBe(false);
+    expect(billingCycleState(settings, "2027-02-04", false).blocked).toBe(true);
+    // Em fevereiro o ciclo vira para o vencimento de fevereiro.
+    expect(currentDueDate(settings, "2027-02-15")).toBe("2027-02-20");
+  });
+
+  it("começar depois do dia do vencimento joga o primeiro vencimento para o mês seguinte", () => {
+    const settings = { billingStartDate: "2027-01-15", dueDay: 10 };
+    expect(firstDueDate(settings)).toBe("2027-02-10");
+    const state = billingCycleState(settings, "2027-01-20", false);
+    expect(state.active).toBe(true);
+    expect(state.status).toBe("pendente");
+    expect(state.dueDate).toBe("2027-02-10");
+    expect(state.referenceMonth).toBe("2027-02-01");
+  });
+
+  it("valida o formulário: data válida e dia de 1 a 28", () => {
+    expect(validateBillingSettings({ billingStartDate: "2027-02-01", dueDay: "15" }).settings)
+      .toEqual({ billingStartDate: "2027-02-01", dueDay: 15 });
+    expect(validateBillingSettings({ billingStartDate: "", dueDay: "10" }).error).toBeTruthy();
+    expect(validateBillingSettings({ billingStartDate: "2027-02-30", dueDay: "10" }).error).toBeTruthy();
+    expect(validateBillingSettings({ billingStartDate: "2027-01-01", dueDay: "0" }).error).toBeTruthy();
+    expect(validateBillingSettings({ billingStartDate: "2027-01-01", dueDay: "29" }).error).toBeTruthy();
+    expect(validateBillingSettings({ billingStartDate: "2027-01-01", dueDay: "abc" }).error).toBeTruthy();
+  });
+
+  it("sem tabela no banco, usa o padrão sem quebrar", async () => {
+    expect(normalizeBillingSettings(null)).toEqual(DEFAULT_BILLING_SETTINGS);
+    expect(normalizeBillingSettings({ billing_start_date: "2027-03-01", due_day: 5 }))
+      .toEqual({ billingStartDate: "2027-03-01", dueDay: 5 });
+    expect(normalizeBillingSettings({ billing_start_date: "lixo", due_day: 99 }))
+      .toEqual(DEFAULT_BILLING_SETTINGS);
+
+    const missingTable = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: null, error: { message: "relation does not exist" } }),
+          }),
+        }),
+      }),
+    };
+    await expect(loadBillingSettings(missingTable)).resolves.toEqual({
+      settings: DEFAULT_BILLING_SETTINGS,
+      available: false,
+    });
+    await expect(loadBillingSettings(null)).resolves.toEqual({
+      settings: DEFAULT_BILLING_SETTINGS,
+      available: false,
+    });
+  });
+});

@@ -1,0 +1,290 @@
+/**
+ * Configuração da cobrança da mensalidade.
+ *
+ * Jefferson definiu em 2026-12-16: as mensalidades ficam ativas a partir de
+ * janeiro de 2027, sem ele precisar gerar cobrança antes disso, e ele quer
+ * um campo para trocar a data da cobrança. Por isso existem dois ajustes
+ * salvos no banco (tabela billing_settings), editáveis em Pagamentos:
+ *
+ * - billingStartDate: data a partir da qual a cobrança fica ativa
+ *   (padrão 01/01/2027). Antes dela ninguém é cobrado, não há atraso e
+ *   ninguém é bloqueado por mensalidade (bloqueio manual continua valendo).
+ * - dueDay: dia do vencimento de cada mês (padrão 10, aceita 1–28).
+ *
+ * Régua a partir do vencimento: lembrete 5 dias antes, avisos 3, 7 e 14
+ * dias depois e bloqueio 15 dias depois do vencimento. Com o padrão
+ * (dia 10), é a régua de sempre: dias 5, 10, 13, 17, 24 e bloqueio dia 25.
+ *
+ * Sem a tabela no banco (SQL ainda não executado), vale o padrão
+ * janeiro/2027 + dia 10, para o app já se comportar certo.
+ */
+
+export interface BillingSettings {
+  /** Data ISO (AAAA-MM-DD) a partir da qual a cobrança fica ativa. */
+  billingStartDate: string;
+  /** Dia do vencimento de cada mês, de 1 a 28. */
+  dueDay: number;
+}
+
+export const DEFAULT_BILLING_SETTINGS: BillingSettings = {
+  billingStartDate: "2027-01-01",
+  dueDay: 10,
+};
+
+export type BillingAction =
+  | "nenhuma"
+  | "lembrete-antecipado"
+  | "vencimento"
+  | "atraso-3"
+  | "atraso-7"
+  | "ultimo-aviso"
+  | "bloquear";
+
+export interface BillingCycleState {
+  /** A cobrança já está ativa (hoje chegou na data de início)? */
+  active: boolean;
+  /** Vencimento do ciclo atual (ou do primeiro ciclo, se ainda não começou). */
+  dueDate: string;
+  /** Data do bloqueio por falta de pagamento deste ciclo (vencimento + 15 dias). */
+  blockDate: string;
+  /** Mês de referência do ciclo, AAAA-MM-01 (chave da tabela payments). */
+  referenceMonth: string;
+  status: "pago" | "pendente" | "atrasado" | "bloqueado";
+  blocked: boolean;
+  action: BillingAction;
+  label: string;
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseISODate(iso: string): { year: number; month: number; day: number } | null {
+  if (!ISO_DATE.test(iso || "")) return null;
+  const [year, month, day] = iso.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+function toISODate(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function addDays(iso: string, days: number): string {
+  const parsed = parseISODate(iso)!;
+  return toISODate(new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day + days)));
+}
+
+function diffDays(fromISO: string, toISO: string): number {
+  const from = parseISODate(fromISO)!;
+  const to = parseISODate(toISO)!;
+  return Math.round(
+    (Date.UTC(to.year, to.month - 1, to.day) - Date.UTC(from.year, from.month - 1, from.day)) / 86_400_000,
+  );
+}
+
+/** Aceita o que vier do banco/formulário e cai para o padrão no que não servir. */
+export function normalizeBillingSettings(input?: {
+  billingStartDate?: unknown;
+  dueDay?: unknown;
+  billing_start_date?: unknown;
+  due_day?: unknown;
+} | null): BillingSettings {
+  const startRaw = input?.billingStartDate ?? input?.billing_start_date;
+  const start = typeof startRaw === "string" ? startRaw.slice(0, 10) : "";
+  const dueRaw = Number(input?.dueDay ?? input?.due_day);
+  return {
+    billingStartDate: parseISODate(start) ? start : DEFAULT_BILLING_SETTINGS.billingStartDate,
+    dueDay:
+      Number.isInteger(dueRaw) && dueRaw >= 1 && dueRaw <= 28
+        ? dueRaw
+        : DEFAULT_BILLING_SETTINGS.dueDay,
+  };
+}
+
+/** Valida o formulário do treinador; devolve erro em português ou as configurações. */
+export function validateBillingSettings(input: {
+  billingStartDate: string;
+  dueDay: string;
+}): { settings?: BillingSettings; error?: string } {
+  const start = (input.billingStartDate || "").trim();
+  if (!parseISODate(start)) {
+    return { error: "Informe a data a partir da qual a cobrança fica ativa." };
+  }
+  const dueDay = Number(input.dueDay);
+  if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 28) {
+    return { error: "O dia do vencimento precisa ser um número de 1 a 28." };
+  }
+  return { settings: { billingStartDate: start, dueDay } };
+}
+
+export function isBillingActive(settings: BillingSettings, todayISO: string): boolean {
+  return todayISO >= settings.billingStartDate;
+}
+
+/**
+ * Primeiro vencimento da cobrança: o primeiro dia de vencimento que cai na
+ * data de início ou depois dela. Começando em 01/01/2027 com vencimento
+ * dia 10, o primeiro vencimento é 10/01/2027. Se ele começar depois do dia
+ * do vencimento (ex.: 15/01), o primeiro vencimento é o do mês seguinte,
+ * para ninguém nascer atrasado.
+ */
+export function firstDueDate(settings: BillingSettings): string {
+  const start = parseISODate(settings.billingStartDate)!;
+  const sameMonth = `${start.year}-${String(start.month).padStart(2, "0")}-${String(settings.dueDay).padStart(2, "0")}`;
+  if (sameMonth >= settings.billingStartDate) return sameMonth;
+  const next = new Date(Date.UTC(start.year, start.month, settings.dueDay));
+  return toISODate(next);
+}
+
+function dueDateMonthsAfter(firstDue: string, months: number, dueDay: number): string {
+  const parsed = parseISODate(firstDue)!;
+  return toISODate(new Date(Date.UTC(parsed.year, parsed.month - 1 + months, dueDay)));
+}
+
+/**
+ * Vencimento do ciclo que vale hoje. Cada ciclo vai de 5 dias antes do
+ * vencimento (lembrete) até 5 dias antes do vencimento seguinte. Antes do
+ * primeiro ciclo, vale o primeiro vencimento.
+ */
+export function currentDueDate(settings: BillingSettings, todayISO: string): string {
+  const first = firstDueDate(settings);
+  if (todayISO < addDays(first, -5)) return first;
+  let months = 0;
+  // Avança mês a mês até o ciclo que contém hoje (poucas voltas no uso real).
+  while (todayISO >= addDays(dueDateMonthsAfter(first, months + 1, settings.dueDay), -5)) {
+    months += 1;
+    if (months > 600) break;
+  }
+  return dueDateMonthsAfter(first, months, settings.dueDay);
+}
+
+/** Datas da régua de um ciclo: lembrete, vencimento, avisos e bloqueio. */
+export function billingScheduleDates(dueDate: string): {
+  reminder: string;
+  due: string;
+  overdue3: string;
+  overdue7: string;
+  lastWarning: string;
+  block: string;
+} {
+  return {
+    reminder: addDays(dueDate, -5),
+    due: dueDate,
+    overdue3: addDays(dueDate, 3),
+    overdue7: addDays(dueDate, 7),
+    lastWarning: addDays(dueDate, 14),
+    block: addDays(dueDate, 15),
+  };
+}
+
+const MONTH_NAMES = [
+  "janeiro", "fevereiro", "março", "abril", "maio", "junho",
+  "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+];
+
+/** "janeiro de 2027" a partir da data de início configurada. */
+export function billingStartLabel(settings: BillingSettings): string {
+  const start = parseISODate(settings.billingStartDate)!;
+  return `${MONTH_NAMES[start.month - 1]} de ${start.year}`;
+}
+
+/** "01/01/2027" para mostrar a data configurada. */
+export function formatBillingDate(iso: string): string {
+  const parsed = parseISODate(iso);
+  if (!parsed) return iso;
+  return `${String(parsed.day).padStart(2, "0")}/${String(parsed.month).padStart(2, "0")}/${parsed.year}`;
+}
+
+/** "05/01" para a lista da régua. */
+export function formatBillingDayMonth(iso: string): string {
+  const parsed = parseISODate(iso);
+  if (!parsed) return iso;
+  return `${String(parsed.day).padStart(2, "0")}/${String(parsed.month).padStart(2, "0")}`;
+}
+
+/** "janeiro de 2027" a partir de um vencimento (mês de referência do Pix). */
+export function billingReferenceLabel(dueDate: string): string {
+  const parsed = parseISODate(dueDate)!;
+  return `${MONTH_NAMES[parsed.month - 1]} de ${parsed.year}`;
+}
+
+/**
+ * Estado da mensalidade hoje. Antes da data de início: nada a cobrar, sem
+ * atraso e sem bloqueio. Depois: pendente até o vencimento, atrasado até
+ * 15 dias depois e bloqueado a partir daí, se não pagou.
+ */
+export function billingCycleState(
+  settings: BillingSettings,
+  todayISO: string,
+  paid: boolean,
+): BillingCycleState {
+  const dueDate = currentDueDate(settings, todayISO);
+  const schedule = billingScheduleDates(dueDate);
+  const referenceMonth = `${dueDate.slice(0, 7)}-01`;
+  const base = { dueDate, blockDate: schedule.block, referenceMonth };
+
+  if (!isBillingActive(settings, todayISO)) {
+    return {
+      ...base,
+      active: false,
+      status: "pendente",
+      blocked: false,
+      action: "nenhuma",
+      label: `Mensalidade começa em ${billingStartLabel(settings)}`,
+    };
+  }
+  if (paid) {
+    return { ...base, active: true, status: "pago", blocked: false, action: "nenhuma", label: "Mensalidade paga" };
+  }
+
+  const offset = diffDays(dueDate, todayISO);
+  const action: BillingAction =
+    offset >= 15 ? "bloquear"
+    : offset === 14 ? "ultimo-aviso"
+    : offset === 7 ? "atraso-7"
+    : offset === 3 ? "atraso-3"
+    : offset === 0 ? "vencimento"
+    : offset === -5 ? "lembrete-antecipado"
+    : "nenhuma";
+
+  if (offset >= 15) {
+    return {
+      ...base, active: true, status: "bloqueado", blocked: true, action,
+      label: "Acesso bloqueado — pague para liberar",
+    };
+  }
+  if (offset > 0) {
+    return {
+      ...base, active: true, status: "atrasado", blocked: false, action,
+      label: `Em atraso — bloqueio em ${formatBillingDayMonth(schedule.block)}`,
+    };
+  }
+  return {
+    ...base, active: true, status: "pendente", blocked: false, action,
+    label: `Vence dia ${settings.dueDay}`,
+  };
+}
+
+/**
+ * Lê as configurações salvas no Supabase. Tabela ainda não criada (SQL não
+ * executado) ou qualquer erro: devolve o padrão e available=false, sem
+ * quebrar o app — a cobrança já nasce ativa só em janeiro de 2027.
+ */
+export async function loadBillingSettings(
+  supabase: { from: (table: string) => any } | null | undefined,
+): Promise<{ settings: BillingSettings; available: boolean }> {
+  if (!supabase) return { settings: DEFAULT_BILLING_SETTINGS, available: false };
+  try {
+    const { data, error } = await supabase
+      .from("billing_settings")
+      .select("billing_start_date, due_day")
+      .eq("id", 1)
+      .maybeSingle();
+    if (error) return { settings: DEFAULT_BILLING_SETTINGS, available: false };
+    return { settings: normalizeBillingSettings(data), available: true };
+  } catch {
+    return { settings: DEFAULT_BILLING_SETTINGS, available: false };
+  }
+}

@@ -1,5 +1,12 @@
 import { NextResponse } from "next/server";
 import { MONTHLY_FEE } from "@/lib/domain";
+import {
+  billingCycleState,
+  billingStartLabel,
+  isBillingActive,
+  loadBillingSettings,
+} from "@/lib/billing";
+import { todayInSaoPaulo } from "@/lib/studentWeek";
 import { getSupabaseAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
@@ -67,8 +74,22 @@ export async function POST(request: Request) {
       if (studentRow && Number(studentRow.monthly_fee) > 0) amount = Number(studentRow.monthly_fee);
     }
 
-    const now = new Date();
-    const dueDate = body.dueDate || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-10`;
+    // Cobrança só a partir da data configurada (padrão: janeiro de 2027) e
+    // com vencimento no dia configurado (padrão: dia 10), salvo dueDate
+    // explícito de quem chamou.
+    const { settings: billing } = await loadBillingSettings(admin);
+    const todayISO = todayInSaoPaulo();
+    if (!isBillingActive(billing, todayISO)) {
+      return NextResponse.json(
+        {
+          configured: true,
+          billingActive: false,
+          message: `A mensalidade começa em ${billingStartLabel(billing)}. Ainda não há cobrança para gerar.`,
+        },
+        { status: 409 },
+      );
+    }
+    const dueDate = body.dueDate || billingCycleState(billing, todayISO, false).dueDate;
     const payment = await asaas("/v3/payments", {
       method: "POST",
       body: JSON.stringify({
