@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireAppRole } from "@/lib/apiAuth";
 
 export const runtime = "nodejs";
 
@@ -14,6 +15,8 @@ interface WhatsAppBody {
  * Sem credenciais, devolve um link wa.me pronto para o treinador tocar e enviar.
  */
 export async function POST(request: Request) {
+  const auth = await requireAppRole(request, ["coach"]);
+  if (!auth.ok) return NextResponse.json({ message: auth.message }, { status: auth.status });
   const body = (await request.json().catch(() => ({}))) as WhatsAppBody;
   const phone = (body.phone || process.env.WHATSAPP_FALLBACK_NUMBER || "").replace(/\D/g, "");
   if (!phone) return NextResponse.json({ message: "Informe o telefone com DDI e DDD." }, { status: 400 });

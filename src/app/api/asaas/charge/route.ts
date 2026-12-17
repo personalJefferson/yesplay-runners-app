@@ -8,6 +8,7 @@ import {
 } from "@/lib/billing";
 import { todayInSaoPaulo } from "@/lib/studentWeek";
 import { getSupabaseAdminClient } from "@/lib/supabase";
+import { requireAppRole } from "@/lib/apiAuth";
 
 export const runtime = "nodejs";
 
@@ -39,6 +40,8 @@ async function asaas(path: string, init: RequestInit) {
 
 /** Cria uma cobrança Pix nova do mês. Não usa Pix Automático. */
 export async function POST(request: Request) {
+  const auth = await requireAppRole(request, ["coach", "student"]);
+  if (!auth.ok) return NextResponse.json({ message: auth.message }, { status: auth.status });
   if (!process.env.ASAAS_API_KEY) {
     return NextResponse.json(
       { configured: false, message: "Cobrança automática não configurada; use o Pix direto do treinador." },

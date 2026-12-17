@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { generateCycle, type Student } from "@/lib/domain";
 import type { StudentRace } from "@/lib/races";
+import { requireAppRole } from "@/lib/apiAuth";
 
 export const runtime = "nodejs";
 
@@ -9,6 +10,8 @@ export const runtime = "nodejs";
  * Sem OPENAI_API_KEY, usa o gerador determinístico baseado no método YesPlay.
  */
 export async function POST(request: Request) {
+  const auth = await requireAppRole(request, ["coach"]);
+  if (!auth.ok) return NextResponse.json({ message: auth.message }, { status: auth.status });
   const body = await request.json().catch(() => null);
   const student = body?.student as Student | undefined;
   if (!student?.id || !student?.zones) {

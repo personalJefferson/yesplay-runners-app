@@ -112,8 +112,18 @@ import {
   zonesToSaveOnPublish,
   type GoalFocus,
 } from "@/lib/trainingPlan";
+import {
+  isVisitorAccessMissing,
+  validateVisitorInviteForm,
+  visitorDemoData,
+  visitorInviteLink,
+  visitorInviteStatus,
+  visitorInviteStatusLabel,
+  visitorLoginDecision,
+  type VisitorInvite,
+} from "@/lib/visitor";
 
-type Role = "coach" | "student" | "blocked" | null;
+type Role = "coach" | "student" | "blocked" | "visitor" | null;
 type View = "painel" | "alunos" | "gerador" | "treinos" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento";
 
 function paymentPillLabel(student: Student, billing: BillingSettings, active: boolean): string {
@@ -602,7 +612,7 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [authMode, setAuthMode] = useState<"login" | "student-invite">("login");
+  const [authMode, setAuthMode] = useState<"login" | "student-invite" | "visitor-invite">("login");
   const [signupName, setSignupName] = useState("");
   const [signupPhone, setSignupPhone] = useState("");
   const [inviteCode, setInviteCode] = useState("");
@@ -680,6 +690,17 @@ export default function Home() {
   const [currentKmText, setCurrentKmText] = useState("");
   const [currentKmTouched, setCurrentKmTouched] = useState(false);
   const [neverRan, setNeverRan] = useState(false);
+  // Professor visitante: convites gerados pelo treinador e, para quem
+  // entra como visitante, se o acesso está bloqueado. A área dele usa
+  // só dados fictícios (visitorDemoData), sem consultar tabelas reais.
+  const [visitorInvites, setVisitorInvites] = useState<VisitorInvite[]>([]);
+  const [visitorAccess, setVisitorAccess] = useState<Record<string, string>>({});
+  const [visitorAvailable, setVisitorAvailable] = useState<boolean | null>(null);
+  const [visitorForm, setVisitorForm] = useState({ name: "", email: "" });
+  const [visitorBusy, setVisitorBusy] = useState(false);
+  const [visitorLink, setVisitorLink] = useState("");
+  const [visitorBlocked, setVisitorBlocked] = useState(false);
+  const visitorDemo = useMemo(() => visitorDemoData(), []);
 
   useEffect(() => {
     if (!feedbackSuccess) return;
@@ -811,6 +832,12 @@ export default function Home() {
       setAuthMode("student-invite");
       setNotice("Convite recebido. Crie sua senha com o mesmo e-mail que o treinador cadastrou.");
     }
+    const conviteProfessor = params.get("convite-professor");
+    if (conviteProfessor) {
+      setInviteCode(conviteProfessor);
+      setAuthMode("visitor-invite");
+      setNotice("Convite de professor visitante recebido. Crie sua senha com o mesmo e-mail do convite: o acesso é só para visualizar o app com dados de demonstração.");
+    }
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }
@@ -850,6 +877,16 @@ export default function Home() {
       setCurrentStudentId(blocked.id);
       setView("pagamento");
     }
+  }
+
+  // Login junto nas rotas de API (IA, WhatsApp, cobrança): o servidor
+  // confere o papel e recusa professor visitante e chamada sem login.
+  async function authHeaders(): Promise<Record<string, string>> {
+    const supabase = getSupabaseBrowserClient();
+    const { data } = supabase ? await supabase.auth.getSession() : { data: { session: null } };
+    return data.session
+      ? { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` }
+      : { "Content-Type": "application/json" };
   }
 
   async function loadMessages() {
@@ -1283,7 +1320,7 @@ export default function Home() {
   // Atualiza mensagens a cada 30 segundos com o app aberto (sem push por
   // enquanto: a notificação é o contador/alerta dentro do app).
   useEffect(() => {
-    if (!configured || !role) return;
+    if (!configured || !role || role === "visitor") return;
     // Mesmo se a tabela ainda não existia na última tentativa, continua
     // tentando: depois que o SQL é executado, ativa sozinho sem recarregar.
     const timer = window.setInterval(() => { void loadMessages(); }, 30_000);
@@ -1304,10 +1341,17 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, role, openConversationId, currentStudentId, messages.length]);
 
+  useEffect(() => {
+    if (configured && role === "coach" && view === "painel") {
+      void loadVisitorInvites();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role, view]);
+
   // Recarrega as provas ao abrir Minhas provas ou o gerador: se o SQL foi
   // executado depois do login, ativa sem precisar sair e entrar de novo.
   useEffect(() => {
-    if (configured && role && (view === "provas" || view === "gerador" || view === "alunos")) {
+    if (configured && role && role !== "visitor" && (view === "provas" || view === "gerador" || view === "alunos")) {
       void loadRaces();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1331,6 +1375,22 @@ export default function Home() {
         throw new Error("Seu acesso não está ativo no app. Se você foi excluído ou ainda não tem convite, fale com o treinador.");
       }
       setMyProfileId(data.user.id);
+      // Professor visitante: não carrega alunos, mensagens nem provas
+      // reais. A área dele é só a demonstração fictícia; bloqueado cai
+      // na tela de acesso bloqueado, sem dado nenhum.
+      const visitorDecision = visitorLoginDecision(profile.role, profile.access_status);
+      if (visitorDecision) {
+        setStudents([]); setWorkouts([]); setAlerts([]);
+        setMessages([]); setRaces([]);
+        setSelectedStudentId(""); setCurrentStudentId("");
+        setVisitorBlocked(visitorDecision === "revoked");
+        setRole("visitor");
+        setView("painel");
+        setNotice(visitorDecision === "revoked"
+          ? ""
+          : "Você entrou como professor visitante: só visualização, com alunos fictícios de demonstração.");
+        return;
+      }
       void loadMessages();
       void loadRaces();
       // Acesso marcado como bloqueado no banco só continua bloqueado se for
@@ -1389,6 +1449,53 @@ export default function Home() {
       if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
       if (!inviteCode.trim()) throw new Error("Cadastro somente por convite do treinador. Abra o link de convite que ele enviou.");
       const cleanEmail = email.trim().toLowerCase();
+      if (authMode === "visitor-invite") {
+        const { data: visitorStatus, error: visitorError } = await supabase.rpc("validate_visitor_invite", {
+          invite_code: inviteCode.trim(),
+          invite_email: cleanEmail,
+        });
+        if (visitorError) {
+          throw new Error(isVisitorAccessMissing(visitorError)
+            ? "O acesso de professor visitante ainda não foi ativado pelo treinador. Peça para ele ativar e gerar um novo convite."
+            : `Não foi possível validar o convite: ${visitorError.message}`);
+        }
+        if (visitorStatus !== "ok") {
+          const visitorMessages: Record<string, string> = {
+            email_diferente: "Este convite foi emitido para outro e-mail. Crie a conta com o mesmo e-mail que o treinador cadastrou.",
+            expirado: "Este convite expirou. Peça um novo convite ao treinador.",
+            usado: "Este convite já foi utilizado. Se você já criou a conta, use Entrar com seu e-mail e senha.",
+            revogado: "Este convite foi revogado pelo treinador.",
+            invalido: "Código de convite inválido. Abra o link que o treinador enviou, sem digitar o código na mão.",
+          };
+          throw new Error(visitorMessages[visitorStatus as string] || "Convite inválido. Peça um novo convite ao treinador.");
+        }
+        const { data: visitorData, error: visitorSignupError } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: {
+            data: {
+              full_name: signupName,
+              phone: signupPhone,
+              role: "visitor",
+              visitor_invite_code: inviteCode.trim(),
+            },
+          },
+        });
+        if (visitorSignupError) {
+          if (visitorSignupError.message.toLowerCase().includes("database error")) {
+            throw new Error("Não foi possível criar a conta com este convite. Confira se o e-mail é o mesmo do convite; se estiver certo, peça um novo convite ao treinador.");
+          }
+          throw visitorSignupError;
+        }
+        if (!visitorData.session) {
+          setNotice("Cadastro criado. Confirme o e-mail, se o Supabase pedir, e depois entre com sua senha.");
+          setAuthMode("login");
+          return;
+        }
+        setNotice("Conta de professor visitante criada. Você vê só a demonstração do app, sem alunos reais.");
+        await login(new Event("submit") as unknown as FormEvent);
+        return;
+      }
       const { data: inviteStatus } = await supabase.rpc("validate_student_invite", {
         invite_code: inviteCode.trim(),
         invite_email: cleanEmail,
@@ -1842,6 +1949,118 @@ export default function Home() {
     }
   }
 
+  async function loadVisitorInvites() {
+    if (!configured) return;
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    const { data, error: loadError } = await supabase
+      .from("coach_visitor_invites")
+      .select("id, email, full_name, code, expires_at, accepted_at, accepted_by, revoked_at, created_at")
+      .order("created_at", { ascending: false });
+    if (loadError) {
+      // Sem o SQL executado, o cartão avisa e não finge que funciona.
+      setVisitorAvailable(!isVisitorAccessMissing(loadError));
+      if (!isVisitorAccessMissing(loadError)) {
+        setError(`Não consegui carregar os professores visitantes: ${loadError.message}`);
+      }
+      return;
+    }
+    setVisitorAvailable(true);
+    setVisitorInvites((data || []).map((row) => ({
+      id: row.id,
+      email: row.email,
+      fullName: row.full_name || "",
+      code: row.code,
+      expiresAt: row.expires_at,
+      acceptedAt: row.accepted_at,
+      acceptedBy: row.accepted_by,
+      revokedAt: row.revoked_at,
+      createdAt: row.created_at,
+    })));
+    const { data: profileRows } = await supabase
+      .from("profiles")
+      .select("id, access_status")
+      .eq("role", "visitor");
+    const access: Record<string, string> = {};
+    for (const row of profileRows || []) access[row.id] = row.access_status;
+    setVisitorAccess(access);
+  }
+
+  async function createVisitorInvite(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    const formError = validateVisitorInviteForm(visitorForm.name, visitorForm.email);
+    if (formError) { setError(formError); return; }
+    if (!configured) {
+      setError("Convite de professor visitante só no ambiente real, depois do SQL de ativação.");
+      return;
+    }
+    setVisitorBusy(true);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const { data: auth } = await supabase!.auth.getUser();
+      if (!auth.user) throw new Error("Entre como treinador antes de gerar o convite.");
+      const code = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "").slice(0, 8);
+      const cleanEmail = visitorForm.email.trim().toLowerCase();
+      const { error: inviteError } = await supabase!.from("coach_visitor_invites").insert({
+        coach_id: auth.user.id,
+        email: cleanEmail,
+        full_name: visitorForm.name.trim(),
+        code,
+      });
+      if (inviteError) {
+        throw new Error(isVisitorAccessMissing(inviteError)
+          ? "O acesso de professor visitante ainda não foi ativado: execute o SQL yesplay-professor-visitante.sql no Supabase e tente de novo. Nenhum convite foi criado."
+          : inviteError.message);
+      }
+      setVisitorLink(visitorInviteLink(window.location.origin, code));
+      setVisitorForm({ name: "", email: "" });
+      setNotice(`Convite de professor visitante gerado para ${cleanEmail}. Envie o link somente para ele: vale 14 dias e o acesso é só visualização com dados de demonstração.`);
+      await loadVisitorInvites();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Erro ao gerar convite de professor visitante.");
+    } finally {
+      setVisitorBusy(false);
+    }
+  }
+
+  async function visitorAction(
+    invite: VisitorInvite,
+    action: "bloquear" | "desbloquear" | "revogar" | "reativar",
+  ) {
+    setError("");
+    setVisitorBusy(true);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+      const rpc = action === "revogar"
+        ? supabase.rpc("revoke_visitor_access", { p_invite_id: invite.id })
+        : action === "reativar"
+          ? supabase.rpc("reactivate_visitor_access", { p_invite_id: invite.id })
+          : supabase.rpc("set_visitor_blocked", { p_invite_id: invite.id, p_blocked: action === "bloquear" });
+      const { error: rpcError } = await rpc;
+      if (rpcError) {
+        throw new Error(isVisitorAccessMissing(rpcError)
+          ? "O acesso de professor visitante ainda não foi ativado: execute o SQL yesplay-professor-visitante.sql no Supabase."
+          : rpcError.message);
+      }
+      setNotice(
+        action === "bloquear"
+          ? `${invite.fullName || invite.email} bloqueado: não entra mais no app até você desbloquear.`
+          : action === "desbloquear"
+            ? `${invite.fullName || invite.email} desbloqueado: voltou o acesso de visualização.`
+            : action === "revogar"
+              ? `Acesso de ${invite.fullName || invite.email} revogado.`
+              : `Acesso de ${invite.fullName || invite.email} reativado.`,
+      );
+      await loadVisitorInvites();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui atualizar o professor visitante.");
+    } finally {
+      setVisitorBusy(false);
+    }
+  }
+
   async function generateDraft() {
     if (!selectedStudent) return;
     if (currentKmText.trim() && currentKmValue === null) {
@@ -1899,7 +2118,7 @@ export default function Home() {
         .join(" | ");
       const response = await fetch("/api/ai", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authHeaders(),
         // Ficha de saúde não sai do app: o aviso ao treinador é local, na tela do rascunho.
         body: JSON.stringify({
           student: { ...studentWithAdjustedZones, injuryHistory: undefined, healthConditions: undefined, weightKg: undefined, heightCm: undefined, bodyFatPercent: undefined, cpf: undefined },
@@ -2243,7 +2462,7 @@ export default function Home() {
     try {
       const response = await fetch("/api/whatsapp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authHeaders(),
         body: JSON.stringify({
           phone: student.phone, template, fallbackText: text,
           parameters: [student.name.replace(" (demo)", ""), formatBRL(studentFee(student)), `dia ${billingSettings.dueDay}`],
@@ -2341,7 +2560,7 @@ export default function Home() {
       }
       const response = await fetch("/api/asaas/charge", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authHeaders(),
         body: JSON.stringify({
           studentId: student.id,
           customerId: student.asaasCustomerId,
@@ -2499,18 +2718,26 @@ export default function Home() {
         { id: "mensagens", label: coachUnreadMessages ? `Mensagens (${coachUnreadMessages})` : "Mensagens" },
         { id: "alertas", label: `Alertas (${alerts.length})${alerts.some((alert) => alert.isNew) ? " • novo aluno" : ""}` }, { id: "ranking", label: "Ranking" },
       ]
-    : role === "student"
-      ? [
+    : role === "visitor"
+      ? visitorBlocked
+        ? []
+        : [
+            { id: "painel", label: "Painel (demo)" }, { id: "alunos", label: "Alunos (demo)" },
+            { id: "treinos", label: "Treinos (demo)" },
+            { id: "alertas", label: "Alertas (demo)" }, { id: "ranking", label: "Ranking (demo)" },
+          ]
+      : role === "student"
+        ? [
           { id: "semana", label: "Minha semana" }, { id: "evolucao", label: "Evolução" },
           { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
           { id: "provas", label: "Minhas provas" },
           { id: "ficha", label: "Minha ficha de saúde" },
-          { id: "ranking", label: "Ranking" }, { id: "pagamento", label: "Mensalidade" },
-        ]
-      : [
-          { id: "pagamento", label: "Pagamento" },
-          { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
-        ];
+            { id: "ranking", label: "Ranking" }, { id: "pagamento", label: "Mensalidade" },
+          ]
+        : [
+            { id: "pagamento", label: "Pagamento" },
+            { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
+          ];
 
   return (
     <main className="shell">
@@ -2542,6 +2769,9 @@ export default function Home() {
                 <div className="actions" role="tablist" aria-label="Tipo de acesso">
                   <button type="button" className={authMode === "login" ? "btn primary small" : "btn small"} onClick={() => setAuthMode("login")}>Entrar</button>
                   <button type="button" className={authMode === "student-invite" ? "btn primary small" : "btn small"} onClick={() => setAuthMode("student-invite")}>Tenho convite de aluno</button>
+                  {authMode === "visitor-invite" && (
+                    <button type="button" className="btn primary small" onClick={() => setAuthMode("visitor-invite")}>Convite de professor visitante</button>
+                  )}
                 </div>
                 <form className="form" onSubmit={authMode === "login" ? login : signup} style={{ marginTop: 16 }}>
                   {authMode !== "login" && (
@@ -2550,18 +2780,20 @@ export default function Home() {
                       <label>WhatsApp com DDI/DDD<input value={signupPhone} onChange={(event) => setSignupPhone(event.target.value)} autoComplete="tel" /></label>
                     </>
                   )}
-                  {authMode === "student-invite" && (
+                  {authMode !== "login" && (
                     <label>Código do convite<input required value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} /></label>
                   )}
                   <label>E-mail<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" /></label>
                   <label>Senha<input type="password" required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "login" ? "current-password" : "new-password"} /></label>
                   <button className="btn primary" disabled={busy}>
-                    {busy ? "Aguarde..." : authMode === "login" ? "Entrar" : "Criar minha conta de aluno"}
+                    {busy ? "Aguarde..." : authMode === "login" ? "Entrar" : authMode === "visitor-invite" ? "Criar conta de professor visitante" : "Criar minha conta de aluno"}
                   </button>
                   <p className="muted">
                     {authMode === "student-invite"
                         ? "Use o mesmo e-mail que o treinador cadastrou. O convite vincula seu login à sua planilha."
-                        : "Treinador e alunos usam o mesmo login; o app abre a área certa pelo perfil."}
+                        : authMode === "visitor-invite"
+                          ? "Use o mesmo e-mail do convite. O acesso de professor visitante é só para visualizar o app com alunos fictícios de demonstração, sem dados reais."
+                          : "Treinador e alunos usam o mesmo login; o app abre a área certa pelo perfil."}
                   </p>
                 </form>
               </>
@@ -2612,7 +2844,7 @@ export default function Home() {
                 setOpenConversationId(""); setMessageDraft("");
                 setSelectedStudentId(""); setCurrentStudentId("");
               }
-              setRole(null); setNotice(""); setError("");
+              setRole(null); setVisitorBlocked(false); setVisitorInvites([]); setVisitorLink(""); setNotice(""); setError("");
             }}>Sair</button>
           </nav>
 
@@ -2651,7 +2883,195 @@ export default function Home() {
                   </div>
                 </article>
               </div>
+              <article className="card" style={{ marginTop: 16 }}>
+                <h2>Professor visitante (só visualização)</h2>
+                <p className="muted">
+                  Convide outro professor para conhecer o app sem ver seus alunos: ele entra numa
+                  demonstração com alunos fictícios, não cria nem edita nada, e você pode bloquear,
+                  desbloquear ou revogar o acesso quando quiser.
+                </p>
+                {visitorAvailable === false ? (
+                  <p className="notice error" role="alert">
+                    Ainda não ativado: execute o SQL <strong>yesplay-professor-visitante.sql</strong> uma
+                    vez no Supabase. Antes disso, nenhum convite de visitante é criado.
+                  </p>
+                ) : (
+                  <>
+                    <form className="form" onSubmit={createVisitorInvite}>
+                      <div className="form-row">
+                        <label>Nome do professor
+                          <input required value={visitorForm.name} onChange={(e) => setVisitorForm({ ...visitorForm, name: e.target.value })} placeholder="Ex.: Prof. Convidado" />
+                        </label>
+                        <label>E-mail dele
+                          <input type="email" required value={visitorForm.email} onChange={(e) => setVisitorForm({ ...visitorForm, email: e.target.value })} placeholder="professor@exemplo.com" />
+                        </label>
+                      </div>
+                      <button className="btn primary" disabled={visitorBusy}>
+                        {visitorBusy ? "Aguarde..." : "Gerar convite de professor visitante"}
+                      </button>
+                      <p className="muted">O link vale 14 dias e só funciona nesse e-mail. Ele cria a própria senha; você não precisa pedir senha nenhuma.</p>
+                    </form>
+                    {visitorLink && (
+                      <p className="notice success" role="status">
+                        Link do convite (envie somente para ele): <a href={visitorLink}>{visitorLink}</a>
+                      </p>
+                    )}
+                    <div className="list" style={{ marginTop: 12 }}>
+                      {visitorInvites.map((invite) => {
+                        const status = visitorInviteStatus(invite, new Date().toISOString());
+                        const blocked = Boolean(invite.acceptedBy && visitorAccess[invite.acceptedBy] === "blocked" && status === "aceito");
+                        return (
+                          <div className="row" key={invite.id}>
+                            <div style={{ flex: 1 }}>
+                              <h3>{invite.fullName || invite.email}</h3>
+                              <p className="muted">
+                                {invite.email} · {blocked ? "Bloqueado por você" : visitorInviteStatusLabel[status]}
+                                {status === "pendente" ? ` · expira em ${new Date(invite.expiresAt).toLocaleDateString("pt-BR")}` : ""}
+                              </p>
+                              {status === "pendente" && (
+                                <p className="muted">Link: <a href={visitorInviteLink(window.location.origin, invite.code)}>{visitorInviteLink(window.location.origin, invite.code)}</a></p>
+                              )}
+                            </div>
+                            <div className="actions">
+                              {status === "aceito" && !blocked && (
+                                <button type="button" className="btn small danger" disabled={visitorBusy} onClick={() => void visitorAction(invite, "bloquear")}>Bloquear</button>
+                              )}
+                              {status === "aceito" && blocked && (
+                                <button type="button" className="btn small blue" disabled={visitorBusy} onClick={() => void visitorAction(invite, "desbloquear")}>Desbloquear</button>
+                              )}
+                              {status !== "revogado" && (
+                                <button type="button" className="btn small" disabled={visitorBusy} onClick={() => void visitorAction(invite, "revogar")}>Revogar</button>
+                              )}
+                              {(status === "revogado" || status === "expirado") && (
+                                <button type="button" className="btn small blue" disabled={visitorBusy} onClick={() => void visitorAction(invite, "reativar")}>Reativar</button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {!visitorInvites.length && <p className="muted">Nenhum professor visitante convidado ainda.</p>}
+                    </div>
+                  </>
+                )}
+              </article>
             </section>
+          )}
+
+          {role === "visitor" && visitorBlocked && (
+            <section className="card" aria-labelledby="titulo-visitante-bloqueado">
+              <h2 id="titulo-visitante-bloqueado">Acesso bloqueado</h2>
+              <p className="muted">
+                Seu acesso de professor visitante foi bloqueado pelo treinador. Se foi engano,
+                fale com ele para desbloquear.
+              </p>
+            </section>
+          )}
+
+          {role === "visitor" && !visitorBlocked && (
+            <>
+              <p className="notice" role="status">
+                <strong>Professor visitante — só visualização.</strong> Tudo abaixo é demonstração com
+                alunos fictícios marcados “(demo)”: nenhum aluno, treino, mensagem ou pagamento real
+                aparece aqui, e nada pode ser criado ou editado.
+              </p>
+              {view === "painel" && (
+                <section className="grid" aria-labelledby="titulo-painel-demo">
+                  <div className="grid cards">
+                    <article className="card"><p className="muted">Alunos cadastrados (demo)</p><p className="metric yellow">{visitorDemo.students.length}</p><p className="muted">Exemplo fictício</p></article>
+                    <article className="card"><p className="muted">Mensalidades pagas (demo)</p><p className="metric blue">{visitorDemo.students.filter((student) => student.paymentStatus === "pago").length}</p><p className="muted">Exemplo fictício</p></article>
+                    <article className="card"><p className="muted">Alertas recentes (demo)</p><p className="metric yellow">{visitorDemo.alerts.length}</p><p className="muted">Feedback, dor, evolução e atraso</p></article>
+                  </div>
+                  <div className="grid two">
+                    <article className="card">
+                      <h2 id="titulo-painel-demo">Quem precisa de atenção (demo)</h2>
+                      <div className="list">
+                        {visitorDemo.alerts.map((alert) => (
+                          <div className="row" key={alert.id}>
+                            <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p></div>
+                            <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </article>
+                    <article className="card">
+                      <h2>Ranking de adesão (demo)</h2>
+                      <div className="list">
+                        {visitorDemo.ranking.map((student) => (
+                          <div className="row" key={student.id}>
+                            <span className="rank-number">{student.position}º</span>
+                            <div style={{ flex: 1 }}><h3>{student.name}</h3><div className="progress"><span style={{ width: `${student.adherence}%` }} /></div></div>
+                            <strong>{student.adherence}%</strong>
+                          </div>
+                        ))}
+                      </div>
+                    </article>
+                  </div>
+                </section>
+              )}
+              {view === "alunos" && (
+                <section className="card" aria-labelledby="titulo-alunos-demo">
+                  <h2 id="titulo-alunos-demo">Alunos (demonstração)</h2>
+                  <div className="list">
+                    {visitorDemo.students.map((student) => (
+                      <div className="row" key={student.id}>
+                        <div style={{ flex: 1 }}>
+                          <h3>{student.name}</h3>
+                          <p className="muted">
+                            {student.level} · {student.frequency} dias/semana · objetivo: {student.goal} ·
+                            adesão {adherence(student)}% · mensalidade {paymentLabel[student.paymentStatus].toLowerCase()} (demo)
+                          </p>
+                        </div>
+                        <span className={`pill ${student.paymentStatus}`}>{paymentLabel[student.paymentStatus]}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {view === "treinos" && (
+                <section className="card" aria-labelledby="titulo-treinos-demo">
+                  <h2 id="titulo-treinos-demo">Treinos da semana (demonstração)</h2>
+                  <div className="list">
+                    {visitorDemo.workouts.map((workout) => (
+                      <div className="row" key={workout.id}>
+                        <div style={{ flex: 1 }}>
+                          <h3>{visitorDemo.students.find((student) => student.id === workout.studentId)?.name} — {workout.title}</h3>
+                          <p className="muted">{workout.weekday} · {workout.distanceKm} km</p>
+                          <WorkoutDescription description={workout.description} />
+                        </div>
+                        <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {view === "alertas" && (
+                <section className="card" aria-labelledby="titulo-alertas-demo">
+                  <h2 id="titulo-alertas-demo">Alertas (demonstração)</h2>
+                  <div className="list">
+                    {visitorDemo.alerts.map((alert) => (
+                      <div className="row" key={alert.id}>
+                        <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
+                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {view === "ranking" && (
+                <section className="card" aria-labelledby="titulo-ranking-demo">
+                  <h2 id="titulo-ranking-demo">Ranking YesPlay Runners (demonstração)</h2>
+                  <div className="list">
+                    {visitorDemo.ranking.map((student) => (
+                      <div className="row" key={student.id}>
+                        <span className="rank-number">{student.position}º</span>
+                        <div style={{ flex: 1 }}><h3>{student.name}</h3><div className="progress"><span style={{ width: `${student.adherence}%` }} /></div></div>
+                        <strong>{student.adherence}%</strong>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
           )}
 
           {view === "alunos" && role === "coach" && (
