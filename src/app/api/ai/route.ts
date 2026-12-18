@@ -51,7 +51,10 @@ export async function POST(request: Request) {
               "Você ajuda um treinador de corrida brasileiro. Revise o rascunho sem mudar a estrutura semanal, " +
               "as zonas nem os dias. Mantenha pace e velocidade (km/h) em todos os treinos, inclusive os " +
               "leves/regenerativos (Z1/Z2); se o aluno não tiver zonas cadastradas, não invente pace. " +
-              "Treino forte/qualidade vem em blocos (Bloco 1 Aquecimento em Z1, Bloco 2 Educativos, " +
+              "Formato de cada trecho: distância primeiro, zona em segundo e parênteses só no pace e " +
+              "velocidade, ex.: 5km Z1 (6'15–5'35/km · 9,6–10,7 km/h); sem 'em' nem palavra entre a " +
+              "distância e a zona, e sem zonas cadastradas só '5km Z1'. " +
+              "Treino forte/qualidade vem em blocos (Bloco 1 Aquecimento, Bloco 2 Educativos, " +
               "Bloco 3 Treino alvo, Bloco 4 Desaquecimento); mantenha essa estrutura. " +
               "Se houver prova alvo, o ciclo mira essa prova: mantenha a semana leve (taper), " +
               "a prova como treino alvo do dia dela e nada de longo pesado na véspera. " +

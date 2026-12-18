@@ -46,7 +46,6 @@ describe("ranking por adesão", () => {
     expect(ranking[0].adherence).toBeGreaterThanOrEqual(ranking[1].adherence);
   });
 
-
 });
 
 describe("modelos de treino", () => {
@@ -83,7 +82,7 @@ describe("modelos de treino", () => {
     expect(regenerativo.description).toContain("Z1/Z2 (6'15–5'35 a 5'30–5'05/km · 9,6–11,8 km/h)");
     // longo leve: início em Z1 também com pace/velocidade
     const longoLeve = cycle3.workouts.find((w) => w.title === "Longo leve")!;
-    expect(longoLeve.description).toContain("1 km Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
+    expect(longoLeve.description).toContain("1km Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
     // 4 dias: segunda leve em Z1; 5 dias: quarta leve extra em Z1/Z2
     const segundaLeve = generateCycle({ student: demoStudents[0], weeks: 5 }).workouts[0];
     expect(segundaLeve.description).toContain("Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
@@ -93,8 +92,8 @@ describe("modelos de treino", () => {
     expect(quartaExtra.description).toContain("km/h");
     // aquecimento e trote de recuperação também levam o pace leve
     const forte = cycle3.workouts.find((w) => w.week === 2 && w.weekday === "Segunda")!;
-    expect(forte.description).toContain("leve em Z2 (5'30–5'05/km · 10,9–11,8 km/h)");
-    expect(forte.description).toContain("Bloco 1 · Aquecimento: 1 km leve em Z1 (6'15–5'35/km");
+    expect(forte.description).toContain("2' trote Z2 (5'30–5'05/km · 10,9–11,8 km/h)");
+    expect(forte.description).toContain("Bloco 1 · Aquecimento: 1km Z1 (6'15–5'35/km");
   });
 
   it("converte pace para velocidade invertendo a faixa", () => {
@@ -119,7 +118,7 @@ describe("modelos de treino", () => {
       expect(workout.description).not.toContain("—");
       expect(workout.description).not.toContain("km/h");
     }
-    expect(cycle.workouts.find((w) => w.weekday === "Quarta")!.description).toContain("em Z2");
+    expect(cycle.workouts.find((w) => w.weekday === "Quarta")!.description).toContain("7km Z2");
   });
 
   it("treino forte vem em 4 blocos nos modelos de 3, 4 e 5 dias", () => {
@@ -145,7 +144,7 @@ describe("modelos de treino", () => {
         expect(linhas[0]).toContain("Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
         expect(linhas[1]).toContain("educativos");
         expect(linhas[1]).toContain("acelerações");
-        expect(linhas[3]).toContain("1 km leve em Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
+        expect(linhas[3]).toContain("1km Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
       }
       // leve e longo não viram treino em blocos nem treino forte
       for (const w of cycle.workouts.filter((item) => item.type === "rodagem-leve" || item.type === "longo")) {
@@ -154,7 +153,7 @@ describe("modelos de treino", () => {
     }
     // parte principal continua com séries, zona, pace e velocidade
     const intervalado = casos[0].cycle.workouts.find((w) => w.week === 1 && w.weekday === "Segunda")!;
-    expect(intervalado.description).toContain("Bloco 3 · Treino alvo: 5x1.000 m em Z4 (4'34–4'21/km · 13,1–13,8 km/h)");
+    expect(intervalado.description).toContain("Bloco 3 · Treino alvo: 5x1.000m Z4 (4'34–4'21/km · 13,1–13,8 km/h) com [2' trote Z1");
     // semana de recuperação mantém os blocos, sem forçar
     const recuperacao = casos[0].cycle.workouts.find((w) => w.title === "Progressivo de recuperação")!;
     expect(recuperacao.description).toContain("Bloco 3 · Treino alvo:");
@@ -282,5 +281,55 @@ describe("tetos por nível e meta (regressão: iniciante de 5 km com longo de 15
     const cycle = generateCycle({ student: demoStudents[0], weeks: 5 });
     const longs = cycle.workouts.filter((w) => w.type === "longo");
     expect(Math.max(...longs.map((w) => w.distanceKm))).toBe(20);
+  });
+});
+
+describe("formato distância, zona, pace e velocidade (Jefferson, 2026-12-18)", () => {
+  const proibidos = ["km em Z", "m em Z", "leve em Z", "leves em Z", " km Z", " m Z", "contínuos em", "começo em Z", "fechamento em Z"];
+
+  it("leve, longo e forte em blocos: distância primeiro, zona depois, parênteses só no pace/velocidade", () => {
+    const cycle = generateCycle({ student: demoStudents[1], weeks: 4 });
+    const quarta = cycle.workouts.find((w) => w.week === 1 && w.weekday === "Quarta")!;
+    expect(quarta.description).toMatch(/^\d+(,\d+)?km Z2 \(5'30–5'05\/km · 10,9–11,8 km\/h\)/);
+    const longo = cycle.workouts.find((w) => w.week === 1 && w.weekday === "Sábado")!;
+    expect(longo.description).toContain("1km Z1 (6'15–5'35/km · 9,6–10,7 km/h) + ");
+    expect(longo.description).toMatch(/\d+(,\d+)?km Z2\/Z3 \(/);
+    const forte = cycle.workouts.find((w) => w.week === 1 && w.weekday === "Segunda")!;
+    expect(forte.description.split("\n")).toEqual([
+      "Bloco 1 · Aquecimento: 1km Z1 (6'15–5'35/km · 9,6–10,7 km/h) + 400m Z1 (6'15–5'35/km · 9,6–10,7 km/h).",
+      "Bloco 2 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
+      expect.stringContaining("Bloco 3 · Treino alvo: 5x1.000m Z4 (4'34–4'21/km · 13,1–13,8 km/h) com [2' trote Z1 (6'15–5'35/km · 9,6–10,7 km/h)]"),
+      "Bloco 4 · Desaquecimento: 1km Z1 (6'15–5'35/km · 9,6–10,7 km/h).",
+    ]);
+  });
+
+  it("nenhuma descrição gerada sobra no formato antigo, nos modelos de 3, 4 e 5 dias", () => {
+    for (const student of demoStudents) {
+      for (const workout of generateCycle({ student, weeks: 5 }).workouts) {
+        for (const padrao of proibidos) expect(workout.description).not.toContain(padrao);
+      }
+    }
+  });
+
+  it("sem zonas: só distância e zona, sem parênteses nem pace inventado", () => {
+    const semZonas = {
+      ...demoStudents[1],
+      zones: {
+        Z1: { pace: "—", use: "" }, Z2: { pace: "—", use: "" }, Z3: { pace: "—", use: "" },
+        Z4: { pace: "—", use: "" }, Z5: { pace: "—", use: "" },
+      },
+    };
+    const cycle = generateCycle({ student: semZonas, weeks: 4 });
+    expect(cycle.workouts.find((w) => w.weekday === "Quarta")!.description).toBe("7km Z2 + educativos técnicos.");
+    const forte = cycle.workouts.find((w) => w.week === 1 && w.weekday === "Segunda")!;
+    expect(forte.description).toContain("Bloco 1 · Aquecimento: 1km Z1 + 400m Z1.");
+    expect(forte.description).toContain("5x1.000m Z4 com [2' trote Z1].");
+    expect(forte.description).not.toContain("(");
+  });
+
+  it("zona combinada Z1/Z2 segue o mesmo formato", () => {
+    const cycle = generateCycle({ student: demoStudents[2], weeks: 5 });
+    const quarta = cycle.workouts.find((w) => w.week === 1 && w.weekday === "Quarta")!;
+    expect(quarta.description).toMatch(/^\d+(,\d+)?km Z1\/Z2 \(6'15–5'35 a 5'30–5'05\/km · 9,6–11,8 km\/h\) \+ mobilidade\.$/);
   });
 });

@@ -109,7 +109,7 @@ describe("gerador mirando a prova alvo", () => {
     const prova = week4.find((item) => item.type === "prova");
     expect(prova?.title).toBe("Prova alvo: Meia de Taquara");
     expect(prova?.distanceKm).toBe(21.1);
-    expect(prova?.description).toContain("Bloco 3 · Treino alvo: PROVA Meia de Taquara — 21,1 km em Taquara/RS, tempo alvo 1h50");
+    expect(prova?.description).toContain("Bloco 3 · Treino alvo: PROVA Meia de Taquara — 21,1km em Taquara/RS, tempo alvo 1h50");
     expect(prova?.description).toContain("Bloco 1 · Aquecimento");
     expect(prova?.description).toContain("Bloco 4 · Desaquecimento");
     // Sábado, véspera: nada de longo pesado.

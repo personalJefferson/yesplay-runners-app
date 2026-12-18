@@ -340,7 +340,7 @@ describe("extremos: nunca correu e avançado de prova curta", () => {
     });
     const strong = draft.workouts.find((w) => w.week === 1 && w.weekday === "Terça")!;
     expect(strong.title).toContain("rápido");
-    expect(strong.description).toContain("600 m em Z5");
+    expect(strong.description).toContain("600m Z5");
     expect(strong.description).toContain("3'25–3'10");
     expect(strong.description).toContain("km/h");
     // Volume/longo de avançado, não de iniciante.
@@ -535,7 +535,7 @@ describe("base das planilhas de Jefferson (2026-12-17)", () => {
     expect(draft.weekPlans![3].phase).toBe("Recuperação");
     expect(volumes[3]).toBeLessThanOrEqual(volumes[2] * 0.75);
     // Pico de meta curta ganha tiro curto de 500 m em Z5.
-    expect(draft.workouts.some((w) => w.description.includes("500 m em Z5"))).toBe(true);
+    expect(draft.workouts.some((w) => w.description.includes("500m Z5"))).toBe(true);
     // Longo continua baixo e sem aviso de prazo (4 meses é o da planilha).
     const longs = draft.workouts.filter((w) => w.type === "longo");
     expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(8);
@@ -554,7 +554,7 @@ describe("base das planilhas de Jefferson (2026-12-17)", () => {
     const longs = draft.workouts.filter((w) => w.type === "longo");
     expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(14);
     // Meta longa não ganha tiro em Z5.
-    expect(draft.workouts.every((w) => !w.description.includes("500 m em Z5"))).toBe(true);
+    expect(draft.workouts.every((w) => !w.description.includes("500m Z5"))).toBe(true);
   });
 
   it("iniciante maratona em 3 meses correndo 10 km: avisa prazo de 6 meses e base de 21 km", () => {
@@ -600,11 +600,11 @@ describe("modelo avançado 21 km e 42 km derivado (planilha de Jefferson, 2026-1
     const longs = draft.workouts.filter((w) => w.type === "longo");
     expect(longs[0].distanceKm).toBe(14);
     expect(Math.max(...longs.map((w) => w.distanceKm))).toBe(20);
-    expect(longs.some((w) => w.description.includes("Longo específico") && w.description.includes("ritmo Z3"))).toBe(true);
+    expect(longs.some((w) => w.description.includes("Longo específico") && w.description.includes("Z3") && w.description.includes("fechamento em ritmo"))).toBe(true);
     // Terça de repetições em 2 blocos, quinta de contínuo de ritmo.
     const tuesday = draft.workouts.find((w) => w.week === 1 && w.weekday === "Terça")!;
     expect(tuesday.title).toContain("Repetições em 2 blocos");
-    expect(tuesday.description).toContain("2x 4x 800 m");
+    expect(tuesday.description).toContain("2x4x800m Z4/Z5");
     expect(tuesday.description).toContain("Bloco 1 · Aquecimento");
     expect(tuesday.description).toContain("km/h");
     const thursday = draft.workouts.find((w) => w.week === 1 && w.weekday === "Quinta")!;
@@ -760,5 +760,45 @@ describe("planilha com data de início e de fim", () => {
     expect(goal.weeks).toBe(4);
     expect(goal.workouts.some((w) => w.type === "simulado" && w.distanceKm === 10)).toBe(true);
     expect(goal.summary).not.toContain("Planilha de");
+  });
+});
+
+describe("formato distância, zona, pace e velocidade no período (2026-12-18)", () => {
+  const proibidos = ["km em Z", "m em Z", "leve em Z", "leves em Z", " km Z", " m Z", "contínuos em", "começo em Z", "fechamento em Z", "ritmo Z3", "metade em Z"];
+
+  it("resto de dezembro, avançado 21 km e nunca correu sem formato antigo", () => {
+    const dezembro = generateGoalPlan({
+      student: { ...demoStudents[1], frequency: 3, level: "intermediário" },
+      goalKm: 21, months: 1, startsOn: "2026-12-18", endsOn: "2026-12-31",
+      focus: "distancia", currentKm: 15, analysis: emptyAnalysis(),
+    });
+    const avancado = generateGoalPlan({
+      student: { ...demoStudents[0], frequency: 5, level: "avançado" },
+      goalKm: 21, months: 3, startsOn: "2026-12-14", currentKm: 14,
+      analysis: emptyAnalysis(),
+    });
+    const nunca = generateGoalPlan({
+      student: { ...demoStudents[3], frequency: 3, level: "iniciante" },
+      goalKm: 5, months: 4, startsOn: "2026-12-14", currentKm: 0,
+      analysis: emptyAnalysis(),
+    });
+    for (const draft of [dezembro, avancado, nunca]) {
+      for (const workout of draft.workouts) {
+        for (const padrao of proibidos) expect(workout.description).not.toContain(padrao);
+      }
+    }
+    // Repetições em 2 blocos: distância, zona e recuperação no formato novo.
+    const reps = avancado.workouts.find((w) => w.title === "Repetições em 2 blocos")!;
+    expect(reps.description).toMatch(/2x4x800m Z4\/Z5 \(/);
+    expect(reps.description).toContain("[200m trote Z1 (");
+    expect(reps.description).toContain("regenerativo curto Z1 (");
+    // Longo específico: fechamento em ritmo depois da zona.
+    const longo = avancado.workouts.find((w) => w.description.includes("Longo específico"))!;
+    expect(longo.description).toMatch(/km Z2 \(.*\) \+ \d+(,\d+)?km Z3 \(.*\), fechamento em ritmo = /);
+    // Nunca correu: minutos/metros, sem zona forçada.
+    for (const workout of nunca.workouts.filter((w) => w.type === "corre-caminha")) {
+      expect(workout.description).toMatch(/^\d+min alternando /);
+      expect(workout.description).not.toContain("Z1/Z2");
+    }
   });
 });

@@ -395,17 +395,19 @@ export function zpRange(zones: Student["zones"], from: ZoneKey, to: ZoneKey): st
 
 /**
  * Treino forte/qualidade montado em blocos, no formato do Jefferson:
- * Bloco 1 aquecimento em Z1, Bloco 2 educativos, Bloco 3 treino alvo
- * (parte principal) e Bloco 4 desaquecimento em Z1. Um bloco por linha,
+ * Bloco 1 aquecimento, Bloco 2 educativos, Bloco 3 treino alvo
+ * (parte principal) e Bloco 4 desaquecimento. Um bloco por linha,
+ * no formato do Jefferson: distância primeiro, zona em segundo e
+ * parênteses só no pace e velocidade (ex.: "5km Z1 (pace · velocidade)").
  * para o aluno ver separado e o rascunho seguir editável em texto livre.
  * Pace e velocidade aparecem em todas as zonas com zonas cadastradas.
  */
 export function strongWorkout(zones: Student["zones"], target: string): string {
   return [
-    `Bloco 1 · Aquecimento: 1 km leve em Z1${zp(zones, "Z1")} + 400 m leve em Z1${zp(zones, "Z1")}.`,
-    "Bloco 2 · Educativos: educativos técnicos + mobilidade + 3 acelerações de 200 m.",
+    `Bloco 1 · Aquecimento: 1km Z1${zp(zones, "Z1")} + 400m Z1${zp(zones, "Z1")}.`,
+    "Bloco 2 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
     `Bloco 3 · Treino alvo: ${target}`,
-    `Bloco 4 · Desaquecimento: 1 km leve em Z1${zp(zones, "Z1")}.`,
+    `Bloco 4 · Desaquecimento: 1km Z1${zp(zones, "Z1")}.`,
   ].join("\n");
 }
 
@@ -601,31 +603,31 @@ export function generateCycle(input: {
     {
       title: "Intervalado forte",
       type: "intervalado",
-      description: strongWorkout(z, `7x1.000 m em Z4${zp(z, "Z4")} com [2' de trote leve em Z1${zp(z, "Z1")}].`),
+      description: strongWorkout(z, `7x1.000m Z4${zp(z, "Z4")} com [2' trote Z1${zp(z, "Z1")}].`),
       km: 9,
     },
     {
       title: "Fartlek",
       type: "fartlek",
-      description: strongWorkout(z, `8x (3' forte em Z4/Z5${zpRange(z, "Z4", "Z5")} / 2' leve em Z2${zp(z, "Z2")}).`),
+      description: strongWorkout(z, `8x (3' Z4/Z5${zpRange(z, "Z4", "Z5")} / 2' trote Z2${zp(z, "Z2")}).`),
       km: 9,
     },
     {
       title: "Progressivo",
       type: "progressivo",
-      description: strongWorkout(z, `8 km progressivos: 3 km Z2${zp(z, "Z2")} + 3 km Z3${zp(z, "Z3")} + 2 km Z4${zp(z, "Z4")}.`),
+      description: strongWorkout(z, `8km: 3km Z2${zp(z, "Z2")} + 3km Z3${zp(z, "Z3")} + 2km Z4${zp(z, "Z4")}.`),
       km: 9,
     },
     {
       title: "Força em lombas",
       type: "lombas",
-      description: strongWorkout(z, `10x lomba de 250 m forte em Z5${zp(z, "Z5")} com [descida em trote leve em Z1${zp(z, "Z1")}] + fortalecimento.`),
+      description: strongWorkout(z, `10x250m Z5, lomba,${zp(z, "Z5")} com [250m descida trote Z1${zp(z, "Z1")}] + fortalecimento.`),
       km: 7,
     },
     {
       title: "Intervalado de velocidade",
       type: "intervalado",
-      description: strongWorkout(z, `6x800 m em Z5${zp(z, "Z5")} com [2' de trote leve em Z1${zp(z, "Z1")}].`),
+      description: strongWorkout(z, `6x800m Z5${zp(z, "Z5")} com [2' trote Z1${zp(z, "Z1")}].`),
       km: 8,
     },
   ];
@@ -633,31 +635,31 @@ export function generateCycle(input: {
     {
       title: "Progressivo de ritmo",
       type: "progressivo",
-      description: strongWorkout(z, `8 km: 2 km Z2${zp(z, "Z2")} + 3 km Z3${zp(z, "Z3")} + 3 km Z3→Z4${zpRange(z, "Z3", "Z4")}.`),
+      description: strongWorkout(z, `8km: 2km Z2${zp(z, "Z2")} + 3km Z3${zp(z, "Z3")} + 3km Z3→Z4${zpRange(z, "Z3", "Z4")}.`),
       km: 10,
     },
     {
       title: "Lombas de potência",
       type: "lombas",
-      description: strongWorkout(z, `8x250 m em subida, esforço Z5${zp(z, "Z5")}, com [descida em trote leve em Z1${zp(z, "Z1")}] + 3 km Z2${zp(z, "Z2")}.`),
+      description: strongWorkout(z, `8x250m Z5, subida,${zp(z, "Z5")}, com [250m descida trote Z1${zp(z, "Z1")}] + 3km Z2${zp(z, "Z2")}.`),
       km: 9,
     },
     {
       title: "Ritmado",
       type: "ritmado",
-      description: strongWorkout(z, `8 km contínuos em Z3${zp(z, "Z3")}.`),
+      description: strongWorkout(z, `8km Z3${zp(z, "Z3")}, contínuo.`),
       km: 10,
     },
     {
       title: "Progressivo curto",
       type: "progressivo",
-      description: strongWorkout(z, `6 km: 2 km Z2${zp(z, "Z2")} + 2 km Z3${zp(z, "Z3")} + 2 km Z4${zp(z, "Z4")}.`),
+      description: strongWorkout(z, `6km: 2km Z2${zp(z, "Z2")} + 2km Z3${zp(z, "Z3")} + 2km Z4${zp(z, "Z4")}.`),
       km: 8,
     },
     {
       title: "Simulado de ritmo",
       type: "simulado",
-      description: strongWorkout(z, `2x4 km em Z4${zp(z, "Z4")} com [3' de trote leve em Z1${zp(z, "Z1")}]. Reavaliação do ciclo.`),
+      description: strongWorkout(z, `2x4km Z4${zp(z, "Z4")} com [3' trote Z1${zp(z, "Z1")}]. Reavaliação do ciclo.`),
       km: 10,
     },
   ];
@@ -666,12 +668,12 @@ export function generateCycle(input: {
   // distância (nada de "7x1.000 m" num treino de 5 km de iniciante).
   const scaledStrong = (type: string, km: number): string => {
     const reps = Math.max(3, Math.min(10, Math.round(km - 2.4)));
-    if (type === "intervalado") return strongWorkout(z, `${reps}x1.000 m em Z4${zp(z, "Z4")} com [2' de trote leve em Z1${zp(z, "Z1")}].`);
-    if (type === "fartlek") return strongWorkout(z, `${reps}x (2' forte em Z4${zp(z, "Z4")} / 2' leve em Z2${zp(z, "Z2")}).`);
-    if (type === "lombas") return strongWorkout(z, `${Math.max(4, reps)}x lomba de 200 m forte em Z5${zp(z, "Z5")} com [descida em trote leve em Z1${zp(z, "Z1")}] + fortalecimento leve.`);
-    if (type === "ritmado") return strongWorkout(z, `${fmtKm(km)} km contínuos em Z3${zp(z, "Z3")}, sem forçar.`);
-    if (type === "simulado") return strongWorkout(z, `${fmtKm(Math.max(3, km - 2.4))} km em Z4${zp(z, "Z4")} como reavaliação, sem forçar.`);
-    return strongWorkout(z, `${fmtKm(km)} km progressivos: começo em Z2${zp(z, "Z2")} e fechamento em Z3/Z4${zpRange(z, "Z3", "Z4")}.`);
+    if (type === "intervalado") return strongWorkout(z, `${reps}x1.000m Z4${zp(z, "Z4")} com [2' trote Z1${zp(z, "Z1")}].`);
+    if (type === "fartlek") return strongWorkout(z, `${reps}x (2' Z4${zp(z, "Z4")} / 2' trote Z2${zp(z, "Z2")}).`);
+    if (type === "lombas") return strongWorkout(z, `${Math.max(4, reps)}x200m Z5, lomba,${zp(z, "Z5")} com [250m descida trote Z1${zp(z, "Z1")}] + fortalecimento leve.`);
+    if (type === "ritmado") return strongWorkout(z, `${fmtKm(km)}km Z3${zp(z, "Z3")}, contínuo, sem forçar.`);
+    if (type === "simulado") return strongWorkout(z, `${fmtKm(Math.max(3, km - 2.4))}km Z4${zp(z, "Z4")} como reavaliação, sem forçar.`);
+    return strongWorkout(z, `${fmtKm(km)}km Z2${zp(z, "Z2")} → Z3/Z4${zpRange(z, "Z3", "Z4")}, progressivo.`);
   };
   const capSession = (session: { title: string; type: string; description: string; km: number }) => {
     const km = Math.min(session.km, caps.strongCapKm);
@@ -692,13 +694,13 @@ export function generateCycle(input: {
     let rhythm = capSession(rhythmRotation[(week - 1) % rhythmRotation.length]);
     if (distanceFocus) {
       strong = { title: "Progressivo controlado", type: "progressivo", km: strong.km,
-        description: strongWorkout(z, `${fmtKm(strong.km)} km progressivos e controlados: começo em Z2${zp(z, "Z2")} e fechamento em Z3${zp(z, "Z3")}, sem forçar o ritmo. O foco é evoluir na distância.`) };
+        description: strongWorkout(z, `${fmtKm(strong.km)}km Z2${zp(z, "Z2")} → Z3${zp(z, "Z3")}, progressivo controlado, sem forçar o ritmo. O foco é evoluir na distância.`) };
       rhythm = { title: "Ritmado confortável", type: "ritmado", km: rhythm.km,
-        description: strongWorkout(z, `${fmtKm(rhythm.km)} km contínuos entre Z2 e Z3${zpRange(z, "Z2", "Z3")}, ritmo confortável do começo ao fim.`) };
+        description: strongWorkout(z, `${fmtKm(rhythm.km)}km Z2/Z3${zpRange(z, "Z2", "Z3")}, contínuo, ritmo confortável do começo ao fim.`) };
     } else if (exactEnd && rhythm.type === "simulado") {
       // Recorte com data de fim não vira simulado de fechamento.
       rhythm = { title: "Progressivo de ritmo", type: "progressivo", km: rhythm.km,
-        description: strongWorkout(z, `${fmtKm(rhythm.km)} km: 2 km Z2${zp(z, "Z2")} + meio em Z3${zp(z, "Z3")} + fechamento Z3→Z4${zpRange(z, "Z3", "Z4")}.`) };
+        description: strongWorkout(z, `${fmtKm(rhythm.km)}km: 2km Z2${zp(z, "Z2")} → Z3${zp(z, "Z3")} → Z4${zpRange(z, "Z3", "Z4")}.`) };
     }
     const easyKm = Math.min(8, caps.easyCapKm);
     const recoveryEasyKm = Math.min(6, caps.easyCapKm);
@@ -706,33 +708,33 @@ export function generateCycle(input: {
     if (student.frequency === 3) {
       workouts.push(
         workout(student.id, week, "Segunda", recovery ? "Progressivo de recuperação" : strong.title, strong.type,
-          recovery ? strongWorkout(z, `${fmtKm(Math.min(8, caps.strongCapKm))} km controlados em Z2${zp(z, "Z2")}, terminando em ${distanceFocus ? `Z3${zp(z, "Z3")}` : `Z4${zp(z, "Z4")}`} sem forçar.`) : strong.description,
+          recovery ? strongWorkout(z, `${fmtKm(Math.min(8, caps.strongCapKm))}km Z2${zp(z, "Z2")} → ${distanceFocus ? `Z3${zp(z, "Z3")}` : `Z4${zp(z, "Z4")}`}, controlado, sem forçar.`) : strong.description,
           recovery ? Math.min(8, caps.strongCapKm) : strong.km),
         workout(student.id, week, "Quarta", recovery ? "Rodagem regenerativa" : "Rodagem leve", "rodagem-leve",
           recovery
-            ? `${fmtKm(recoveryEasyKm)} km em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`
-            : `${fmtKm(easyKm)} km em Z2${zp(z, "Z2")} + educativos técnicos.` +
+            ? `${fmtKm(recoveryEasyKm)}km Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`
+            : `${fmtKm(easyKm)}km Z2${zp(z, "Z2")} + educativos técnicos.` +
               (student.level === "iniciante" ? " Pode alternar trote e caminhada para completar sem forçar." : ""),
             recovery ? recoveryEasyKm : easyKm),
         workout(student.id, week, "Sábado", recovery ? "Longo leve" : "Longo progressivo", "longo",
           recovery
-            ? `1 km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)} km Z2${zp(z, "Z2")}. Todo confortável.`
+            ? `1km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)}km Z2${zp(z, "Z2")}. Todo confortável.`
             : distanceFocus
-              ? `1 km Z1${zp(z, "Z1")} + restante em Z2${zp(z, "Z2")}, com fechamento controlado em Z3${zp(z, "Z3")} se estiver bem = ${fmtKm(longKm)} km. Sem se preocupar com o pace: completar a distância é o objetivo.`
-              : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} e fechamento em Z4${zp(z, "Z4")} = ${fmtKm(longKm)} km.`, longKm),
+              ? `1km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)}km Z2${zp(z, "Z2")} → Z3${zp(z, "Z3")} se estiver bem = ${fmtKm(longKm)}km. Sem se preocupar com o pace: completar a distância é o objetivo.`
+              : `1km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)}km Z2/Z3${zpRange(z, "Z2", "Z3")} → Z4${zp(z, "Z4")} = ${fmtKm(longKm)}km.`, longKm),
       );
     } else {
       workouts.push(
         workout(student.id, week, "Segunda", "Rodagem leve de regeneração", "rodagem-leve",
-          `${fmtKm(easyKm)} km em Z1${zp(z, "Z1")} + 4 acelerações progressivas de 100 m${recovery ? " + mobilidade" : ""}.`, easyKm),
+          `${fmtKm(easyKm)}km Z1${zp(z, "Z1")} + 4x100m acelerações progressivas${recovery ? " + mobilidade" : ""}.`, easyKm),
         workout(student.id, week, "Terça", recovery ? "Fartlek leve" : strong.title, strong.type,
-          recovery ? strongWorkout(z, distanceFocus ? `6x (2' em Z3${zp(z, "Z3")} / 2' leve em Z1${zp(z, "Z1")}), tudo controlado.` : `${student.level === "iniciante" ? 4 : 6}x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z1${zp(z, "Z1")}).`) : strong.description,
+          recovery ? strongWorkout(z, distanceFocus ? `6x (2' Z3${zp(z, "Z3")} / 2' trote Z1${zp(z, "Z1")}), tudo controlado.` : `${student.level === "iniciante" ? 4 : 6}x (2' Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' trote Z1${zp(z, "Z1")}).`) : strong.description,
           recovery ? Math.min(7, caps.strongCapKm) : strong.km),
       );
       if (student.frequency === 5) {
         workouts.push(
           workout(student.id, week, "Quarta", "Rodagem leve Z1/Z2", "rodagem-leve",
-            `${fmtKm(recovery ? recoveryEasyKm : easyKm)} km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`,
+            `${fmtKm(recovery ? recoveryEasyKm : easyKm)}km Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`,
             recovery ? recoveryEasyKm : easyKm),
         );
       }
@@ -740,10 +742,10 @@ export function generateCycle(input: {
         workout(student.id, week, "Quinta", rhythm.title, rhythm.type, rhythm.description, rhythm.km),
         workout(student.id, week, "Sábado", recovery ? "Longo leve" : finalWeek && !exactEnd ? "Longo em blocos fortes" : "Longo progressivo", "longo",
           recovery
-            ? `1 km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)} km Z2${zp(z, "Z2")}. Recuo planejado.`
+            ? `1km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)}km Z2${zp(z, "Z2")}. Recuo planejado.`
             : distanceFocus
-              ? `1 km Z1${zp(z, "Z1")} + restante em Z2${zp(z, "Z2")}, com fechamento controlado em Z3${zp(z, "Z3")} se estiver bem = ${fmtKm(longKm)} km. Sem se preocupar com o pace: completar a distância é o objetivo.`
-              : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} com trechos Z3→Z4${zpRange(z, "Z3", "Z4")} = ${fmtKm(longKm)} km.`, longKm),
+              ? `1km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)}km Z2${zp(z, "Z2")} → Z3${zp(z, "Z3")} se estiver bem = ${fmtKm(longKm)}km. Sem se preocupar com o pace: completar a distância é o objetivo.`
+              : `1km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)}km Z2/Z3${zpRange(z, "Z2", "Z3")} → Z4${zpRange(z, "Z3", "Z4")} nos trechos finais = ${fmtKm(longKm)}km.`, longKm),
       );
     }
   }
@@ -761,8 +763,8 @@ export function generateCycle(input: {
       item.title = item.type === "longo" ? "Corre e caminha (o mais longo da semana)" : "Corre e caminha";
       item.type = "corre-caminha";
       item.description =
-        `${minutes} min alternando ${ratio}, em ritmo de conversa (Z1/Z2${zpRange(z, "Z1", "Z2")}), ` +
-        `total de aproximadamente ${fmtKm(item.distanceKm * 1000)} m. Sem forçar: terminar querendo voltar.`;
+        `${minutes}min alternando ${ratio}, ritmo de conversa, ` +
+        `total de aproximadamente ${fmtKm(item.distanceKm * 1000)}m. Sem forçar: terminar querendo voltar.`;
     }
   }
 
@@ -775,14 +777,14 @@ export function generateCycle(input: {
       `Prova alvo: ${race.name}`, "prova",
       [
         race.distanceKm >= 21
-          ? `Bloco 1 · Aquecimento: 800 m bem leves em Z1${zp(z, "Z1")}, só para soltar as pernas.`
-          : `Bloco 1 · Aquecimento: 1 km leve em Z1${zp(z, "Z1")} + 400 m leve em Z1${zp(z, "Z1")}.`,
-        "Bloco 2 · Educativos: mobilidade + 3 acelerações progressivas de 100 m, sem forçar.",
-        `Bloco 3 · Treino alvo: PROVA ${race.name} — ${formatDistanceKm(race.distanceKm)} km` +
+          ? `Bloco 1 · Aquecimento: 800m Z1${zp(z, "Z1")}, só para soltar as pernas.`
+          : `Bloco 1 · Aquecimento: 1km Z1${zp(z, "Z1")} + 400m Z1${zp(z, "Z1")}.`,
+        "Bloco 2 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
+        `Bloco 3 · Treino alvo: PROVA ${race.name} — ${formatDistanceKm(race.distanceKm)}km` +
           `${race.location ? ` em ${race.location}` : ""}` +
           `${race.goalTime ? `, tempo alvo ${race.goalTime}${goalPace ? ` (${goalPace})` : ""}` : ""}. ` +
           "Largar controlado, guardar energia para a segunda metade e fechar forte.",
-        `Bloco 4 · Desaquecimento: caminhada e trote bem leve em Z1${zp(z, "Z1")} por 10 minutos, hidratar e se alimentar.`,
+        `Bloco 4 · Desaquecimento: 10min caminhada/trote Z1${zp(z, "Z1")}, hidratar e se alimentar.`,
       ].join("\n"),
       race.distanceKm,
     );
@@ -794,20 +796,20 @@ export function generateCycle(input: {
         if (index === raceWeekdayIndex - 1) {
           return {
             ...item, title: "Descanso ou ativação leve", type: "descanso", distanceKm: 3,
-            description: `Descanso total ou, se preferir, 3 km bem leves em Z1${zp(z, "Z1")} + mobilidade. Amanhã é dia de prova: nada de forçar.`,
+            description: `Descanso total ou, se preferir, 3km Z1${zp(z, "Z1")} + mobilidade. Amanhã é dia de prova: nada de forçar.`,
           };
         }
         if (index > raceWeekdayIndex) {
           return {
             ...item, title: "Rodagem regenerativa pós-prova", type: "rodagem-leve",
             distanceKm: Math.min(5, caps.easyCapKm),
-            description: `${fmtKm(Math.min(5, caps.easyCapKm))} km bem leves em Z1${zp(z, "Z1")} + mobilidade. Soltar as pernas depois da prova.`,
+            description: `${fmtKm(Math.min(5, caps.easyCapKm))}km Z1${zp(z, "Z1")} + mobilidade. Soltar as pernas depois da prova.`,
           };
         }
         return {
           ...item, title: "Rodagem leve pré-prova", type: "rodagem-leve",
           distanceKm: Math.min(5, caps.easyCapKm),
-          description: `${fmtKm(Math.min(5, caps.easyCapKm))} km bem leves em Z1/Z2${zpRange(z, "Z1", "Z2")} + educativos técnicos + 4 acelerações progressivas de 100 m. Semana da prova: guardar energia.`,
+          description: `${fmtKm(Math.min(5, caps.easyCapKm))}km Z1/Z2${zpRange(z, "Z1", "Z2")} + educativos técnicos + 4x100m acelerações progressivas. Semana da prova: guardar energia.`,
         };
       });
     if (!taperWeek.some((item) => item.type === "prova")) taperWeek.push(raceWorkout);
@@ -827,13 +829,13 @@ export function generateCycle(input: {
         const km = Math.max(3, Math.min(caps.longCapKm, baseLong - (student.level === "iniciante" ? 1 : 3)));
         workouts[i] = {
           ...item, title: "Longo leve pré-prova", distanceKm: km,
-          description: `1 km Z1${zp(z, "Z1")} + ${fmtKm(km - 1)} km Z2${zp(z, "Z2")}. Todo confortável: a prova é na semana que vem.`,
+          description: `1km Z1${zp(z, "Z1")} + ${fmtKm(km - 1)}km Z2${zp(z, "Z2")}. Todo confortável: a prova é na semana que vem.`,
         };
       } else if (item.type !== "rodagem-leve") {
         const km = Math.min(7, caps.strongCapKm);
         workouts[i] = {
           ...item, title: "Treino controlado pré-prova", distanceKm: km,
-          description: strongWorkout(z, `${fmtKm(Math.max(3, km - 1))} km controlados em Z2${zp(z, "Z2")}, terminando em Z3${zp(z, "Z3")} sem forçar. Semana que vem tem prova.`),
+          description: strongWorkout(z, `${fmtKm(Math.max(3, km - 1))}km Z2${zp(z, "Z2")} → Z3${zp(z, "Z3")}, controlado, sem forçar. Semana que vem tem prova.`),
         };
       }
     }
