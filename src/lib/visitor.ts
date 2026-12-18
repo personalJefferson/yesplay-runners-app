@@ -100,7 +100,7 @@ export interface VisitorDemoData {
   students: Student[];
   workouts: Workout[];
   alerts: CoachAlert[];
-  ranking: (Student & { adherence: number; position: number })[];
+  ranking: (Student & { completedWorkouts: number; position: number })[];
 }
 
 /**

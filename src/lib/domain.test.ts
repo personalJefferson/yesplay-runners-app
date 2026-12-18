@@ -4,6 +4,7 @@ import {
   billingActionForDay,
   calculateBmi,
   calculateZonesFromZ5,
+  completedWorkoutsLabel,
   healthSummary,
   validateHealthProfile,
   billingState,
@@ -38,12 +39,32 @@ describe("régua de cobrança", () => {
   });
 });
 
-describe("ranking por adesão", () => {
-  it("valoriza percentual da planilha, com adaptado valendo metade", () => {
+describe("ranking por treinos feitos", () => {
+  it("ordena só por treino feito, sem percentual; adaptado não conta", () => {
+    // A adesão % fora do ranking continua como estava.
     expect(adherence({ planned: 10, completed: 8, adapted: 2 })).toBe(90);
-    const ranking = rankStudents(demoStudents);
+    const ranking = rankStudents([
+      { name: "Muitos adaptados", completed: 2, adapted: 20, planned: 22, streak: 9 },
+      { name: "Mais feitos", completed: 3, adapted: 0, planned: 10, streak: 1 },
+      { name: "Empate sequência maior", completed: 3, adapted: 5, planned: 10, streak: 4 },
+      { name: "Ana empate", completed: 3, adapted: 0, planned: 10, streak: 4 },
+    ]);
+    expect(ranking.map((student) => student.name)).toEqual([
+      "Ana empate",
+      "Empate sequência maior",
+      "Mais feitos",
+      "Muitos adaptados",
+    ]);
+    expect(ranking.map((student) => student.completedWorkouts)).toEqual([3, 3, 3, 2]);
     expect(ranking[0].position).toBe(1);
-    expect(ranking[0].adherence).toBeGreaterThanOrEqual(ranking[1].adherence);
+    const demo = rankStudents(demoStudents);
+    expect(demo[0].completedWorkouts).toBeGreaterThanOrEqual(demo[1].completedWorkouts);
+  });
+
+  it("rótulo de treinos feitos no singular e no plural", () => {
+    expect(completedWorkoutsLabel(0)).toBe("0 treinos feitos");
+    expect(completedWorkoutsLabel(1)).toBe("1 treino feito");
+    expect(completedWorkoutsLabel(12)).toBe("12 treinos feitos");
   });
 
 });

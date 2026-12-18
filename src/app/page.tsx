@@ -7,6 +7,7 @@ import {
   adherenceCounts,
   calculateBmi,
   calculateZonesFromZ5,
+  completedWorkoutsLabel,
   formatHealthNumber,
   speedLabelForPace,
   healthSummary,
@@ -2835,7 +2836,7 @@ export default function Home() {
             <h2 id="titulo-login">Sua planilha, sua evolução, <span>seu próximo nível.</span></h2>
             <p>
               O treinador monta ciclos de 3, 4 ou 5 dias com ajuda da IA e aprovação manual.
-              O aluno registra cada treino, acompanha o pace e disputa o ranking de adesão.
+              O aluno registra cada treino, acompanha o pace e disputa o ranking de treinos feitos.
             </p>
             {configured ? (
               <>
@@ -2944,13 +2945,13 @@ export default function Home() {
                   </div>
                 </article>
                 <article className="card">
-                  <h2>Ranking de adesão</h2>
+                  <h2>Ranking de treinos feitos</h2>
                   <div className="list">
                     {ranking.slice(0, 5).map((student) => (
                       <div className="row" key={student.id}>
                         <span className="rank-number">{student.position}º</span>
-                        <div style={{ flex: 1 }}><h3>{student.name}</h3><div className="progress"><span style={{ width: `${student.adherence}%` }} /></div></div>
-                        <strong>{student.adherence}%</strong>
+                        <div style={{ flex: 1 }}><h3>{student.name}</h3></div>
+                        <strong>{completedWorkoutsLabel(student.completedWorkouts)}</strong>
                       </div>
                     ))}
                   </div>
@@ -3067,13 +3068,13 @@ export default function Home() {
                       </div>
                     </article>
                     <article className="card">
-                      <h2>Ranking de adesão (demo)</h2>
+                      <h2>Ranking de treinos feitos (demo)</h2>
                       <div className="list">
                         {visitorDemo.ranking.map((student) => (
                           <div className="row" key={student.id}>
                             <span className="rank-number">{student.position}º</span>
-                            <div style={{ flex: 1 }}><h3>{student.name}</h3><div className="progress"><span style={{ width: `${student.adherence}%` }} /></div></div>
-                            <strong>{student.adherence}%</strong>
+                            <div style={{ flex: 1 }}><h3>{student.name}</h3></div>
+                            <strong>{completedWorkoutsLabel(student.completedWorkouts)}</strong>
                           </div>
                         ))}
                       </div>
@@ -3133,12 +3134,13 @@ export default function Home() {
               {view === "ranking" && (
                 <section className="card" aria-labelledby="titulo-ranking-demo">
                   <h2 id="titulo-ranking-demo">Ranking YesPlay Runners (demonstração)</h2>
+                  <p className="muted">Todos juntos, por treinos feitos. Só treino marcado como feito conta; adaptado não conta. Sequência desempata.</p>
                   <div className="list">
                     {visitorDemo.ranking.map((student) => (
                       <div className="row" key={student.id}>
                         <span className="rank-number">{student.position}º</span>
-                        <div style={{ flex: 1 }}><h3>{student.name}</h3><div className="progress"><span style={{ width: `${student.adherence}%` }} /></div></div>
-                        <strong>{student.adherence}%</strong>
+                        <div style={{ flex: 1 }}><h3>{student.name}</h3></div>
+                        <strong>{completedWorkoutsLabel(student.completedWorkouts)}</strong>
                       </div>
                     ))}
                   </div>
@@ -4346,17 +4348,16 @@ export default function Home() {
           {view === "ranking" && role !== "blocked" && (
             <section className="card" aria-labelledby="titulo-ranking">
               <h2 id="titulo-ranking">Ranking YesPlay Runners</h2>
-              <p className="muted">Todos juntos, pelo percentual da planilha cumprida. Treino adaptado vale metade; sequência desempata.</p>
+              <p className="muted">Todos juntos, por treinos feitos. Só treino marcado como feito conta; adaptado não conta. Sequência desempata.</p>
               <div className="list">
                 {ranking.map((student) => (
                   <div className="row" key={student.id}>
                     <span className="rank-number">{student.position}º</span>
                     <div style={{ flex: 1 }}>
                       <h3>{student.name}</h3>
-                      <p className="muted">{student.completed} feitos · {student.adapted} adaptados · sequência de {student.streak}</p>
-                      <div className="progress"><span style={{ width: `${student.adherence}%` }} /></div>
+                      <p className="muted">sequência de {student.streak}</p>
                     </div>
-                    <strong>{student.adherence}%</strong>
+                    <strong>{completedWorkoutsLabel(student.completedWorkouts)}</strong>
                   </div>
                 ))}
                 {!ranking.length && <p className="muted">Nenhum aluno no ranking ainda.</p>}

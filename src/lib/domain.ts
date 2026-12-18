@@ -258,12 +258,27 @@ export function adherence(student: Pick<Student, "planned" | "completed" | "adap
   return Math.min(100, Math.round(((student.completed + student.adapted * 0.5) / student.planned) * 100));
 }
 
-export function rankStudents<T extends Pick<Student, "planned" | "completed" | "adapted" | "streak" | "name">>(
+/** Rótulo do ranking: só treino marcado como feito conta, sem percentual. */
+export function completedWorkoutsLabel(completedWorkouts: number): string {
+  return completedWorkouts === 1 ? "1 treino feito" : `${completedWorkouts} treinos feitos`;
+}
+
+/**
+ * Ranking único, todos juntos, pela quantidade de treinos feitos.
+ * Adaptado não conta (decisão de Jefferson em 2026-12-18); sequência
+ * desempata e, persistindo o empate, o nome em pt-BR.
+ */
+export function rankStudents<T extends Pick<Student, "completed" | "streak" | "name">>(
   students: T[],
-): (T & { adherence: number; position: number })[] {
+): (T & { completedWorkouts: number; position: number })[] {
   return [...students]
-    .map((student) => ({ ...student, adherence: adherence(student) }))
-    .sort((a, b) => b.adherence - a.adherence || b.streak - a.streak || a.name.localeCompare(b.name, "pt-BR"))
+    .map((student) => ({ ...student, completedWorkouts: student.completed }))
+    .sort(
+      (a, b) =>
+        b.completedWorkouts - a.completedWorkouts ||
+        b.streak - a.streak ||
+        a.name.localeCompare(b.name, "pt-BR"),
+    )
     .map((student, index) => ({ ...student, position: index + 1 }));
 }
 
