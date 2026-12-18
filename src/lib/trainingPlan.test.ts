@@ -5,7 +5,11 @@ import {
   adjustZonesFromMonth,
   analyzeLastMonth,
   generateGoalPlan,
+  lastPlanStats,
   longRunCapKm,
+  parseCreationRequest,
+  planEndFromDuration,
+  progressionFromEvolution,
   planGoalWeeks,
   validateGoalInput,
   validatePlanPeriod,
@@ -800,5 +804,151 @@ describe("formato distância, zona, pace e velocidade no período (2026-12-18)",
       expect(workout.description).toMatch(/^\d+min alternando /);
       expect(workout.description).not.toContain("Z1/Z2");
     }
+  });
+});
+
+describe("pedido escrito na descrição da Criação de treinos (2026-12-18)", () => {
+  const PEDIDO = "crie novo treino para 30 dias tirando base na última planilha só melhorando conforme a evolução que ele teve";
+
+  function lastPlanWorkouts(studentId: string, weekly: [number, number, number], cycleId = "ciclo-dezembro") {
+    // 4 semanas publicadas: seg forte, qua leve, sáb longo.
+    const list: Workout[] = [];
+    const mondays = ["2026-11-16", "2026-11-23", "2026-11-30", "2026-12-07"];
+    mondays.forEach((monday, index) => {
+      const add = (days: number) => {
+        const date = new Date(`${monday}T12:00:00`);
+        date.setDate(date.getDate() + days);
+        return date.toISOString().slice(0, 10);
+      };
+      list.push(workout({ studentId, cycleId, cycleTitle: "Treinos de dezembro", cycleStartsOn: "2026-11-16", week: index + 1, weekday: "Segunda", title: "Intervalado forte", type: "intervalado", distanceKm: weekly[0], scheduledOn: add(0) }));
+      list.push(workout({ studentId, cycleId, cycleTitle: "Treinos de dezembro", cycleStartsOn: "2026-11-16", week: index + 1, weekday: "Quarta", title: "Rodagem leve", type: "rodagem-leve", distanceKm: weekly[1], scheduledOn: add(2) }));
+      list.push(workout({ studentId, cycleId, cycleTitle: "Treinos de dezembro", cycleStartsOn: "2026-11-16", week: index + 1, weekday: "Sábado", title: "Longo progressivo", type: "longo", distanceKm: weekly[2], scheduledOn: add(5) }));
+    });
+    return list;
+  }
+
+  function goodAnalysis() {
+    const list: Workout[] = [];
+    for (const date of ["2026-10-20", "2026-10-27", "2026-11-03", "2026-11-10"]) {
+      list.push(workout({ scheduledOn: date, status: "feito", actualKm: 10, distanceKm: 10, actualPaceSeconds: 360 }));
+    }
+    for (const date of ["2026-11-18", "2026-11-21", "2026-11-25", "2026-11-28", "2026-12-02", "2026-12-05", "2026-12-09", "2026-12-12"]) {
+      list.push(workout({ scheduledOn: date, status: "feito", actualKm: 10, distanceKm: 10, actualPaceSeconds: 340 }));
+    }
+    return analyzeLastMonth(list, "aluno-1", TODAY);
+  }
+
+  it("parser reconhece o exemplo literal dele, com e sem acento", () => {
+    const parsed = parseCreationRequest(PEDIDO);
+    expect(parsed.durationDays).toBe(30);
+    expect(parsed.useLastPlan).toBe(true);
+    expect(parsed.useEvolution).toBe(true);
+    expect(parsed.hasUnrecognizedPart).toBe(false);
+    expect(parsed.understoodLabel).toBe(
+      "Entendi: 30 dias de planilha · base na última planilha do aluno · progressão conforme a evolução do último mês.",
+    );
+    expect(parseCreationRequest("CRIE TREINO PARA 4 SEMANAS, BASE NA ULTIMA PLANILHA, PROGREDIR").durationDays).toBe(28);
+    expect(parseCreationRequest("novo treino para 2 meses pelo último ciclo").durationDays).toBe(60);
+    expect(parseCreationRequest("novo treino para 1 mês").durationDays).toBe(30);
+  });
+
+  it("texto não reconhecido avisa sem fingir que entendeu", () => {
+    const parsed = parseCreationRequest("quero treino sem sábado e com tiro na areia");
+    expect(parsed.recognized).toBe(false);
+    expect(parsed.hasUnrecognizedPart).toBe(true);
+    const partial = parseCreationRequest("30 dias sem treino no sábado");
+    expect(partial.durationDays).toBe(30);
+    expect(partial.hasUnrecognizedPart).toBe(true);
+  });
+
+  it("30 dias a partir de 18/12/2026 termina em 16/01/2027, só treinos no intervalo", () => {
+    expect(planEndFromDuration("2026-12-18", 30)).toBe("2027-01-16");
+    const student = { ...demoStudents[1], id: "aluno-1", frequency: 3 as const, level: "intermediário" as const };
+    const lastPlan = lastPlanStats(lastPlanWorkouts("aluno-1", [8, 7, 15]), "aluno-1");
+    expect(lastPlan?.weeklyKm).toBe(30);
+    expect(lastPlan?.longKm).toBe(15);
+    const analysis = goodAnalysis();
+    const draft = generateGoalPlan({
+      student, goalKm: 21, months: 2, startsOn: "2026-12-18",
+      endsOn: planEndFromDuration("2026-12-18", 30),
+      currentKm: 15, focus: "distancia", analysis,
+      creationRequest: {
+        request: parseCreationRequest(PEDIDO),
+        lastPlan,
+        progression: progressionFromEvolution(analysis, student.level),
+      },
+    });
+    expect(draft.endsOn).toBe("2027-01-16");
+    expect(draft.workouts.every((w) => (w.scheduledOn || "") >= "2026-12-18" && (w.scheduledOn || "") <= "2027-01-16")).toBe(true);
+    expect(draft.workouts.at(-1)?.scheduledOn).toBe("2027-01-16"); // sábado, longo
+    expect(draft.summary).toContain(`Seu pedido: "${PEDIDO}"`);
+    expect(draft.summary).toContain("30 dias de 18/12/2026 a 16/01/2027");
+    expect(draft.summary).toContain("base na última planilha");
+    expect(draft.summary).toContain("30 km/semana planejados");
+    expect(draft.summary).toContain("progressão conforme a evolução");
+    expect(draft.status).toBe("rascunho");
+  });
+
+  it("base na última planilha ancora volume e longo, sem reiniciar baixo", () => {
+    const student = { ...demoStudents[1], id: "aluno-1", frequency: 3 as const, level: "intermediário" as const };
+    const lastPlan = lastPlanStats(lastPlanWorkouts("aluno-1", [8, 7, 15]), "aluno-1");
+    const draft = generateGoalPlan({
+      student, goalKm: 21, months: 2, startsOn: "2026-12-18", endsOn: "2027-01-16",
+      currentKm: 15, focus: "distancia", analysis: emptyAnalysis(),
+      creationRequest: { request: parseCreationRequest(PEDIDO), lastPlan, progression: null },
+    });
+    // Primeira semana completa (seg 21/12) perto dos 30 km/semana da base.
+    const week2 = draft.workouts.filter((w) => w.week === 2).reduce((sum, w) => sum + w.distanceKm, 0);
+    expect(week2).toBeGreaterThanOrEqual(27);
+    const firstLong = draft.workouts.find((w) => w.type === "longo");
+    expect(firstLong?.distanceKm).toBeGreaterThanOrEqual(14);
+  });
+
+  it("evolução boa progride mais que evolução fraca ou sem feedback", () => {
+    const student = { ...demoStudents[1], id: "aluno-1", frequency: 3 as const, level: "intermediário" as const };
+    const lastPlan = lastPlanStats(lastPlanWorkouts("aluno-1", [8, 7, 15]), "aluno-1");
+    const build = (analysis: ReturnType<typeof analyzeLastMonth>) => generateGoalPlan({
+      student, goalKm: 21, months: 2, startsOn: "2026-12-18", endsOn: "2027-01-16",
+      currentKm: 15, focus: "pace", analysis,
+      creationRequest: {
+        request: parseCreationRequest(PEDIDO), lastPlan,
+        progression: progressionFromEvolution(analysis, student.level),
+      },
+    });
+    const good = build(goodAnalysis());
+    const none = build(emptyAnalysis());
+    const peakOf = (draft: ReturnType<typeof generateGoalPlan>) =>
+      Math.max(...(draft.weekPlans || []).map((week) => week.volumeKm));
+    expect(progressionFromEvolution(goodAnalysis(), student.level).level).toBe("boa");
+    expect(progressionFromEvolution(emptyAnalysis(), student.level).level).toBe("sem-feedback");
+    expect(peakOf(good)).toBeGreaterThan(peakOf(none));
+    expect(none.summary).toContain("sem feedback suficiente");
+    expect(none.summary).toContain("sem evolução inventada");
+  });
+
+  it("iniciante de meta 5 km com última planilha alta continua com longo baixo", () => {
+    const student = { ...demoStudents[3], id: "aluno-1", frequency: 3 as const, level: "iniciante" as const, goal: "fazer até 5 km" };
+    const lastPlan = lastPlanStats(lastPlanWorkouts("aluno-1", [9, 8, 15]), "aluno-1");
+    expect(lastPlan?.longKm).toBe(15);
+    const draft = generateGoalPlan({
+      student, goalKm: 5, months: 2, startsOn: "2026-12-18", endsOn: "2027-01-16",
+      currentKm: 3, analysis: emptyAnalysis(),
+      creationRequest: {
+        request: parseCreationRequest(PEDIDO), lastPlan,
+        progression: progressionFromEvolution(emptyAnalysis(), student.level),
+      },
+    });
+    expect(Math.max(...draft.workouts.map((w) => w.distanceKm))).toBeLessThanOrEqual(5);
+    expect(draft.summary).toContain("teto do nível/meta segurou a base da última planilha");
+  });
+
+  it("sem descrição, o comportamento atual fica igual", () => {
+    expect(parseCreationRequest("").recognized).toBe(false);
+    const draft = generateGoalPlan({
+      student: demoStudents[1], goalKm: 10, months: 1, startsOn: "2026-12-14",
+      analysis: emptyAnalysis(),
+    });
+    expect(draft.summary).not.toContain("Seu pedido:");
+    expect(draft.weeks).toBe(4);
   });
 });

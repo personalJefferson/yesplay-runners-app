@@ -108,7 +108,11 @@ import {
   generateGoalPlan,
   GOAL_FOCUS_LABEL,
   GOAL_SHORTCUTS_KM,
+  lastPlanStats,
   monthsUntilRace,
+  parseCreationRequest,
+  planEndFromDuration,
+  progressionFromEvolution,
   validateGoalInput,
   validatePlanPeriod,
   zonesToSaveOnPublish,
@@ -683,6 +687,10 @@ export default function Home() {
   // Fim da planilha (opcional): preenchido, manda no período gerado
   // (ex.: só o resto de dezembro), por cima dos meses de preparação.
   const [goalEndDate, setGoalEndDate] = useState("");
+  // Pedido escrito na descrição (ex.: "crie novo treino para 30 dias
+  // tirando base na última planilha só melhorando conforme a evolução
+  // que ele teve"): interpretado aqui no app, sem IA externa.
+  const [creationRequestText, setCreationRequestText] = useState("");
   // Foco da preparação e data da meta (mês/ano): aluno que não liga
   // para pace evolui na distância; data preenchida manda no prazo.
   const [goalFocus, setGoalFocus] = useState<GoalFocus>("distancia");
@@ -753,8 +761,16 @@ export default function Home() {
     [workouts, selectedStudent, todayISO],
   );
   const goalInput = validateGoalInput(goalKmText, goalMonthsText, goalDateText, goalStartDate || todayISO);
-  const planPeriod = validatePlanPeriod(goalStartDate || todayISO, goalEndDate);
-  const hasPlanEnd = Boolean(goalEndDate.trim());
+  const creationRequest = parseCreationRequest(creationRequestText);
+  const hasCreationRequest = Boolean(creationRequestText.trim());
+  // Duração escrita no pedido manda no período e mostra o fim calculado.
+  const requestEndDate = creationRequest.durationDays
+    ? planEndFromDuration(goalStartDate || todayISO, creationRequest.durationDays)
+    : "";
+  const effectiveGoalEndDate = requestEndDate || goalEndDate;
+  const planPeriod = validatePlanPeriod(goalStartDate || todayISO, effectiveGoalEndDate);
+  const hasPlanEnd = Boolean(effectiveGoalEndDate.trim());
+  const selectedLastPlan = selectedStudent ? lastPlanStats(workouts, selectedStudent.id) : null;
   // Zonas recalculadas pela análise do último mês: o rascunho já usa as
   // novas, mas o cadastro só muda quando Jefferson aprova e publica.
   const selectedZoneAdjustment = useMemo(
@@ -784,6 +800,7 @@ export default function Home() {
     setGoalPrefillKey(key);
     setGoalStartDate(todayInSaoPaulo());
     setGoalEndDate("");
+    setCreationRequestText("");
     if (selectedTargetRace) {
       setGoalKmText(String(selectedTargetRace.distanceKm).replace(".", ","));
       setGoalMonthsText(String(monthsUntilRace(selectedTargetRace.raceDate, todayInSaoPaulo())));
@@ -2083,6 +2100,63 @@ export default function Home() {
       setError(planPeriod.error);
       return;
     }
+    if (hasCreationRequest) {
+      if (!creationRequest.recognized || !selectedMonthAnalysis) {
+        setError(
+          "Não reconheci duração, base na última planilha nem evolução na descrição. " +
+          "Escreva ex.: \"crie novo treino para 30 dias tirando base na última planilha, só melhorando conforme a evolução que ele teve\" — ou apague a descrição para gerar como antes.",
+        );
+        return;
+      }
+      // Meta: a preenchida manda; sem meta, os tetos saem do patamar
+      // atual (prova alvo, objetivo escrito, hoje corre até ou maior
+      // treino da última planilha), sem inventar meta nova.
+      const enteredGoalKm = goalKmText.trim() ? parseDecimalInput(goalKmText) : null;
+      if (goalKmText.trim() && (enteredGoalKm === null || !Number.isFinite(enteredGoalKm) || enteredGoalKm < 3 || enteredGoalKm > 100)) {
+        setError("Meta inválida: informe em km, por exemplo 5, 10, 21 ou 42 (aceita vírgula, ex.: 21,1).");
+        return;
+      }
+      const goalFromText = Number(String(creationStudent.goal || "").match(/(\d+(?:[.,]\d+)?)\s*km/i)?.[1]?.replace(",", "."));
+      const requestGoalKm = enteredGoalKm && Number.isFinite(enteredGoalKm)
+        ? Math.round(enteredGoalKm * 10) / 10
+        : selectedTargetRace?.distanceKm
+          || (Number.isFinite(goalFromText) && goalFromText >= 3 ? goalFromText : null)
+          || (currentKmValue && currentKmValue > 0 ? Math.max(3, currentKmValue) : null)
+          || (selectedLastPlan ? Math.max(3, selectedLastPlan.biggestKm) : null)
+          || 10;
+      const requestEndsOn = requestEndDate || goalEndDate.trim() || undefined;
+      const requestMonths = creationRequest.durationDays
+        ? Math.max(1, Math.ceil(creationRequest.durationDays / 28))
+        : goalInput.months || Math.max(1, Math.ceil((planPeriod.calendarWeeks || 4) / 4));
+      if (requestEndDate) setGoalEndDate(requestEndDate);
+      setError("");
+      setPdfImport(null);
+      const requestDraft = generateGoalPlan({
+        student: creationStudent,
+        goalKm: requestGoalKm,
+        months: requestMonths,
+        startsOn: planStart,
+        endsOn: requestEndsOn || planEndFromDuration(planStart, 28),
+        analysis: selectedMonthAnalysis,
+        race: selectedTargetRace,
+        currentKm: currentKmValue,
+        focus: goalFocus,
+        goalDate: goalDateText.trim() || undefined,
+        creationRequest: {
+          request: creationRequest,
+          lastPlan: selectedLastPlan,
+          progression: progressionFromEvolution(selectedMonthAnalysis, selectedCreationLevel),
+        },
+      });
+      setDraft(requestDraft);
+      setNotice(
+        `Rascunho gerado pelo seu pedido: ${creationRequest.understoodLabel.replace(/^Entendi: /, "")} ` +
+        `Planilha de ${formatRaceDate(planStart)} a ${formatRaceDate(requestDraft.endsOn || planStart)}, ` +
+        `${requestDraft.workouts.length} treinos. Confira o resumo do rascunho, ajuste o que precisar e aprove para publicar. ` +
+        "Para o aluno continua aparecendo só a semana atual.",
+      );
+      return;
+    }
     if (hasPlanEnd && !goalKmText.trim() && (goalMonthsText.trim() || goalDateText.trim())) {
       setError("Informe a meta (km) ou limpe os meses/data da meta para gerar só o período da planilha.");
       return;
@@ -2100,7 +2174,7 @@ export default function Home() {
         goalKm: Math.round(goalKmValue * 10) / 10,
         months: Math.max(1, Math.ceil((planPeriod.calendarWeeks || 1) / 4)),
         startsOn: planStart,
-        endsOn: goalEndDate,
+        endsOn: effectiveGoalEndDate,
         analysis: selectedMonthAnalysis,
         race: selectedTargetRace,
         currentKm: currentKmValue,
@@ -2109,7 +2183,7 @@ export default function Home() {
       });
       setDraft(periodDraft);
       setNotice(
-        `Rascunho gerado: planilha de ${formatRaceDate(planStart)} a ${formatRaceDate(goalEndDate)}, ` +
+        `Rascunho gerado: planilha de ${formatRaceDate(planStart)} a ${formatRaceDate(effectiveGoalEndDate)}, ` +
         `${periodDraft.workouts.length} treinos, mirando ${formatDistanceKm(goalKmValue)} km ` +
         `(${GOAL_FOCUS_LABEL[goalFocus].toLowerCase()}). Confira, ajuste o que precisar e aprove para publicar. ` +
         "Para o aluno continua aparecendo só a semana atual.",
@@ -2129,14 +2203,14 @@ export default function Home() {
         race: selectedTargetRace,
         currentKm: currentKmValue,
         startsOn: planStart,
-        endsOn: goalEndDate,
+        endsOn: effectiveGoalEndDate,
         focus: goalFocus,
       });
       setDraft(selectedZoneAdjustment?.changed
         ? { ...periodDraft, adjustedZones: selectedZoneAdjustment.zones, zoneAdjustmentLabel: selectedZoneAdjustment.label, summary: `${periodDraft.summary} ${selectedZoneAdjustment.label}` }
         : periodDraft);
       setNotice(
-        `Rascunho gerado: planilha de ${formatRaceDate(planStart)} a ${formatRaceDate(goalEndDate)}, ` +
+        `Rascunho gerado: planilha de ${formatRaceDate(planStart)} a ${formatRaceDate(effectiveGoalEndDate)}, ` +
         `${periodDraft.workouts.length} treinos. Confira, ajuste o que precisar e aprove para publicar. ` +
         "Para o aluno continua aparecendo só a semana atual.",
       );
@@ -3422,6 +3496,35 @@ export default function Home() {
                       </button>
                     </div>
                   </div>
+                  <label>Descreva como você quer esse treino
+                    <textarea rows={3} value={creationRequestText}
+                      placeholder="Ex.: crie novo treino para 30 dias tirando base na última planilha, só melhorando conforme a evolução que ele teve"
+                      onChange={(e) => setCreationRequestText(e.target.value)} />
+                  </label>
+                  {hasCreationRequest && (
+                    <div className={`notice${creationRequest.recognized ? " success" : " error"}`} role="status">
+                      <strong>{creationRequest.understoodLabel}</strong>
+                      {creationRequest.durationDays && (
+                        <> Planilha de {formatRaceDate(goalStartDate || todayISO)} a {formatRaceDate(requestEndDate)}
+                        {goalEndDate.trim() && goalEndDate !== requestEndDate
+                          ? <> — a duração do pedido manda e troca a data de fim que estava preenchida ({formatRaceDate(goalEndDate)}).</>
+                          : "."}</>
+                      )}
+                      {creationRequest.useLastPlan && (
+                        selectedLastPlan
+                          ? <> Última planilha encontrada: {formatKmBR(selectedLastPlan.weeklyKm)} km/semana planejados,
+                            maior treino de {formatKmBR(selectedLastPlan.biggestKm)} km ({selectedLastPlan.structureLabel}).</>
+                          : <> ⚠️ Ainda não há planilha publicada deste aluno para usar como base; a base será a média do último mês/modelo.</>
+                      )}
+                      {creationRequest.hasUnrecognizedPart && (
+                        <> ⚠️ Parte do texto não é aplicada automaticamente: só duração, base na última planilha e
+                        evolução são reconhecidas. O restante fica registrado no resumo do rascunho para você conferir e editar.</>
+                      )}
+                      {!creationRequest.recognized && (
+                        <> Ajuste a descrição ou apague o campo para gerar como antes.</>
+                      )}
+                    </div>
+                  )}
                   <div>
                     <p style={{ margin: "0 0 8px" }}><strong>Nível do aluno</strong> <span className="muted">(vem do cadastro; trocar aqui não apaga o cadastro)</span></p>
                     <div className="actions" role="group" aria-label="Nível do aluno">
@@ -3492,8 +3595,9 @@ export default function Home() {
                         onChange={(e) => setGoalStartDate(e.target.value)} />
                     </label>
                     <label>Data de fim da planilha (opcional)
-                      <input type="date" value={goalEndDate}
+                      <input type="date" value={effectiveGoalEndDate} disabled={Boolean(requestEndDate)}
                         onChange={(e) => setGoalEndDate(e.target.value)} />
+                      {requestEndDate && <span className="muted">Calculada pela duração do seu pedido ({creationRequest.durationDays} dias).</span>}
                     </label>
                     <label>Hoje corre até (km)
                       <input inputMode="decimal" placeholder="Ex.: 3 (0 = nunca correu)" value={currentKmText}
@@ -3521,7 +3625,7 @@ export default function Home() {
                     ) : (
                       <p className="muted">
                         A <strong>data de fim manda no período</strong>: planilha de{" "}
-                        <strong>{formatRaceDate(goalStartDate || todayISO)} a {formatRaceDate(goalEndDate)}</strong>,{" "}
+                        <strong>{formatRaceDate(goalStartDate || todayISO)} a {formatRaceDate(effectiveGoalEndDate)}</strong>,{" "}
                         {planPeriod.days} dia{planPeriod.days === 1 ? "" : "s"} ({planPeriod.calendarWeeks}{" "}
                         semana{planPeriod.calendarWeeks === 1 ? "" : "s"} no calendário).
                         Gera só os treinos entre essas datas, nos dias do modelo
@@ -3551,7 +3655,7 @@ export default function Home() {
                   )}
                   <div className="actions">
                     <button className="btn primary" disabled={busy} onClick={generateDraft}>
-                      {busy ? "Gerando..." : hasPlanEnd ? "Gerar rascunho da planilha (início a fim)" : goalWeeks ? `Gerar rascunho do período (${goalWeeks} semanas)` : "Gerar rascunho do ciclo"}
+                      {busy ? "Gerando..." : hasCreationRequest ? "Gerar rascunho pelo meu pedido" : hasPlanEnd ? "Gerar rascunho da planilha (início a fim)" : goalWeeks ? `Gerar rascunho do período (${goalWeeks} semanas)` : "Gerar rascunho do ciclo"}
                     </button>
                     {draft && <button className="btn blue" onClick={approveDraft}>Aprovar e publicar</button>}
                     {draft && <button className="btn danger" onClick={() => { setDraft(null); setPdfImport(null); }}>Descartar rascunho</button>}

@@ -483,6 +483,237 @@ export function validatePlanPeriod(
   return { days, calendarWeeks };
 }
 
+
+// ---------------------------------------------------------------------
+// Pedido escrito na descrição da Criação de treinos (2026-12-18)
+// ---------------------------------------------------------------------
+
+/**
+ * Jefferson quer escrever o pedido, ex.: "crie novo treino para 30 dias
+ * tirando base na última planilha só melhorando conforme a evolução que
+ * ele teve". A interpretação é determinística, aqui no app, sem chave
+ * de IA externa: reconhece duração, base na última planilha e
+ * progressão conforme a evolução. O que não for reconhecido é avisado
+ * na tela e registrado no resumo, nunca fingido como entendido.
+ */
+export interface CreationRequest {
+  text: string;
+  durationDays?: number;
+  durationLabel?: string;
+  useLastPlan: boolean;
+  useEvolution: boolean;
+  recognized: boolean;
+  /** Sobrou algo no texto que o app não aplica automaticamente. */
+  hasUnrecognizedPart: boolean;
+  /** Confere em português do que foi entendido. */
+  understoodLabel: string;
+}
+
+function normalizeRequestText(text: string): string {
+  return String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+export function parseCreationRequest(text: string): CreationRequest {
+  const original = String(text ?? "").trim();
+  const normalized = normalizeRequestText(original);
+  let rest = ` ${normalized} `;
+
+  let durationDays: number | undefined;
+  let durationLabel: string | undefined;
+  const durationMatch = normalized.match(/(\d{1,3})\s*(dias?|semanas?|meses|mes)\b/);
+  if (durationMatch) {
+    const amount = Number(durationMatch[1]);
+    const unit = durationMatch[2];
+    const days = unit.startsWith("dia") ? amount : unit.startsWith("semana") ? amount * 7 : amount * 30;
+    if (amount > 0 && days >= 7 && days <= 360) {
+      durationDays = days;
+      durationLabel = unit.startsWith("dia")
+        ? `${amount} dia${amount === 1 ? "" : "s"}`
+        : unit.startsWith("semana")
+          ? `${amount} semana${amount === 1 ? "" : "s"} (${days} dias)`
+          : `${amount} ${amount === 1 ? "mês" : "meses"} (${days} dias)`;
+      rest = rest.replace(durationMatch[0], " ");
+    }
+  }
+
+  const lastPlanPattern =
+    /(tirando\s+base\s+na\s+ultima\s+planilha|base\s+na\s+ultima\s+planilha|ultima\s+planilha|planilha\s+anterior|planilha\s+passada|ultimo\s+ciclo|base\s+na\s+ultima)/;
+  const useLastPlan = lastPlanPattern.test(normalized);
+  if (useLastPlan) rest = rest.replace(new RegExp(lastPlanPattern.source, "g"), " ");
+
+  const evolutionPattern =
+    /(conforme\s+a\s+evolucao|evolucao\s+que\s+(ele|ela)\s+teve|melhorando|melhorar\s+conforme|progredir|progressao|evolucao)/;
+  const useEvolution = evolutionPattern.test(normalized);
+  if (useEvolution) rest = rest.replace(new RegExp(evolutionPattern.source, "g"), " ");
+
+  // Palavras comuns do pedido que não são uma instrução nova.
+  const filler = new Set([
+    "crie", "cria", "criar", "monte", "monta", "montar", "gere", "gera", "gerar",
+    "novo", "nova", "treino", "treinos", "planilha", "para", "pra", "de", "do",
+    "da", "dos", "das", "o", "a", "os", "as", "um", "uma", "tirando", "base",
+    "na", "no", "em", "so", "conforme", "que", "ele", "ela", "teve", "aluno",
+    "aluna", "dele", "dela", "com", "e", "por", "favor",
+  ]);
+  const leftover = rest
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((word) => word.length > 2 && !filler.has(word) && !/^\d+$/.test(word));
+  const recognized = Boolean(durationDays || useLastPlan || useEvolution);
+  const parts = [
+    durationDays ? `${durationDays} dias de planilha` : null,
+    useLastPlan ? "base na última planilha do aluno" : null,
+    useEvolution ? "progressão conforme a evolução do último mês" : null,
+  ].filter(Boolean);
+  return {
+    text: original,
+    durationDays,
+    durationLabel,
+    useLastPlan,
+    useEvolution,
+    recognized,
+    hasUnrecognizedPart: leftover.length > 0,
+    understoodLabel: recognized
+      ? `Entendi: ${parts.join(" · ")}.`
+      : "Não reconheci duração, base na última planilha nem evolução nesse texto.",
+  };
+}
+
+/** Fim da planilha a partir da duração pedida: 30 dias de 18/12 vão até 16/01. */
+export function planEndFromDuration(startsOn: string, durationDays: number): string {
+  return addDaysISO(startsOn.slice(0, 10), durationDays - 1);
+}
+
+export interface LastPlanStats {
+  title?: string;
+  startsOn?: string;
+  workoutsCount: number;
+  weeksCount: number;
+  /** Volume semanal planejado médio da última planilha (km/semana). */
+  weeklyKm: number;
+  /** Maior treino planejado da última planilha (km). */
+  biggestKm: number;
+  /** Maior longo planejado (tipo longo); sem tipo, o maior treino. */
+  longKm: number;
+  /** Dias/tipos da estrutura, ex.: "Segunda forte · Quarta leve · Sábado longo". */
+  structureLabel: string;
+}
+
+/**
+ * Última planilha publicada do aluno: o ciclo mais recente (por
+ * cycleId/cycleStartsOn quando o banco traz; senão a janela de 4
+ * semanas que termina no treino publicado mais recente).
+ */
+export function lastPlanStats(workouts: Workout[], studentId: string): LastPlanStats | null {
+  const own = workouts.filter(
+    (workout) => workout.studentId === studentId && workoutDateISO(workout) && workout.distanceKm > 0,
+  );
+  if (!own.length) return null;
+  const groups = new Map<string, Workout[]>();
+  for (const workout of own) {
+    const key = workout.cycleId || workout.cycleStartsOn || "";
+    if (!key) continue;
+    groups.set(key, [...(groups.get(key) || []), workout]);
+  }
+  let selected: Workout[];
+  if (groups.size) {
+    selected = [...groups.values()].sort((a, b) => {
+      const latest = (list: Workout[]) => list.map((w) => workoutDateISO(w) || "").sort().at(-1) || "";
+      return latest(b).localeCompare(latest(a));
+    })[0];
+  } else {
+    const latestDate = own.map((w) => workoutDateISO(w)!).sort().at(-1)!;
+    const from = addDaysISO(latestDate, -27);
+    selected = own.filter((workout) => (workoutDateISO(workout) || "") >= from);
+  }
+  const dates = selected.map((w) => workoutDateISO(w)!).sort();
+  const weekKeys = new Set(selected.map((w) => mondayISOOf(workoutDateISO(w)!)));
+  const weeksCount = Math.max(1, weekKeys.size);
+  const totalKm = selected.reduce((sum, workout) => sum + workout.distanceKm, 0);
+  const biggestKm = Math.max(...selected.map((w) => w.distanceKm));
+  const longs = selected.filter((w) => w.type === "longo");
+  const longKm = longs.length ? Math.max(...longs.map((w) => w.distanceKm)) : biggestKm;
+  const byWeekday = new Map<string, string>();
+  for (const workout of [...selected].sort((a, b) => (a.scheduledOn || "").localeCompare(b.scheduledOn || ""))) {
+    if (!byWeekday.has(workout.weekday)) byWeekday.set(workout.weekday, workout.title);
+  }
+  const structureLabel = WEEKDAY_NAMES
+    .filter((weekday) => byWeekday.has(weekday))
+    .map((weekday) => `${weekday} ${byWeekday.get(weekday)}`)
+    .join(" · ");
+  return {
+    title: selected.find((w) => w.cycleTitle)?.cycleTitle,
+    startsOn: selected.find((w) => w.cycleStartsOn)?.cycleStartsOn || dates[0],
+    workoutsCount: selected.length,
+    weeksCount,
+    weeklyKm: round1(totalKm / weeksCount),
+    biggestKm: round1(biggestKm),
+    longKm: round1(longKm),
+    structureLabel,
+  };
+}
+
+export interface EvolutionProgression {
+  level: "boa" | "moderada" | "fraca" | "sem-feedback";
+  /** Crescimento semanal do volume de carga (ex.: 0.06 = +6%/semana). */
+  weeklyGrowthRate: number;
+  /** Subida do longo por semana de carga (km). */
+  longIncrementKm: number;
+  label: string;
+}
+
+/**
+ * Progressão decidida pela evolução real do último mês: evolução boa
+ * com adesão alta progride; fraca/adesão baixa progride bem pouco;
+ * sem feedback suficiente, mantém o patamar sem inventar evolução.
+ */
+export function progressionFromEvolution(
+  analysis: LastMonthAnalysis,
+  level: Student["level"],
+): EvolutionProgression {
+  if (!analysis.sufficient) {
+    return {
+      level: "sem-feedback",
+      weeklyGrowthRate: 0,
+      longIncrementKm: 0,
+      label: "sem feedback suficiente do último mês para medir evolução — volume e longo mantidos no patamar da base, sem evolução inventada",
+    };
+  }
+  const adherence = analysis.current.adherencePercent ?? 0;
+  const improved = analysis.paceTrend === "melhorou" || analysis.volumeTrend === "melhorou";
+  const worsened = analysis.paceTrend === "piorou" && analysis.volumeTrend !== "melhorou";
+  if (adherence >= 85 && improved && !worsened) {
+    return {
+      level: "boa",
+      weeklyGrowthRate: level === "iniciante" ? 0.04 : 0.06,
+      longIncrementKm: level === "iniciante" ? 0.5 : 1,
+      label: `evolução boa no último mês (adesão de ${adherence}%) — progressão gradual de volume e longo semana a semana`,
+    };
+  }
+  if (adherence < 60 || worsened) {
+    return {
+      level: "fraca",
+      weeklyGrowthRate: 0.01,
+      longIncrementKm: level === "iniciante" ? 0.15 : 0.25,
+      label: `evolução fraca/adesão baixa no último mês (adesão de ${adherence}%) — progressão bem pequena, quase mantendo o patamar`,
+    };
+  }
+  return {
+    level: "moderada",
+    weeklyGrowthRate: level === "iniciante" ? 0.025 : 0.03,
+    longIncrementKm: level === "iniciante" ? 0.3 : 0.5,
+    label: `evolução moderada no último mês (adesão de ${adherence}%) — progressão leve de volume e longo`,
+  };
+}
+
+export interface CreationRequestApplication {
+  request: CreationRequest;
+  lastPlan?: LastPlanStats | null;
+  progression?: EvolutionProgression | null;
+}
+
 export interface GoalWeekPlan {
   week: number;
   phase: string;
@@ -522,6 +753,12 @@ export function planGoalWeeks(input: {
   totalWeeks?: number;
   /** Recorte que termina antes da meta: sem polimento nem treino alvo. */
   noTaper?: boolean;
+  /** Longo inicial ancorado (ex.: maior longo da última planilha). */
+  initialLongKm?: number | null;
+  /** Crescimento semanal decidido pela evolução (0 = manter). */
+  weeklyGrowthRate?: number;
+  /** Subida do longo por semana de carga decidida pela evolução. */
+  longIncrementKm?: number;
 }): { weeks: GoalWeekPlan[]; baseWeeklyKm: number; peakWeeklyKm: number; longCapKm: number; shortDeadline: boolean; initialLongKm: number; currentKm: number | null } {
   const totalWeeks = input.totalWeeks ?? input.months * 4;
   const monday = mondayISOOf(input.startsOn);
@@ -576,13 +813,19 @@ export function planGoalWeeks(input: {
   // Sem esse dado, vale o padrão do nível/meta.
   let loadLong = neverRan
     ? 2
-    : currentKm
-      ? clamp(Math.min(currentKm, longCap), 2, longCap)
-      : clamp(
-          Math.min(base * 0.38, caps.longStartKm + (level === "avançado" ? 2 : 1), longCeilingStart),
+    : input.initialLongKm && input.initialLongKm > 0
+      ? clamp(
+          Math.min(input.initialLongKm, longCap, currentKm ?? Infinity),
           2,
           longCap,
-        );
+        )
+      : currentKm
+        ? clamp(Math.min(currentKm, longCap), 2, longCap)
+        : clamp(
+            Math.min(base * 0.38, caps.longStartKm + (level === "avançado" ? 2 : 1), longCeilingStart),
+            2,
+            longCap,
+          );
   const initialLoadLong = loadLong;
   const longStepCap = level === "iniciante" ? 0.5 : advancedLong && input.goalKm >= 38 ? 2 : 1.5;
   // O longo sobe espalhado pelo período até o teto (15 -> 18,5 km em
@@ -591,13 +834,17 @@ export function planGoalWeeks(input: {
   const loadWeekTotal = totalWeeks - taperWeekCount;
   const recoveryWeekCount = Math.floor((loadWeekTotal - 1) / 4);
   const incrementCount = Math.max(1, loadWeekTotal - 1 - recoveryWeekCount);
-  const longIncrement = Math.min(
-    longStepCap,
-    Math.max(0.15, (longCap - initialLoadLong) / incrementCount),
-  );
-  const growthRate = focus === "distancia"
-    ? level === "iniciante" ? 1.03 : level === "intermediário" ? 1.03 : 1.035
-    : level === "iniciante" ? 1.05 : level === "intermediário" ? 1.06 : 1.065;
+  const longIncrement = input.longIncrementKm !== undefined
+    ? Math.min(longStepCap, Math.max(0, input.longIncrementKm))
+    : Math.min(
+        longStepCap,
+        Math.max(0.15, (longCap - initialLoadLong) / incrementCount),
+      );
+  const growthRate = input.weeklyGrowthRate !== undefined
+    ? 1 + Math.max(0, input.weeklyGrowthRate)
+    : focus === "distancia"
+      ? level === "iniciante" ? 1.03 : level === "intermediário" ? 1.03 : 1.035
+      : level === "iniciante" ? 1.05 : level === "intermediário" ? 1.06 : 1.065;
   let peak = base;
   for (let week = 1; week <= totalWeeks; week += 1) {
     const taper = week > loadWeeks;
@@ -619,7 +866,7 @@ export function planGoalWeeks(input: {
     } else {
       if (week > 1) {
         loadVolume = Math.min(desiredPeak, loadVolume * growthRate);
-        loadLong = focus === "distancia"
+        loadLong = focus === "distancia" || input.longIncrementKm !== undefined
           ? Math.min(longCap, loadLong + longIncrement)
           : Math.min(longCap, loadLong * 1.07, loadLong + longStepCap);
       }
@@ -651,7 +898,7 @@ export function planGoalWeeks(input: {
   const reachablePeak = base * Math.pow(growthRate, Math.max(0, loadWeeks - 1));
   const reachableLong = Math.min(
     longCap,
-    focus === "distancia"
+    focus === "distancia" || input.longIncrementKm !== undefined
       ? initialLoadLong + longIncrement * incrementCount
       : initialLoadLong * Math.pow(1.07, Math.max(0, loadWeeks - 1)),
   );
@@ -725,6 +972,8 @@ export function generateGoalPlan(input: {
    * início ao fim, sem treino fora do intervalo e sem completar meses.
    */
   endsOn?: string;
+  /** Pedido escrito na descrição, já interpretado (duração/base/evolução). */
+  creationRequest?: CreationRequestApplication;
 }): CycleDraft {
   const { student, goalKm, months, analysis } = input;
   const focus = input.focus ?? "pace";
@@ -768,12 +1017,22 @@ export function generateGoalPlan(input: {
     caps.strongCapKm = Math.min(caps.strongCapKm, sessionCap);
     caps.easyCapKm = Math.min(caps.easyCapKm, sessionCap);
   }
+  const requestApp = input.creationRequest;
+  const requestLastPlan = requestApp?.request.useLastPlan ? requestApp.lastPlan ?? null : null;
+  const requestProgression = requestApp?.request.useEvolution ? requestApp.progression ?? null : null;
   const plan = planGoalWeeks({
     goalKm, months, frequency: student.frequency,
-    baseWeeklyKm: analysis.baseWeeklyKm, startsOn: monday, level: student.level,
+    // Base na última planilha ancora o volume; sem ela, vale a média
+    // do último mês como antes. Os tetos de nível/meta seguram os dois.
+    baseWeeklyKm: requestLastPlan ? requestLastPlan.weeklyKm : analysis.baseWeeklyKm,
+    startsOn: monday, level: student.level,
     currentKm, focus,
     ...(periodWeeks ? { totalWeeks: periodWeeks } : {}),
     ...(noTaper ? { noTaper: true } : {}),
+    ...(requestLastPlan ? { initialLongKm: requestLastPlan.longKm } : {}),
+    ...(requestProgression
+      ? { weeklyGrowthRate: requestProgression.weeklyGrowthRate, longIncrementKm: requestProgression.longIncrementKm }
+      : {}),
   });
   const totalWeeks = plan.weeks.length;
   const endISO = exactEnd ?? plan.weeks[totalWeeks - 1].endsOn;
@@ -1144,6 +1403,54 @@ export function generateGoalPlan(input: {
     );
   }
   const warning = warnings.length ? ` ${warnings.join(" ")}` : "";
+  // Resumo abre com o pedido escrito e como ele foi aplicado, em números.
+  let requestSummary = "";
+  if (requestApp?.request.text) {
+    const req = requestApp.request;
+    const applied: string[] = [];
+    if (req.durationDays && exactEnd) {
+      applied.push(
+        `${req.durationDays} dias de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)} ` +
+        `(${periodWorkouts.length} treino${periodWorkouts.length === 1 ? "" : "s"})`,
+      );
+    }
+    if (req.useLastPlan) {
+      applied.push(requestLastPlan
+        ? `base na última planilha${requestLastPlan.title ? ` "${requestLastPlan.title}"` : ""}: ` +
+          `${formatKmBR(requestLastPlan.weeklyKm)} km/semana planejados, maior treino de ${formatKmBR(requestLastPlan.biggestKm)} km ` +
+          `e longo de ${formatKmBR(requestLastPlan.longKm)} km (${requestLastPlan.structureLabel}); ` +
+          `o rascunho começa em ${formatKmBR(plan.baseWeeklyKm)} km/semana com longo inicial de ${formatKmBR(plan.initialLongKm)} km`
+        : "base na última planilha pedida, mas ainda não há planilha publicada deste aluno — a base é a média do último mês/modelo, sem inventar planilha anterior");
+      if (requestLastPlan && (requestLastPlan.weeklyKm > caps.weeklyCapKm || requestLastPlan.longKm > caps.longCapKm ||
+          (currentKm && currentKm > 0 && requestLastPlan.longKm > currentKm))) {
+        applied.push(
+          `⚠️ o teto do nível/meta segurou a base da última planilha ` +
+          `(teto de ${formatKmBR(caps.weeklyCapKm)} km/semana e longo máximo de ${formatKmBR(caps.longCapKm)} km` +
+          `${currentKm && currentKm > 0 ? `, hoje corre até ${formatKmBR(currentKm)} km` : ""})`,
+        );
+      }
+    }
+    if (req.useEvolution && requestProgression) {
+      const evolutionNumbers = analysis.sufficient
+        ? `adesão de ${analysis.current.adherencePercent ?? 0}%, média de ${formatKmBR(analysis.current.weeklyKm)} km/semana` +
+          `${analysis.current.avgPaceSeconds ? `, pace médio ${formatPace(analysis.current.avgPaceSeconds)}` : ""}` +
+          `${analysis.paceTrend ? `, pace ${analysis.paceTrend}` : ""}` +
+          `${analysis.volumeTrend ? `, volume ${analysis.volumeTrend}` : ""}`
+        : "sem feedback suficiente no último mês";
+      applied.push(
+        `progressão conforme a evolução: ${evolutionNumbers}; ${requestProgression.label}; ` +
+        `volume de ${formatKmBR(plan.baseWeeklyKm)} até ${formatKmBR(plan.peakWeeklyKm)} km/semana` +
+        `${plan.weeks.some((week) => week.recovery) ? ", com semana regenerativa na 4ª semana (volume cai ~35%)" : ""}`,
+      );
+    }
+    if (req.hasUnrecognizedPart) {
+      applied.push(
+        "⚠️ parte do pedido não foi reconhecida automaticamente (só duração, base na última planilha e evolução são aplicados); " +
+        "o texto inteiro fica registrado aqui para você conferir e editar o rascunho",
+      );
+    }
+    requestSummary = `Seu pedido: "${req.text}". Aplicado: ${applied.join("; ")}. `;
+  }
   return {
     studentId: student.id,
     weeks: totalWeeks,
@@ -1165,6 +1472,7 @@ export function generateGoalPlan(input: {
       .map(({ week, phase, startsOn, endsOn, volumeKm }) =>
         ({ week, phase, startsOn, endsOn, volumeKm })),
     summary:
+      requestSummary +
       (exactEnd
         ? `Planilha de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}: ${periodWorkouts.length} treino${periodWorkouts.length === 1 ? "" : "s"}. `
         : "") +
