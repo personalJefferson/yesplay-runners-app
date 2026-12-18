@@ -4,6 +4,8 @@ import { visibleStudentWorkouts } from "./studentWeek";
 import {
   adjustZonesFromMonth,
   analyzeLastMonth,
+  copiedZoneForLevel,
+  copyPlanToStudent,
   generateGoalPlan,
   lastPlanStats,
   longRunCapKm,
@@ -11,6 +13,7 @@ import {
   planEndFromDuration,
   progressionFromEvolution,
   planGoalWeeks,
+  studentPlanOptions,
   validateGoalInput,
   validatePlanPeriod,
   zonesToSaveOnPublish,
@@ -942,6 +945,41 @@ describe("pedido escrito na descrição da Criação de treinos (2026-12-18)", (
     expect(draft.summary).toContain("teto do nível/meta segurou a base da última planilha");
   });
 
+  it("resumo mostra planilha anterior feita, km do mês, meta do campo e zonas antiga → nova", () => {
+    const zones = {
+      Z1: { pace: "7'00–6'30", use: "Aquecimento" },
+      Z2: { pace: "6'30–6'00", use: "Base" },
+      Z3: { pace: "6'00–5'40", use: "Moderado" },
+      Z4: { pace: "5'40–5'20", use: "Limiar" },
+      Z5: { pace: "5'20–5'00", use: "Velocidade" },
+    };
+    const student = { ...demoStudents[1], id: "aluno-1", frequency: 3 as const, level: "intermediário" as const, zones };
+    const previous = lastPlanWorkouts("aluno-1", [8, 7, 15]).map((w, index) =>
+      index < 9 ? { ...w, status: "feito" as const, actualKm: w.distanceKm } : w);
+    const lastPlan = lastPlanStats(previous, "aluno-1", "2026-12-18");
+    expect(lastPlan?.doneKm).toBe(90);
+    expect(lastPlan?.adherencePercent).toBe(75);
+    const analysis = goodAnalysis();
+    const draft = generateGoalPlan({
+      student, goalKm: 21, months: 2, startsOn: "2026-12-18", endsOn: "2027-01-16",
+      currentKm: 15, focus: "distancia", analysis,
+      creationRequest: {
+        request: parseCreationRequest(PEDIDO), lastPlan,
+        progression: progressionFromEvolution(analysis, student.level),
+        goalKmSource: "campo",
+      },
+    });
+    expect(draft.summary).toContain("base na planilha anterior");
+    expect(draft.summary).toContain("90 km feitos");
+    expect(draft.summary).toContain("adesão de 75% nos 12 treinos vencidos");
+    expect(draft.summary).toContain("80 km feitos no último mês");
+    expect(draft.summary).toContain("meta de 21 km escolhida nos campos abaixo manda no teto e na direção");
+    expect(draft.summary).toContain("Z5 5'20–5'00 → 5'10–4'50");
+    expect(draft.summary).toContain("só são gravadas no cadastro ao aprovar e publicar");
+    expect(draft.adjustedZones?.Z5.pace).toBe("5'10–4'50");
+    expect(student.zones.Z5.pace).toBe("5'20–5'00");
+  });
+
   it("sem descrição, o comportamento atual fica igual", () => {
     expect(parseCreationRequest("").recognized).toBe(false);
     const draft = generateGoalPlan({
@@ -950,5 +988,153 @@ describe("pedido escrito na descrição da Criação de treinos (2026-12-18)", (
     });
     expect(draft.summary).not.toContain("Seu pedido:");
     expect(draft.weeks).toBe(4);
+  });
+});
+
+describe("copiar treino de outro aluno (2026-12-18)", () => {
+  const zonesFor = (z1: string, z2: string, z3: string, z4: string, z5: string) => ({
+    Z1: { pace: z1, use: "Aquecimento" },
+    Z2: { pace: z2, use: "Base" },
+    Z3: { pace: z3, use: "Moderado" },
+    Z4: { pace: z4, use: "Limiar" },
+    Z5: { pace: z5, use: "Velocidade" },
+  });
+  const sourceStudent = {
+    ...demoStudents[0], id: "origem", name: "Aluno Origem", level: "avançado" as const,
+    zones: zonesFor("6'00–5'30", "5'30–5'10", "5'10–4'50", "4'50–4'30", "4'30–4'10"),
+  };
+  const sourceWorkouts: Workout[] = [
+    workout({
+      id: "o1", studentId: "origem", cycleId: "ciclo-a", cycleTitle: "Dezembro", cycleStartsOn: "2026-12-14",
+      week: 1, weekday: "Segunda", title: "Intervalado forte", type: "intervalado", distanceKm: 9,
+      scheduledOn: "2026-12-14", status: "feito", actualKm: 9, feedback: "foi bem", effort: 8,
+      description: [
+        "Bloco 1 · Aquecimento: 1km Z1 (6'00–5'30/km · 10,0–10,9 km/h) + 400m Z1 (6'00–5'30/km · 10,0–10,9 km/h).",
+        "Bloco 2 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
+        "Bloco 3 · Treino alvo: 6x1.000m Z4 (4'50–4'30/km · 12,4–13,3 km/h) com [2' trote Z1 (6'00–5'30/km · 10,0–10,9 km/h)] + 4x400m Z5 (4'30–4'10/km · 13,3–14,4 km/h).",
+        "Bloco 4 · Desaquecimento: 1km Z1 (6'00–5'30/km · 10,0–10,9 km/h).",
+      ].join("\n"),
+    }),
+    workout({
+      id: "o2", studentId: "origem", cycleId: "ciclo-a", cycleTitle: "Dezembro", cycleStartsOn: "2026-12-14",
+      week: 1, weekday: "Quarta", title: "Rodagem leve", type: "rodagem-leve", distanceKm: 7,
+      scheduledOn: "2026-12-16", description: "7km Z1/Z2 (6'00–5'30 a 5'30–5'10/km · 10,0–11,6 km/h) + mobilidade.",
+    }),
+    workout({
+      id: "o3", studentId: "origem", cycleId: "ciclo-a", cycleTitle: "Dezembro", cycleStartsOn: "2026-12-14",
+      week: 1, weekday: "Sábado", title: "Longo progressivo", type: "longo", distanceKm: 15,
+      scheduledOn: "2026-12-19", description: "15km Z2 (5'30–5'10/km · 10,9–11,6 km/h), progressivo.",
+    }),
+  ];
+
+  it("mesmo nível: estrutura idêntica, rótulos mantidos e pace/velocidade do destino", () => {
+    const target = {
+      ...demoStudents[2], id: "destino", name: "Aluna Destino", level: "avançado" as const,
+      zones: zonesFor("6'40–6'10", "6'10–5'50", "5'50–5'35", "5'35–5'15", "5'15–4'55"),
+    };
+    const draft = copyPlanToStudent({
+      sourceStudent, targetStudent: target, sourceWorkouts, startsOn: "2026-12-18", currentKm: 15,
+    });
+    expect(draft.status).toBe("rascunho");
+    expect(draft.workouts.map((w) => [w.title, w.distanceKm, w.weekday])).toEqual(
+      sourceWorkouts.map((w) => [w.title, w.distanceKm, w.weekday]),
+    );
+    // Datas deslocadas em semanas inteiras a partir do início pedido.
+    expect(draft.workouts.map((w) => w.scheduledOn)).toEqual(["2026-12-21", "2026-12-23", "2026-12-26"]);
+    const all = draft.workouts.map((w) => w.description).join("\n");
+    expect(all).toContain("6x1.000m Z4 (5'35–5'15/km");
+    expect(all).toContain("4x400m Z5 (5'15–4'55/km");
+    expect(all).toContain("7km Z1/Z2 (6'40–6'10 a 6'10–5'50/km");
+    expect(all).toContain("km/h");
+    // Nenhum pace da origem sobra.
+    for (const originPace of ["6'00–5'30", "5'30–5'10", "4'50–4'30", "4'30–4'10"]) {
+      expect(all).not.toContain(originPace);
+    }
+    // Feedback da origem não é copiado.
+    expect(draft.workouts.every((w) => w.status === "pendente" && !w.feedback && !w.actualKm)).toBe(true);
+    expect(draft.summary).toContain("planilha de Aluno Origem copiada para Aluna Destino");
+    expect(draft.summary).toContain("Mesmo nível (avançado)");
+    expect(draft.summary).toContain("estrutura idêntica");
+  });
+
+  it("destino de nível menor baixa a zona de qualidade e mantém Z1/Z2", () => {
+    const target = {
+      ...demoStudents[1], id: "destino", name: "Aluno Destino", level: "intermediário" as const,
+      zones: zonesFor("7'10–6'40", "6'40–6'10", "6'10–5'50", "5'50–5'30", "5'30–5'10"),
+    };
+    const draft = copyPlanToStudent({
+      sourceStudent, targetStudent: target, sourceWorkouts, startsOn: "2026-12-21", currentKm: 15,
+    });
+    const strong = draft.workouts[0].description;
+    expect(strong).toContain("6x1.000m Z3 (6'10–5'50/km"); // Z4 da origem virou Z3
+    expect(strong).toContain("4x400m Z4 (5'50–5'30/km"); // Z5 da origem virou Z4
+    expect(strong).toContain("1km Z1 (7'10–6'40/km"); // aquecimento segue Z1
+    expect(draft.workouts[1].description).toContain("7km Z1/Z2"); // leve não vira forte
+    expect(draft.workouts.map((w) => w.distanceKm)).toEqual([9, 7, 15]); // estrutura igual
+    expect(draft.summary).toContain("Z4 da origem virou Z3 para Aluno Destino");
+    expect(draft.summary).toContain("Z5 da origem virou Z4 para Aluno Destino");
+    // Dois níveis abaixo: Z5 vira Z3.
+    const beginner = { ...target, level: "iniciante" as const };
+    const beginnerDraft = copyPlanToStudent({
+      sourceStudent, targetStudent: beginner, sourceWorkouts, startsOn: "2026-12-21", currentKm: 15,
+    });
+    expect(beginnerDraft.workouts[0].description).toContain("4x400m Z3");
+    expect(copiedZoneForLevel("Z5", -2)).toBe("Z3");
+    expect(copiedZoneForLevel("Z3", 1)).toBe("Z4");
+    expect(copiedZoneForLevel("Z5", 1)).toBe("Z5");
+    expect(copiedZoneForLevel("Z1", -1)).toBe("Z1");
+    expect(copiedZoneForLevel("Z2", 1)).toBe("Z2");
+  });
+
+  it("destino sem zonas avisa e mostra só a zona; distância alta avisa sem bloquear nem escalar", () => {
+    const noZones = {
+      ...demoStudents[3], id: "destino", name: "Aluno Sem Zonas", level: "iniciante" as const,
+      zones: zonesFor("—", "—", "—", "—", "—"),
+    };
+    const draft = copyPlanToStudent({
+      sourceStudent, targetStudent: noZones, sourceWorkouts, startsOn: "2026-12-21", currentKm: 3, goalKm: 5,
+    });
+    expect(draft.workouts).toHaveLength(3);
+    expect(draft.workouts.map((w) => w.distanceKm)).toEqual([9, 7, 15]);
+    expect(draft.workouts[2].description).toBe("15km Z2, progressivo.");
+    expect(draft.workouts.every((w) => !/\d[':]\d{2}/.test(w.description))).toBe(true);
+    expect(draft.summary).toContain("sem pace inventado");
+    expect(draft.summary).toContain("⚠️ Confira antes de aprovar: o maior treino copiado tem 15 km");
+    expect(draft.summary).toContain("hoje Aluno Sem Zonas corre até 3 km");
+    expect(draft.summary).toContain("A cópia não foi bloqueada");
+  });
+
+  it("planilhas da origem: última primeiro, podendo escolher outro ciclo", () => {
+    const older = sourceWorkouts.map((w) => ({
+      ...w, id: `${w.id}-antigo`, cycleId: "ciclo-antigo", cycleTitle: "Novembro",
+      cycleStartsOn: "2026-11-16", scheduledOn: w.scheduledOn?.replace("2026-12", "2026-11"),
+    }));
+    const options = studentPlanOptions([...older, ...sourceWorkouts], "origem");
+    expect(options).toHaveLength(2);
+    expect(options[0].id).toBe("ciclo-a");
+    expect(options[0].title).toBe("Dezembro");
+    expect(options[1].title).toBe("Novembro");
+    expect(options[0].workoutsCount).toBe(3);
+    expect(options[0].biggestKm).toBe(15);
+  });
+
+  it("ordem na tela: descrição logo abaixo do Foco, campos atuais abaixo na mesma ordem", async () => {
+    const { readFileSync } = await import("node:fs");
+    const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+    const labels = [
+      "<strong>Foco</strong>",
+      "Descreva como você quer esse treino",
+      "<strong>Meta do aluno</strong>",
+      "<label>Meta (km)",
+      "<label>Preparação (meses)",
+      "<label>Data da meta (mês/ano)",
+      "<label>Data de início da planilha",
+      "<label>Data de fim da planilha (opcional)",
+      "<h3>Copiar treino de outro aluno</h3>",
+      "Copiar para {selectedStudent.name}",
+    ];
+    const positions = labels.map((label) => page.indexOf(label));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
   });
 });

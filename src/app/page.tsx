@@ -103,6 +103,7 @@ import {
 import {
   adjustZonesFromMonth,
   analyzeLastMonth,
+  copyPlanToStudent,
   formatGoalDateLabel,
   formatKmBR,
   generateGoalPlan,
@@ -113,6 +114,7 @@ import {
   parseCreationRequest,
   planEndFromDuration,
   progressionFromEvolution,
+  studentPlanOptions,
   validateGoalInput,
   validatePlanPeriod,
   zonesToSaveOnPublish,
@@ -691,6 +693,10 @@ export default function Home() {
   // tirando base na última planilha só melhorando conforme a evolução
   // que ele teve"): interpretado aqui no app, sem IA externa.
   const [creationRequestText, setCreationRequestText] = useState("");
+  // Copiar treino de outro aluno: origem e planilha/ciclo escolhidos;
+  // o destino é o aluno já selecionado na Criação de treinos.
+  const [copySourceStudentId, setCopySourceStudentId] = useState("");
+  const [copyPlanId, setCopyPlanId] = useState("");
   // Foco da preparação e data da meta (mês/ano): aluno que não liga
   // para pace evolui na distância; data preenchida manda no prazo.
   const [goalFocus, setGoalFocus] = useState<GoalFocus>("distancia");
@@ -770,7 +776,12 @@ export default function Home() {
   const effectiveGoalEndDate = requestEndDate || goalEndDate;
   const planPeriod = validatePlanPeriod(goalStartDate || todayISO, effectiveGoalEndDate);
   const hasPlanEnd = Boolean(effectiveGoalEndDate.trim());
-  const selectedLastPlan = selectedStudent ? lastPlanStats(workouts, selectedStudent.id) : null;
+  const selectedLastPlan = selectedStudent ? lastPlanStats(workouts, selectedStudent.id, todayISO) : null;
+  const copySourceStudent =
+    students.find((student) => student.id === copySourceStudentId && student.id !== selectedStudent?.id) ||
+    students.find((student) => student.id !== selectedStudent?.id);
+  const copyPlanOptions = copySourceStudent ? studentPlanOptions(workouts, copySourceStudent.id) : [];
+  const selectedCopyPlan = copyPlanOptions.find((plan) => plan.id === copyPlanId) || copyPlanOptions[0];
   // Zonas recalculadas pela análise do último mês: o rascunho já usa as
   // novas, mas o cadastro só muda quando Jefferson aprova e publica.
   const selectedZoneAdjustment = useMemo(
@@ -2086,6 +2097,38 @@ export default function Home() {
     }
   }
 
+  function copyDraftFromStudent() {
+    if (!selectedStudent || !copySourceStudent || !selectedCopyPlan) {
+      setError("Escolha o aluno de origem e a planilha dele para copiar.");
+      return;
+    }
+    if (currentKmText.trim() && currentKmValue === null) {
+      setError("Confira o campo Hoje corre até (km): informe a maior distância atual, ex.: 3.");
+      return;
+    }
+    const enteredGoalKm = goalKmText.trim() ? parseDecimalInput(goalKmText) : null;
+    try {
+      const copied = copyPlanToStudent({
+        sourceStudent: copySourceStudent,
+        targetStudent: selectedStudent,
+        sourceWorkouts: selectedCopyPlan.workouts,
+        startsOn: goalStartDate || todayInSaoPaulo(),
+        targetLevel: selectedCreationLevel,
+        currentKm: currentKmValue,
+        goalKm: enteredGoalKm && Number.isFinite(enteredGoalKm) && enteredGoalKm >= 3 ? enteredGoalKm : null,
+      });
+      setError("");
+      setPdfImport(null);
+      setDraft(copied);
+      setNotice(
+        `Rascunho copiado de ${copySourceStudent.name} para ${selectedStudent.name}: ${copied.workouts.length} treinos, ` +
+        "com as zonas do aluno de destino. Confira o resumo e as distâncias, ajuste o que precisar e aprove para publicar — nada foi publicado ainda.",
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui copiar essa planilha.");
+    }
+  }
+
   async function generateDraft() {
     if (!selectedStudent) return;
     if (currentKmText.trim() && currentKmValue === null) {
@@ -2146,6 +2189,7 @@ export default function Home() {
           request: creationRequest,
           lastPlan: selectedLastPlan,
           progression: progressionFromEvolution(selectedMonthAnalysis, selectedCreationLevel),
+          goalKmSource: enteredGoalKm && Number.isFinite(enteredGoalKm) ? "campo" : "inferida",
         },
       });
       setDraft(requestDraft);
@@ -3496,35 +3540,6 @@ export default function Home() {
                       </button>
                     </div>
                   </div>
-                  <label>Descreva como você quer esse treino
-                    <textarea rows={3} value={creationRequestText}
-                      placeholder="Ex.: crie novo treino para 30 dias tirando base na última planilha, só melhorando conforme a evolução que ele teve"
-                      onChange={(e) => setCreationRequestText(e.target.value)} />
-                  </label>
-                  {hasCreationRequest && (
-                    <div className={`notice${creationRequest.recognized ? " success" : " error"}`} role="status">
-                      <strong>{creationRequest.understoodLabel}</strong>
-                      {creationRequest.durationDays && (
-                        <> Planilha de {formatRaceDate(goalStartDate || todayISO)} a {formatRaceDate(requestEndDate)}
-                        {goalEndDate.trim() && goalEndDate !== requestEndDate
-                          ? <> — a duração do pedido manda e troca a data de fim que estava preenchida ({formatRaceDate(goalEndDate)}).</>
-                          : "."}</>
-                      )}
-                      {creationRequest.useLastPlan && (
-                        selectedLastPlan
-                          ? <> Última planilha encontrada: {formatKmBR(selectedLastPlan.weeklyKm)} km/semana planejados,
-                            maior treino de {formatKmBR(selectedLastPlan.biggestKm)} km ({selectedLastPlan.structureLabel}).</>
-                          : <> ⚠️ Ainda não há planilha publicada deste aluno para usar como base; a base será a média do último mês/modelo.</>
-                      )}
-                      {creationRequest.hasUnrecognizedPart && (
-                        <> ⚠️ Parte do texto não é aplicada automaticamente: só duração, base na última planilha e
-                        evolução são reconhecidas. O restante fica registrado no resumo do rascunho para você conferir e editar.</>
-                      )}
-                      {!creationRequest.recognized && (
-                        <> Ajuste a descrição ou apague o campo para gerar como antes.</>
-                      )}
-                    </div>
-                  )}
                   <div>
                     <p style={{ margin: "0 0 8px" }}><strong>Nível do aluno</strong> <span className="muted">(vem do cadastro; trocar aqui não apaga o cadastro)</span></p>
                     <div className="actions" role="group" aria-label="Nível do aluno">
@@ -3563,6 +3578,47 @@ export default function Home() {
                         : "Para quem quer baixar o tempo: treino de qualidade nas zonas, como no método de sempre."}
                     </p>
                   </div>
+                  <label>Descreva como você quer esse treino
+                    <textarea rows={3} value={creationRequestText}
+                      placeholder="Ex.: crie novo treino para 30 dias tirando base na última planilha, só melhorando conforme a evolução que ele teve"
+                      onChange={(e) => setCreationRequestText(e.target.value)} />
+                  </label>
+                  {hasCreationRequest && (
+                    <div className={`notice${creationRequest.recognized ? " success" : " error"}`} role="status">
+                      <strong>{creationRequest.understoodLabel}</strong>
+                      {creationRequest.durationDays && (
+                        <> Planilha de {formatRaceDate(goalStartDate || todayISO)} a {formatRaceDate(requestEndDate)}
+                        {goalEndDate.trim() && goalEndDate !== requestEndDate
+                          ? <> — a duração do pedido manda e troca a data de fim que estava preenchida ({formatRaceDate(goalEndDate)}).</>
+                          : "."}</>
+                      )}
+                      {creationRequest.useLastPlan && (
+                        selectedLastPlan
+                          ? <> Última planilha encontrada: {formatKmBR(selectedLastPlan.weeklyKm)} km/semana planejados,
+                            maior treino de {formatKmBR(selectedLastPlan.biggestKm)} km ({selectedLastPlan.structureLabel}).</>
+                          : <> ⚠️ Ainda não há planilha publicada deste aluno para usar como base; a base será a média do último mês/modelo.</>
+                      )}
+                      {creationRequest.useLastPlan && selectedLastPlan && (
+                        <> O que foi feito nela: {formatKmBR(selectedLastPlan.doneKm)} km feitos
+                        {selectedLastPlan.adherencePercent !== null ? `, adesão de ${selectedLastPlan.adherencePercent}%` : ""}.</>
+                      )}
+                      {creationRequest.useEvolution && selectedMonthAnalysis?.sufficient && (
+                        <> Último mês: {formatKmBR(selectedMonthAnalysis.current.totalKm)} km feitos
+                        {selectedMonthAnalysis.current.adherencePercent !== null ? `, adesão de ${selectedMonthAnalysis.current.adherencePercent}%` : ""}
+                        {selectedZoneAdjustment?.changed ? `; zonas recalculadas Z5 ${selectedZoneAdjustment.previousZ5} → ${selectedZoneAdjustment.newZ5} (gravam no cadastro só ao publicar)` : ""}.</>
+                      )}
+                      {goalKmText.trim() && (
+                        <> Meta de {goalKmText.trim()} km escolhida abaixo manda no teto e na direção, junto da evolução.</>
+                      )}
+                      {creationRequest.hasUnrecognizedPart && (
+                        <> ⚠️ Parte do texto não é aplicada automaticamente: só duração, base na última planilha e
+                        evolução são reconhecidas. O restante fica registrado no resumo do rascunho para você conferir e editar.</>
+                      )}
+                      {!creationRequest.recognized && (
+                        <> Ajuste a descrição ou apague o campo para gerar como antes.</>
+                      )}
+                    </div>
+                  )}
                   <div>
                     <p style={{ margin: "0 0 8px" }}><strong>Meta do aluno</strong></p>
                     <div className="actions" role="group" aria-label="Atalhos de meta">
@@ -3659,6 +3715,58 @@ export default function Home() {
                     </button>
                     {draft && <button className="btn blue" onClick={approveDraft}>Aprovar e publicar</button>}
                     {draft && <button className="btn danger" onClick={() => { setDraft(null); setPdfImport(null); }}>Descartar rascunho</button>}
+                  </div>
+                </div>
+                <div className="form" style={{ marginTop: 18 }}>
+                  <h3>Copiar treino de outro aluno</h3>
+                  <p className="muted">
+                    A estrutura vai a mesma para <strong>{selectedStudent.name}</strong> — mesmos treinos,
+                    títulos, distâncias, repetições e blocos. Só mudam as zonas, o pace e a velocidade,
+                    automaticamente conforme o nível e as zonas de quem recebe a cópia. Gera rascunho
+                    editável a partir da Data de início da planilha acima; nada publica direto.
+                  </p>
+                  <div className="form-row">
+                    <label>Aluno de origem
+                      <select value={copySourceStudent?.id || ""} onChange={(e) => { setCopySourceStudentId(e.target.value); setCopyPlanId(""); }}>
+                        {students.filter((student) => student.id !== selectedStudent.id).map((student) => (
+                          <option key={student.id} value={student.id}>{student.name} — {student.level}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>Planilha do aluno de origem
+                      <select value={selectedCopyPlan?.id || ""} disabled={!copyPlanOptions.length}
+                        onChange={(e) => setCopyPlanId(e.target.value)}>
+                        {copyPlanOptions.map((plan) => (
+                          <option key={plan.id} value={plan.id}>
+                            {plan.title}{plan.startsOn ? ` · ${formatRaceDate(plan.startsOn)}` : ""} · {plan.workoutsCount} treinos
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  {copySourceStudent && selectedCopyPlan ? (
+                    <p className="muted">
+                      Origem: <strong>{copySourceStudent.name}</strong> ({copySourceStudent.level}) · {selectedCopyPlan.title}
+                      {selectedCopyPlan.startsOn ? ` de ${formatRaceDate(selectedCopyPlan.startsOn)}` : ""}
+                      {selectedCopyPlan.endsOn ? ` a ${formatRaceDate(selectedCopyPlan.endsOn)}` : ""} · {selectedCopyPlan.workoutsCount} treinos ·{" "}
+                      {formatKmBR(selectedCopyPlan.weeklyKm)} km/semana · maior treino de {formatKmBR(selectedCopyPlan.biggestKm)} km.
+                      Destino: <strong>{selectedStudent.name}</strong> ({selectedCreationLevel})
+                      {selectedStudent.zones?.Z5?.pace && !["—", "-"].includes(selectedStudent.zones.Z5.pace.trim())
+                        ? <> · zonas dele, Z5 {selectedStudent.zones.Z5.pace}</>
+                        : <> · ⚠️ sem zonas cadastradas: a cópia mostra só a zona, sem pace inventado</>}.
+                    </p>
+                  ) : (
+                    <p className="notice" role="status">
+                      {copySourceStudent
+                        ? `${copySourceStudent.name} ainda não tem planilha publicada para copiar.`
+                        : "Cadastre outro aluno com planilha publicada para poder copiar."}
+                    </p>
+                  )}
+                  <div className="actions">
+                    <button type="button" className="btn blue" disabled={busy || !copySourceStudent || !selectedCopyPlan}
+                      onClick={copyDraftFromStudent}>
+                      Copiar para {selectedStudent.name}
+                    </button>
                   </div>
                 </div>
                 <div className="form" style={{ marginTop: 18 }}>

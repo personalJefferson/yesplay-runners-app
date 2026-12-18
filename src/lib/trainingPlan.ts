@@ -599,6 +599,17 @@ export interface LastPlanStats {
   longKm: number;
   /** Dias/tipos da estrutura, ex.: "Segunda forte · Quarta leve · Sábado longo". */
   structureLabel: string;
+  /** Total planejado da planilha anterior (km). */
+  totalKm: number;
+  /** Km realmente feitos/adaptados nessa planilha, pelo feedback. */
+  doneKm: number;
+  doneCount: number;
+  adaptedCount: number;
+  missedCount: number;
+  /** Treinos da planilha já vencidos até hoje (base da adesão). */
+  dueCount: number;
+  /** (feitos + adaptados/2) / vencidos, em %. */
+  adherencePercent: number | null;
 }
 
 /**
@@ -606,7 +617,7 @@ export interface LastPlanStats {
  * cycleId/cycleStartsOn quando o banco traz; senão a janela de 4
  * semanas que termina no treino publicado mais recente).
  */
-export function lastPlanStats(workouts: Workout[], studentId: string): LastPlanStats | null {
+export function lastPlanStats(workouts: Workout[], studentId: string, todayISO?: string): LastPlanStats | null {
   const own = workouts.filter(
     (workout) => workout.studentId === studentId && workoutDateISO(workout) && workout.distanceKm > 0,
   );
@@ -643,6 +654,19 @@ export function lastPlanStats(workouts: Workout[], studentId: string): LastPlanS
     .filter((weekday) => byWeekday.has(weekday))
     .map((weekday) => `${weekday} ${byWeekday.get(weekday)}`)
     .join(" · ");
+  // O que foi feito nessa planilha (feedback real), não só o planejado:
+  // km feitos, feitos/adaptados/não feitos e adesão dos já vencidos.
+  const doneWorkouts = selected.filter((w) => w.status === "feito");
+  const adaptedWorkouts = selected.filter((w) => w.status === "adaptado");
+  const doneKm = [...doneWorkouts, ...adaptedWorkouts].reduce(
+    (sum, workout) => sum + (workout.actualKm && workout.actualKm > 0 ? workout.actualKm : workout.distanceKm || 0),
+    0,
+  );
+  const dueWorkouts = todayISO
+    ? selected.filter((w) => (workoutDateISO(w) || "") <= todayISO.slice(0, 10))
+    : selected;
+  const dueDone = dueWorkouts.filter((w) => w.status === "feito").length;
+  const dueAdapted = dueWorkouts.filter((w) => w.status === "adaptado").length;
   return {
     title: selected.find((w) => w.cycleTitle)?.cycleTitle,
     startsOn: selected.find((w) => w.cycleStartsOn)?.cycleStartsOn || dates[0],
@@ -652,6 +676,15 @@ export function lastPlanStats(workouts: Workout[], studentId: string): LastPlanS
     biggestKm: round1(biggestKm),
     longKm: round1(longKm),
     structureLabel,
+    totalKm: round1(totalKm),
+    doneKm: round1(doneKm),
+    doneCount: doneWorkouts.length,
+    adaptedCount: adaptedWorkouts.length,
+    missedCount: selected.filter((w) => w.status === "nao-feito").length,
+    dueCount: dueWorkouts.length,
+    adherencePercent: dueWorkouts.length
+      ? Math.round(((dueDone + dueAdapted * 0.5) / dueWorkouts.length) * 100)
+      : null,
   };
 }
 
@@ -712,6 +745,259 @@ export interface CreationRequestApplication {
   request: CreationRequest;
   lastPlan?: LastPlanStats | null;
   progression?: EvolutionProgression | null;
+  /** Meta veio do campo abaixo (manda) ou foi inferida do patamar atual. */
+  goalKmSource?: "campo" | "inferida";
+}
+
+// ---------------------------------------------------------------------
+// Copiar treino de outro aluno (pedido de Jefferson em 2026-12-18)
+// ---------------------------------------------------------------------
+
+/**
+ * Jefferson quer copiar a planilha de um aluno para outro, só com as
+ * zonas do aluno de destino. Copia estrutura, títulos, dias e
+ * distâncias; nunca copia feedback, ficha, mensagens, pagamentos nem
+ * dados pessoais da origem. O resultado é rascunho editável.
+ */
+export interface StudentPlanOption {
+  id: string;
+  title: string;
+  startsOn?: string;
+  endsOn?: string;
+  workoutsCount: number;
+  weeksCount: number;
+  weeklyKm: number;
+  biggestKm: number;
+  workouts: Workout[];
+}
+
+function sortPlanWorkouts(workouts: Workout[]): Workout[] {
+  return [...workouts].sort((a, b) =>
+    (workoutDateISO(a) || "").localeCompare(workoutDateISO(b) || "") ||
+    a.week - b.week ||
+    WEEKDAY_NAMES.indexOf(a.weekday) - WEEKDAY_NAMES.indexOf(b.weekday) ||
+    a.title.localeCompare(b.title, "pt-BR"));
+}
+
+/** Planilhas/ciclos publicados de um aluno, da mais recente para a mais antiga. */
+export function studentPlanOptions(workouts: Workout[], studentId: string): StudentPlanOption[] {
+  const own = workouts.filter((workout) => workout.studentId === studentId && workout.distanceKm > 0);
+  if (!own.length) return [];
+  const groups = new Map<string, Workout[]>();
+  for (const workout of own) {
+    const key = workout.cycleId || workout.cycleStartsOn || "sem-ciclo";
+    groups.set(key, [...(groups.get(key) || []), workout]);
+  }
+  return [...groups.entries()]
+    .map(([id, list]) => {
+      const sorted = sortPlanWorkouts(list);
+      const dates = sorted.map((w) => workoutDateISO(w)).filter(Boolean) as string[];
+      const weeksCount = Math.max(1, new Set(sorted.map((w) => {
+        const date = workoutDateISO(w);
+        return date ? mondayISOOf(date) : `semana-${w.week}`;
+      })).size);
+      const totalKm = sorted.reduce((sum, workout) => sum + workout.distanceKm, 0);
+      return {
+        id,
+        title: sorted.find((w) => w.cycleTitle)?.cycleTitle ||
+          (id === "sem-ciclo" ? "Treinos publicados" : "Planilha publicada"),
+        startsOn: sorted.find((w) => w.cycleStartsOn)?.cycleStartsOn || dates[0],
+        endsOn: dates.at(-1),
+        workoutsCount: sorted.length,
+        weeksCount,
+        weeklyKm: round1(totalKm / weeksCount),
+        biggestKm: round1(Math.max(...sorted.map((w) => w.distanceKm))),
+        workouts: sorted,
+      };
+    })
+    .sort((a, b) =>
+      (b.endsOn || "").localeCompare(a.endsOn || "") ||
+      (b.startsOn || "").localeCompare(a.startsOn || ""));
+}
+
+function hasZonePace(zones: Student["zones"], key: (typeof ZONE_KEYS)[number]): boolean {
+  const pace = String(zones?.[key]?.pace ?? "").trim();
+  return Boolean(pace && pace !== "—" && pace !== "-");
+}
+
+/**
+ * Troca os paces/velocidades da origem pelas zonas do destino.
+ * Primeiro apaga todo pace/velocidade escrito (parênteses e solto),
+ * depois cola o pace+velocidade do destino em cada zona citada, no
+ * formato novo "5km Z1 (pace · velocidade)". Sem zona cadastrada no
+ * destino, fica só a zona — pace nunca é inventado.
+ */
+const LEVEL_RANK: Record<Student["level"], number> = { "iniciante": 0, "intermediário": 1, "avançado": 2 };
+
+/**
+ * Zona de qualidade ajustada ao nível de quem recebe a cópia:
+ * destino um nível abaixo baixa um degrau (Z5→Z4, Z4→Z3, Z3→Z2),
+ * dois abaixo baixa dois (Z5→Z3); destino acima sobe, com teto Z5.
+ * Z1 (aquecimento/desaquecimento/trote) e Z2 (leve) não mudam.
+ */
+export function copiedZoneForLevel(zone: (typeof ZONE_KEYS)[number], levelShift: number): (typeof ZONE_KEYS)[number] {
+  const index = ZONE_KEYS.indexOf(zone);
+  if (index <= 1 || levelShift === 0) return zone;
+  const shifted = Math.min(4, Math.max(1, index + levelShift));
+  return ZONE_KEYS[shifted];
+}
+
+export function rewriteDescriptionForZones(
+  description: string,
+  zones: Student["zones"],
+  levelShift = 0,
+  mapping?: Map<string, string>,
+): string {
+  let text = String(description ?? "");
+  // Parênteses com pace/velocidade da origem, ex.: (6'10–5'25/km · 9,7–11,1 km/h)
+  text = text.replace(/\s*\([^)]*(?:\d{1,2}[':]\d{2}|km\/h)[^)]*\)/g, "");
+  // Pace/velocidade soltos fora de parênteses.
+  text = text
+    .replace(/\b(?:pace|ritmo)\s+(?:de\s+)?\d{1,2}[':]\d{2}(?:\s*[–-]\s*\d{1,2}[':]\d{2})?\s*(?:\/km|por km)?/gi, "")
+    .replace(/\d{1,2}[':]\d{2}(?:\s*[–-]\s*\d{1,2}[':]\d{2})?\s*\/km/gi, "")
+    .replace(/\d+(?:[.,]\d+)?(?:\s*[–-]\s*\d+(?:[.,]\d+)?)?\s*km\/h/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([.,;)])/g, "$1");
+  // Cola as zonas do destino em cada Z1–Z5 citado (inclusive Z2/Z3 e
+  // "Z5, lomba," preservando a palavra depois da zona).
+  text = text.replace(
+    /\bZ([1-5])(?:\s*\/\s*Z([1-5]))?(\s*,\s*[^(),\n]{1,30},)?/g,
+    (_match, first: string, second: string | undefined, descriptor: string | undefined) => {
+      const originFrom = `Z${first}` as (typeof ZONE_KEYS)[number];
+      const originTo = second ? (`Z${second}` as (typeof ZONE_KEYS)[number]) : null;
+      const from = copiedZoneForLevel(originFrom, levelShift);
+      const to = originTo ? copiedZoneForLevel(originTo, levelShift) : null;
+      if (mapping && levelShift !== 0) {
+        if (from !== originFrom) mapping.set(originFrom, from);
+        if (originTo && to && to !== originTo) mapping.set(originTo, to);
+      }
+      const label = to && to !== from ? `${from}/${to}` : from;
+      const zoneText = to && to !== from ? zpRange(zones, from, to) : zp(zones, from);
+      return descriptor ? `${label}${descriptor}${zoneText}` : `${label}${zoneText}`;
+    },
+  );
+  return text.trim();
+}
+
+export function copyPlanToStudent(input: {
+  sourceStudent: Student;
+  targetStudent: Student;
+  sourceWorkouts: Workout[];
+  /** Data de início da planilha do destino (aaaa-mm-dd). */
+  startsOn: string;
+  /** Nível usado para o destino nesta criação (padrão: cadastro). */
+  targetLevel?: Student["level"];
+  /** Hoje corre até (km) do destino, para o aviso de distância alta. */
+  currentKm?: number | null;
+  /** Meta escolhida (km), quando houver, para o teto do aviso. */
+  goalKm?: number | null;
+}): CycleDraft {
+  const { sourceStudent, targetStudent } = input;
+  const source = sortPlanWorkouts(input.sourceWorkouts.filter((w) => w.distanceKm > 0));
+  if (!source.length) throw new Error("A planilha de origem não tem treinos para copiar.");
+  const requestedStart = input.startsOn.slice(0, 10);
+  if (!parseISO(requestedStart)) throw new Error("Confira a Data de início da planilha do aluno de destino.");
+  // Desloca em semanas inteiras: mantém os dias da semana e o
+  // espaçamento da origem, com o primeiro treino no início pedido ou
+  // no próximo dia do modelo (nunca antes da data de início).
+  const firstSourceDate = workoutDateISO(source[0]);
+  let shiftDays = 0;
+  if (firstSourceDate) {
+    const rawDiff = Math.round((parseISO(requestedStart)!.getTime() - parseISO(firstSourceDate)!.getTime()) / DAY_MS);
+    shiftDays = Math.ceil(rawDiff / 7) * 7;
+  }
+  const firstCopiedDate = firstSourceDate ? addDaysISO(firstSourceDate, shiftDays) : requestedStart;
+  const firstMonday = mondayISOOf(firstCopiedDate);
+  const missingZones = ZONE_KEYS.filter((key) => !hasZonePace(targetStudent.zones, key));
+  const targetLevel = input.targetLevel ?? targetStudent.level;
+  const levelShift = LEVEL_RANK[targetLevel] - LEVEL_RANK[sourceStudent.level];
+  const zoneMapping = new Map<string, string>();
+  let withoutZoneCount = 0;
+  const workouts: Workout[] = source.map((workout, index) => {
+    const sourceDate = workoutDateISO(workout);
+    const scheduledOn = sourceDate ? addDaysISO(sourceDate, shiftDays) : addDaysISO(firstCopiedDate, index * 2);
+    const week = Math.max(1, Math.floor((parseISO(mondayISOOf(scheduledOn))!.getTime() - parseISO(firstMonday)!.getTime()) / (7 * DAY_MS)) + 1);
+    const description = rewriteDescriptionForZones(workout.description, targetStudent.zones, levelShift, zoneMapping);
+    if (!/\bZ[1-5]\b/.test(description)) withoutZoneCount += 1;
+    return {
+      id: `${targetStudent.id}-copia-${index + 1}-${scheduledOn}-${workout.type || "treino"}`,
+      studentId: targetStudent.id,
+      week,
+      weekday: WEEKDAY_NAMES[(parseISO(scheduledOn)!.getDay() + 6) % 7],
+      title: workout.title,
+      type: workout.type,
+      description,
+      distanceKm: workout.distanceKm,
+      status: "pendente" as const,
+      scheduledOn,
+    };
+  });
+  const endsOn = workouts.at(-1)?.scheduledOn || firstCopiedDate;
+  const weeks = Math.max(...workouts.map((w) => w.week));
+  const weekPlans = Array.from({ length: weeks }, (_, index) => {
+    const week = index + 1;
+    const startsOn = addDaysISO(firstMonday, index * 7);
+    return {
+      week,
+      phase: "Cópia",
+      startsOn,
+      endsOn: addDaysISO(startsOn, 6),
+      volumeKm: round1(workouts.filter((w) => w.week === week).reduce((sum, w) => sum + w.distanceKm, 0)),
+    };
+  }).filter((plan) => workouts.some((w) => w.week === plan.week));
+  const biggestKm = Math.max(...workouts.map((w) => w.distanceKm));
+  const totalKm = round1(workouts.reduce((sum, w) => sum + w.distanceKm, 0));
+  const caps = trainingCaps(targetLevel, targetStudent.frequency, input.goalKm && input.goalKm > 0 ? input.goalKm : Math.max(biggestKm, 10));
+  const currentKm = input.currentKm && input.currentKm > 0 ? input.currentKm : null;
+  const tooHighForCurrent = currentKm !== null && biggestKm > Math.max(currentKm * 1.25, currentKm + 2);
+  const tooHighForLevel = biggestKm > caps.longCapKm;
+  const warnings: string[] = [];
+  if (missingZones.length) {
+    warnings.push(
+      `⚠️ ${targetStudent.name} ainda não tem ${missingZones.join(", ")} cadastrada: ` +
+      "as descrições copiadas mostram só a zona, sem pace inventado. Cadastre as zonas dele e copie de novo, ou edite o rascunho.",
+    );
+  }
+  if (tooHighForCurrent || tooHighForLevel) {
+    warnings.push(
+      `⚠️ Confira antes de aprovar: o maior treino copiado tem ${formatKmBR(biggestKm)} km` +
+      `${currentKm ? ` e hoje ${targetStudent.name} corre até ${formatKmBR(currentKm)} km` : ""}` +
+      `${tooHighForLevel ? `, acima do teto de longo de ${formatKmBR(caps.longCapKm)} km para nível ${targetLevel}` : ""}. ` +
+      "A cópia não foi bloqueada, porque foi o que você pediu — edite as distâncias no rascunho se precisar.",
+    );
+  }
+  if (withoutZoneCount) {
+    warnings.push(`⚠️ ${withoutZoneCount} treino(s) de origem não citavam zona na descrição; confira a zona deles no rascunho.`);
+  }
+  return {
+    studentId: targetStudent.id,
+    weeks,
+    status: "rascunho",
+    source: "manual",
+    title: `Treinos copiados de ${sourceStudent.name}`,
+    startsOn: requestedStart,
+    endsOn,
+    weekPlans,
+    summary:
+      `Cópia de treino: planilha de ${sourceStudent.name} copiada para ${targetStudent.name}, ` +
+      `${workouts.length} treino${workouts.length === 1 ? "" : "s"} de ${formatRaceDate(firstCopiedDate)} a ${formatRaceDate(endsOn)} ` +
+      `(início pedido: ${formatRaceDate(requestedStart)}; datas deslocadas em semanas inteiras, mantendo os dias da semana, ` +
+      `a estrutura idêntica à origem — mesmos treinos, títulos, distâncias, repetições e blocos, sem escalar distância; total de ${formatKmBR(totalKm)} km, maior treino de ${formatKmBR(biggestKm)} km). ` +
+      (levelShift === 0
+        ? `Mesmo nível (${targetLevel}): os rótulos Z1–Z5 da estrutura foram mantidos, com pace e velocidade pelas zonas de ${targetStudent.name}. `
+        : zoneMapping.size
+          ? `Zonas de qualidade ajustadas ao nível de ${targetStudent.name} (${targetLevel}, ${levelShift < 0 ? "menor" : "maior"} que o de ${sourceStudent.name}, ${sourceStudent.level}): ` +
+            `${[...zoneMapping.entries()].sort().map(([from, to]) => `${from} da origem virou ${to} para ${targetStudent.name}`).join("; ")}; ` +
+            "aquecimento, desaquecimento e trote seguem em Z1 e o leve em Z1/Z2, com pace e velocidade pelas zonas dele. "
+          : `Nível de ${targetStudent.name} (${targetLevel}) diferente do de ${sourceStudent.name} (${sourceStudent.level}), sem zona de qualidade para ajustar nesta planilha; pace e velocidade pelas zonas dele. `) +
+      (missingZones.length
+        ? "Os paces da origem foram removidos e, sem zonas completas do destino, as descrições mostram só a zona. "
+        : `Os paces e velocidades são das zonas de ${targetStudent.name} (Z5 ${targetStudent.zones.Z5.pace}), não os de ${sourceStudent.name}. `) +
+      "Não foram copiados feedback, ficha de saúde, mensagens, pagamentos nem dados pessoais da origem — só a estrutura dos treinos. " +
+      "Rascunho editável: confira e só aprove para publicar; depois de publicado, o aluno continua vendo só a semana atual." +
+      (warnings.length ? ` ${warnings.join(" ")}` : ""),
+    workouts,
+  };
 }
 
 export interface GoalWeekPlan {
@@ -1416,9 +1702,13 @@ export function generateGoalPlan(input: {
     }
     if (req.useLastPlan) {
       applied.push(requestLastPlan
-        ? `base na última planilha${requestLastPlan.title ? ` "${requestLastPlan.title}"` : ""}: ` +
-          `${formatKmBR(requestLastPlan.weeklyKm)} km/semana planejados, maior treino de ${formatKmBR(requestLastPlan.biggestKm)} km ` +
-          `e longo de ${formatKmBR(requestLastPlan.longKm)} km (${requestLastPlan.structureLabel}); ` +
+        ? `base na planilha anterior${requestLastPlan.title ? ` "${requestLastPlan.title}"` : ""}: ` +
+          `${formatKmBR(requestLastPlan.weeklyKm)} km/semana planejados (${formatKmBR(requestLastPlan.totalKm)} km no total), ` +
+          `maior treino de ${formatKmBR(requestLastPlan.biggestKm)} km e longo de ${formatKmBR(requestLastPlan.longKm)} km (${requestLastPlan.structureLabel}); ` +
+          `o que foi feito nela: ${formatKmBR(requestLastPlan.doneKm)} km feitos, ${requestLastPlan.doneCount} feito(s)` +
+          `${requestLastPlan.adaptedCount ? `, ${requestLastPlan.adaptedCount} adaptado(s)` : ""}` +
+          `${requestLastPlan.missedCount ? `, ${requestLastPlan.missedCount} não feito(s)` : ""}` +
+          `${requestLastPlan.adherencePercent !== null ? `, adesão de ${requestLastPlan.adherencePercent}% nos ${requestLastPlan.dueCount} treinos vencidos` : ""}; ` +
           `o rascunho começa em ${formatKmBR(plan.baseWeeklyKm)} km/semana com longo inicial de ${formatKmBR(plan.initialLongKm)} km`
         : "base na última planilha pedida, mas ainda não há planilha publicada deste aluno — a base é a média do último mês/modelo, sem inventar planilha anterior");
       if (requestLastPlan && (requestLastPlan.weeklyKm > caps.weeklyCapKm || requestLastPlan.longKm > caps.longCapKm ||
@@ -1432,7 +1722,7 @@ export function generateGoalPlan(input: {
     }
     if (req.useEvolution && requestProgression) {
       const evolutionNumbers = analysis.sufficient
-        ? `adesão de ${analysis.current.adherencePercent ?? 0}%, média de ${formatKmBR(analysis.current.weeklyKm)} km/semana` +
+        ? `${formatKmBR(analysis.current.totalKm)} km feitos no último mês, adesão de ${analysis.current.adherencePercent ?? 0}%, média de ${formatKmBR(analysis.current.weeklyKm)} km/semana` +
           `${analysis.current.avgPaceSeconds ? `, pace médio ${formatPace(analysis.current.avgPaceSeconds)}` : ""}` +
           `${analysis.paceTrend ? `, pace ${analysis.paceTrend}` : ""}` +
           `${analysis.volumeTrend ? `, volume ${analysis.volumeTrend}` : ""}`
@@ -1442,6 +1732,22 @@ export function generateGoalPlan(input: {
         `volume de ${formatKmBR(plan.baseWeeklyKm)} até ${formatKmBR(plan.peakWeeklyKm)} km/semana` +
         `${plan.weeks.some((week) => week.recovery) ? ", com semana regenerativa na 4ª semana (volume cai ~35%)" : ""}`,
       );
+    }
+    applied.push(
+      requestApp.goalKmSource === "campo"
+        ? `meta de ${formatDistanceKm(goalKm)} km escolhida nos campos abaixo manda no teto e na direção da progressão ` +
+          `(teto de ${formatKmBR(caps.weeklyCapKm)} km/semana e longo máximo de ${formatKmBR(caps.longCapKm)} km para nível ${student.level}), junto da evolução`
+        : `meta de referência de ${formatDistanceKm(goalKm)} km inferida do patamar atual (nenhuma meta preenchida abaixo) ` +
+          `segura os tetos em ${formatKmBR(caps.weeklyCapKm)} km/semana e longo máximo de ${formatKmBR(caps.longCapKm)} km`,
+    );
+    if (zoneAdjustment.changed) {
+      const zoneChanges = ZONE_KEYS.map((key) => `${key} ${student.zones[key].pace} → ${zoneAdjustment.zones[key].pace}`).join("; ");
+      applied.push(
+        `zonas atualizadas pela melhora do último mês e já aplicadas nos treinos novos: ${zoneChanges}. ` +
+        "As zonas novas só são gravadas no cadastro ao aprovar e publicar",
+      );
+    } else {
+      applied.push(`zonas mantidas (${zoneAdjustment.label})`);
     }
     if (req.hasUnrecognizedPart) {
       applied.push(
