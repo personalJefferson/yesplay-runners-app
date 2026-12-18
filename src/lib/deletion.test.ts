@@ -1,12 +1,20 @@
 import { describe, expect, it } from "vitest";
+import { rankStudents, type Student, type Workout } from "./domain";
+import { summarizeEvolution } from "./evolution";
+import { groupPublishedWorkouts } from "./publishedWorkouts";
 import {
+  activePlanDeletionConfirmation,
+  activePlanSummary,
+  activePlanWorkouts,
   alertDeletionTarget,
   deleteConfirmationMatches,
   isDeleteStudentFunctionMissing,
+  isDeleteActivePlanFunctionMissing,
   isDeleteStudentWorkoutsFunctionMissing,
   normalizePersonName,
   withoutStudent,
   withoutStudentAlerts,
+  withoutActivePlan,
   withoutStudentWorkoutAlerts,
 } from "./deletion";
 
@@ -96,5 +104,112 @@ describe("excluir todos os treinos mantendo o cadastro", () => {
     expect(isDeleteStudentWorkoutsFunctionMissing({ code: "PGRST202", message: "Could not find the function public.delete_student_workouts in the schema cache" })).toBe(true);
     expect(isDeleteStudentWorkoutsFunctionMissing({ code: "42501", message: "permission denied" })).toBe(false);
     expect(isDeleteStudentWorkoutsFunctionMissing(null)).toBe(false);
+  });
+});
+
+describe("excluir só a planilha ativa, mantendo o histórico", () => {
+  const today = "2026-12-18";
+  function workout(partial: Partial<Workout>): Workout {
+    return {
+      id: "w1",
+      studentId: "aluno-1",
+      week: 1,
+      weekday: "Segunda",
+      title: "Treino",
+      type: "leve",
+      description: "5km Z1",
+      distanceKm: 5,
+      status: "pendente",
+      scheduledOn: "2026-12-19",
+      cycleId: "ciclo-dez",
+      cycleTitle: "Dezembro",
+      ...partial,
+    };
+  }
+  const list: Workout[] = [
+    workout({ id: "passado-pendente", scheduledOn: "2026-12-16" }),
+    workout({
+      id: "passado-feito", scheduledOn: "2026-12-14", status: "feito",
+      feedback: "foi bem", feedbackAt: "2026-12-14T22:00:00.000Z",
+      actualKm: 8, actualPaceSeconds: 360,
+    }),
+    workout({
+      id: "hoje-feito", scheduledOn: "2026-12-18", status: "feito",
+      feedbackAt: "2026-12-18T10:00:00.000Z", actualKm: 6, actualPaceSeconds: 350,
+    }),
+    workout({
+      id: "futuro-adaptado", scheduledOn: "2026-12-21", status: "adaptado",
+      feedbackAt: "2026-12-18T11:00:00.000Z", actualKm: 4,
+    }),
+    workout({
+      id: "futuro-nao-feito", scheduledOn: "2026-12-23", status: "nao-feito",
+      feedbackAt: "2026-12-18T11:30:00.000Z",
+    }),
+    workout({ id: "hoje-pendente", scheduledOn: "2026-12-18" }),
+    workout({ id: "futuro-pendente", scheduledOn: "2026-12-26", weekday: "Sábado" }),
+    workout({ id: "futuro-so-feedback", scheduledOn: "2026-12-28", feedback: "registrado" }),
+    workout({ id: "sem-data", scheduledOn: undefined }),
+    workout({ id: "outro-aluno", studentId: "aluno-2", scheduledOn: "2026-12-19" }),
+    workout({ id: "so-ativa-1", scheduledOn: "2026-12-19", cycleId: "ciclo-novo", cycleTitle: "Nova" }),
+    workout({ id: "so-ativa-2", scheduledOn: "2026-12-21", cycleId: "ciclo-novo", cycleTitle: "Nova" }),
+  ];
+
+  it("apaga só hoje/futuro pendente sem feedback; passado, registrado e sem data ficam", () => {
+    expect(activePlanWorkouts(list, "aluno-1", today).map((item) => item.id))
+      .toEqual(["hoje-pendente", "so-ativa-1", "so-ativa-2", "futuro-pendente"]);
+    const remaining = withoutActivePlan(list, "aluno-1", today).map((item) => item.id);
+    expect(remaining).toContain("passado-pendente");
+    expect(remaining).toContain("passado-feito");
+    expect(remaining).toContain("hoje-feito");
+    expect(remaining).toContain("futuro-adaptado");
+    expect(remaining).toContain("futuro-nao-feito");
+    expect(remaining).toContain("futuro-so-feedback");
+    expect(remaining).toContain("sem-data");
+    expect(remaining).toContain("outro-aluno");
+  });
+
+  it("contagem, intervalo e texto da confirmação dizem o que sai e o que fica", () => {
+    const summary = activePlanSummary(list, "aluno-1", today);
+    expect(summary.count).toBe(4);
+    expect(summary.from).toBe("2026-12-18");
+    expect(summary.to).toBe("2026-12-26");
+    expect(summary.rangeLabel).toBe("de 18/12/2026 a 26/12/2026");
+    const text = activePlanDeletionConfirmation("Ana", summary);
+    expect(text).toContain("Excluir só a planilha ativa de Ana?");
+    expect(text).toContain("Serão apagados 4 treinos de hoje em diante sem feedback (de 18/12/2026 a 26/12/2026).");
+    expect(text).toContain("Treinos já feitos, feedback, evolução e ranking ficam.");
+    expect(activePlanSummary([], "aluno-1", today)).toEqual({ count: 0, rangeLabel: "" });
+  });
+
+  it("ciclo que fica vazio some da lista e ciclo com histórico continua", () => {
+    const remaining = withoutActivePlan(list, "aluno-1", today);
+    const groups = groupPublishedWorkouts(remaining, "aluno-1");
+    expect(groups.map((group) => group.key)).toEqual(["ciclo-dez"]);
+    expect(groups[0].workouts.map((item) => item.id)).toContain("passado-feito");
+  });
+
+  it("evolução e ranking de treinos feitos não mudam com a exclusão da parte ativa", () => {
+    const student = {
+      id: "aluno-1", name: "Ana", completed: 2, streak: 2,
+      weeklyKm: [], paceHistory: [],
+    } as unknown as Student;
+    const before = summarizeEvolution(student, list);
+    const after = summarizeEvolution(student, withoutActivePlan(list, "aluno-1", today));
+    expect(after).toEqual(before);
+    expect(after.sessions).toBe(3);
+    const completedOf = (items: Workout[]) =>
+      items.filter((item) => item.studentId === "aluno-1" && item.status === "feito").length;
+    const rankingBefore = rankStudents([{ ...student, completed: completedOf(list) }]);
+    const rankingAfter = rankStudents([
+      { ...student, completed: completedOf(withoutActivePlan(list, "aluno-1", today)) },
+    ]);
+    expect(rankingAfter[0].completedWorkouts).toBe(rankingBefore[0].completedWorkouts);
+    expect(rankingAfter[0].completedWorkouts).toBe(2);
+  });
+
+  it("reconhece a função delete_student_active_plan ainda não criada", () => {
+    expect(isDeleteActivePlanFunctionMissing({ code: "PGRST202", message: "Could not find the function public.delete_student_active_plan in the schema cache" })).toBe(true);
+    expect(isDeleteActivePlanFunctionMissing({ code: "42501", message: "permission denied" })).toBe(false);
+    expect(isDeleteActivePlanFunctionMissing(null)).toBe(false);
   });
 });

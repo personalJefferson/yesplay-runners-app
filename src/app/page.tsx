@@ -49,12 +49,16 @@ import {
   type ChatMessage,
 } from "@/lib/messages";
 import {
+  activePlanDeletionConfirmation,
+  activePlanSummary,
   alertDeletionTarget,
   deleteConfirmationMatches,
   isDeleteStudentFunctionMissing,
+  isDeleteActivePlanFunctionMissing,
   isDeleteStudentWorkoutsFunctionMissing,
   withoutStudent,
   withoutStudentAlerts,
+  withoutActivePlan,
   withoutStudentWorkoutAlerts,
 } from "@/lib/deletion";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
@@ -670,6 +674,11 @@ export default function Home() {
   const [deleteWorkoutsOpen, setDeleteWorkoutsOpen] = useState(false);
   const [deleteWorkoutsConfirmName, setDeleteWorkoutsConfirmName] = useState("");
   const [deleteWorkoutsBusy, setDeleteWorkoutsBusy] = useState(false);
+  // Excluir só a planilha ativa (hoje em diante, pendente e sem feedback),
+  // mantendo feitos/feedback/evolução/ranking, para pôr outra planilha.
+  const [deleteActivePlanOpen, setDeleteActivePlanOpen] = useState(false);
+  const [deleteActivePlanBusy, setDeleteActivePlanBusy] = useState(false);
+  const [deleteActivePlanDone, setDeleteActivePlanDone] = useState<{ studentId: string; count: number } | null>(null);
   // Cobrança da mensalidade: ativa a partir da data configurada (padrão
   // janeiro de 2027) e vencimento no dia configurado (padrão 10). Antes do
   // início, ninguém é cobrado nem bloqueado por mensalidade.
@@ -777,6 +786,9 @@ export default function Home() {
   const planPeriod = validatePlanPeriod(goalStartDate || todayISO, effectiveGoalEndDate);
   const hasPlanEnd = Boolean(effectiveGoalEndDate.trim());
   const selectedLastPlan = selectedStudent ? lastPlanStats(workouts, selectedStudent.id, todayISO) : null;
+  const selectedActivePlan = selectedStudent
+    ? activePlanSummary(workouts, selectedStudent.id, todayISO)
+    : { count: 0, rangeLabel: "" };
   const copySourceStudent =
     students.find((student) => student.id === copySourceStudentId && student.id !== selectedStudent?.id) ||
     students.find((student) => student.id !== selectedStudent?.id);
@@ -1350,6 +1362,57 @@ export default function Home() {
       setError(caught instanceof Error ? caught.message : "Não consegui excluir os treinos.");
     } finally {
       setDeleteWorkoutsBusy(false);
+    }
+  }
+
+  // Excluir só a planilha ativa: confirmação com contagem e intervalo,
+  // sem apagar histórico. Serve em Treinos do aluno e na Criação de
+  // treinos, que é onde ele vai pôr a planilha nova.
+  function askDeleteActivePlan() {
+    setDeleteActivePlanOpen(true);
+    setDeleteActivePlanDone(null);
+    setError("");
+    requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        document.getElementById("excluir-planilha-ativa")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    });
+  }
+
+  async function deleteActivePlan() {
+    const student = selectedStudent;
+    if (!student || deleteActivePlanBusy || !selectedActivePlan.count) return;
+    const summary = selectedActivePlan;
+    setDeleteActivePlanBusy(true);
+    setError("");
+    try {
+      let removed = summary.count;
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+        const { data, error: deleteError } = await supabase.rpc("delete_student_active_plan", { p_student_id: student.id });
+        if (deleteError) {
+          if (isDeleteActivePlanFunctionMissing(deleteError)) {
+            throw new Error("Excluir só a planilha ativa ainda não ativado. Execute uma vez o SQL yesplay-excluir-planilha-ativa.sql no editor SQL do Supabase e tente de novo. Nada foi apagado.");
+          }
+          throw new Error(`Não consegui excluir a planilha ativa: ${deleteError.message}. Nada foi apagado.`);
+        }
+        if (typeof data === "number") removed = data;
+      }
+      // Some da tela só a parte ativa; feitos, feedback, evolução e
+      // ranking continuam, porque nenhum treino registrado sai.
+      setWorkouts((current) => withoutActivePlan(current, student.id, todayISO));
+      setEditingWorkoutId(null);
+      setDeleteActivePlanOpen(false);
+      setDeleteActivePlanDone({ studentId: student.id, count: removed });
+      setNotice(
+        `Planilha ativa de ${student.name} excluída (${removed} treino${removed === 1 ? "" : "s"} de hoje em diante sem feedback). ` +
+        `Feitos, feedback, evolução e ranking ficaram. Agora ponha a planilha nova em Criação de treinos.`,
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui excluir a planilha ativa. Nada foi apagado.");
+    } finally {
+      setDeleteActivePlanBusy(false);
     }
   }
 
@@ -2901,6 +2964,51 @@ export default function Home() {
     setNotice("Pagamento simulado na demonstração: acesso liberado. No app real, o treinador confere o Pix e marca como pago para liberar.");
   }
 
+  // Botão + confirmação de excluir só a planilha ativa, reaproveitado em
+  // Treinos do aluno e na Criação de treinos do aluno escolhido.
+  function renderDeleteActivePlan() {
+    if (!selectedStudent) return null;
+    if (deleteActivePlanDone?.studentId === selectedStudent.id && !deleteActivePlanOpen) {
+      return (
+        <div className="notice success" role="status" style={{ marginTop: 14 }}>
+          <p style={{ margin: 0 }}>
+            Planilha ativa excluída ({deleteActivePlanDone.count} treino{deleteActivePlanDone.count === 1 ? "" : "s"}).
+            O histórico de {selectedStudent.name} ficou: feitos, feedback, evolução e ranking.
+          </p>
+          <div className="actions" style={{ marginTop: 10 }}>
+            <button className="btn blue" onClick={() => { setView("gerador"); window.scrollTo({ top: 0 }); }}>
+              Criação de treinos de {selectedStudent.name}
+            </button>
+          </div>
+        </div>
+      );
+    }
+    if (!selectedActivePlan.count) return null;
+    if (!deleteActivePlanOpen) {
+      return (
+        <div className="actions" style={{ marginTop: 14 }}>
+          <button className="btn small danger" disabled={deleteActivePlanBusy} onClick={askDeleteActivePlan}>
+            Excluir só a planilha ativa ({selectedActivePlan.count} treino{selectedActivePlan.count === 1 ? "" : "s"})
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="notice error" id="excluir-planilha-ativa" role="alert" style={{ marginTop: 14 }}>
+        <h3>Excluir só a planilha ativa de {selectedStudent.name}?</h3>
+        <p>{activePlanDeletionConfirmation(selectedStudent.name, selectedActivePlan)}</p>
+        <div className="actions" style={{ marginTop: 10 }}>
+          <button className="btn danger" disabled={deleteActivePlanBusy} onClick={() => void deleteActivePlan()}>
+            {deleteActivePlanBusy ? "Excluindo..." : "Confirmar, excluir só a planilha ativa"}
+          </button>
+          <button className="btn" disabled={deleteActivePlanBusy} onClick={() => setDeleteActivePlanOpen(false)}>
+            Cancelar, não excluir
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const navItems: { id: View; label: string }[] = role === "coach"
     ? [
         { id: "painel", label: "Painel" }, { id: "alunos", label: "Alunos" },
@@ -3180,7 +3288,7 @@ export default function Home() {
                         {visitorDemo.alerts.map((alert) => (
                           <div className="row" key={alert.id}>
                             <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p></div>
-                            <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                              <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
                           </div>
                         ))}
                       </div>
@@ -3243,7 +3351,7 @@ export default function Home() {
                     {visitorDemo.alerts.map((alert) => (
                       <div className="row" key={alert.id}>
                         <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
-                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                          <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
                       </div>
                     ))}
                   </div>
@@ -3488,10 +3596,18 @@ export default function Home() {
                 )}
                 <div className="form">
                   <label>Aluno
-                    <select value={selectedStudent.id} onChange={(e) => { setSelectedStudentId(e.target.value); setDraft(null); setCurrentKmTouched(false); setCurrentKmText(""); setNeverRan(false); }}>
+                    <select value={selectedStudent.id} onChange={(e) => { setSelectedStudentId(e.target.value); setDraft(null); setCurrentKmTouched(false); setCurrentKmText(""); setNeverRan(false); setDeleteActivePlanOpen(false); setDeleteActivePlanDone(null); }}>
                       {students.map((student) => <option key={student.id} value={student.id}>{student.name} — {student.frequency} dias</option>)}
                     </select>
                   </label>
+                  {selectedActivePlan.count > 0 && !deleteActivePlanOpen && (
+                    <p className="muted" style={{ margin: 0 }}>
+                      {selectedStudent.name} já tem planilha ativa: {selectedActivePlan.count} treino{selectedActivePlan.count === 1 ? "" : "s"} de
+                      hoje em diante sem feedback ({selectedActivePlan.rangeLabel}). Para pôr outra no lugar,
+                      exclua só a ativa — feitos, feedback, evolução e ranking ficam.
+                    </p>
+                  )}
+                  {renderDeleteActivePlan()}
                   {selectedMonthAnalysis && (
                     <div className="notice" role="status">
                       <strong>Como foi o último mês de {selectedStudent.name}</strong>
@@ -3934,7 +4050,7 @@ export default function Home() {
                 </p>
                 {students.length ? (
                   <label className="form">Aluno
-                    <select value={selectedStudent?.id || ""} onChange={(e) => { setSelectedStudentId(e.target.value); setEditingWorkoutId(null); setDeleteWorkoutsOpen(false); setDeleteWorkoutsConfirmName(""); }}>
+                    <select value={selectedStudent?.id || ""} onChange={(e) => { setSelectedStudentId(e.target.value); setEditingWorkoutId(null); setDeleteWorkoutsOpen(false); setDeleteWorkoutsConfirmName(""); setDeleteActivePlanOpen(false); setDeleteActivePlanDone(null); }}>
                       {students.map((student) => (
                         <option key={student.id} value={student.id}>{student.name}</option>
                       ))}
@@ -3966,6 +4082,7 @@ export default function Home() {
                     </div>
                   );
                 })()}
+                {renderDeleteActivePlan()}
                 {selectedStudent && workouts.some((workout) => workout.studentId === selectedStudent.id) && !deleteWorkoutsOpen && (
                   <div className="actions" style={{ marginTop: 14 }}>
                     <button className="btn small danger" disabled={deleteWorkoutsBusy} onClick={askDeleteStudentWorkouts}>

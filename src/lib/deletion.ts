@@ -126,3 +126,124 @@ export function isDeleteStudentWorkoutsFunctionMissing(
 ): boolean {
   return isRpcFunctionMissing(error, "delete_student_workouts");
 }
+
+/**
+ * Excluir só a planilha ativa, mantendo o histórico (pedido de Jefferson
+ * em 2026-12-18): ele apaga a parte ativa antes de pôr outra planilha,
+ * sem perder feitos, feedback, evolução e ranking — diferente de
+ * Excluir todos os treinos, que zera tudo.
+ *
+ * Sai somente treino do aluno com data de hoje em diante (hoje em
+ * America/Sao_Paulo, informado pela tela), ainda pendente e sem nenhum
+ * feedback registrado. Fica: treino passado, treino de hoje/futuro já
+ * registrado (feito/adaptado/não feito), treino sem data e todo o
+ * resto do cadastro. A exclusão de verdade acontece no banco, na
+ * função delete_student_active_plan (migration 0018), que só o
+ * treinador dono executa e que também remove o ciclo que ficar vazio.
+ */
+export interface ActivePlanWorkoutLike {
+  id: string;
+  studentId: string;
+  status: string;
+  scheduledOn?: string;
+  feedback?: string;
+  feedbackAt?: string;
+  effort?: number;
+  pain?: string;
+  actualKm?: number;
+  actualPaceSeconds?: number;
+}
+
+function hasRegisteredFeedback(workout: ActivePlanWorkoutLike): boolean {
+  return Boolean(
+    workout.feedbackAt ||
+    workout.feedback?.trim() ||
+    workout.effort !== undefined ||
+    workout.pain?.trim() ||
+    workout.actualKm !== undefined ||
+    workout.actualPaceSeconds !== undefined,
+  );
+}
+
+/** Treinos da planilha ativa que a exclusão apaga, do mais antigo ao mais novo. */
+export function activePlanWorkouts<T extends ActivePlanWorkoutLike>(
+  workouts: T[],
+  studentId: string,
+  todayISO: string,
+): T[] {
+  return workouts
+    .filter(
+      (workout) =>
+        workout.studentId === studentId &&
+        workout.status === "pendente" &&
+        !!workout.scheduledOn &&
+        workout.scheduledOn >= todayISO &&
+        !hasRegisteredFeedback(workout),
+    )
+    .sort((a, b) => (a.scheduledOn || "").localeCompare(b.scheduledOn || ""));
+}
+
+export interface ActivePlanSummary {
+  count: number;
+  /** Primeira data apagada (aaaa-mm-dd), quando há treino ativo. */
+  from?: string;
+  /** Última data apagada (aaaa-mm-dd), quando há treino ativo. */
+  to?: string;
+  /** Intervalo em português, ex.: "de 19/12/2026 a 31/12/2026". */
+  rangeLabel: string;
+}
+
+function formatISODateBR(iso: string): string {
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+}
+
+export function activePlanSummary(
+  workouts: ActivePlanWorkoutLike[],
+  studentId: string,
+  todayISO: string,
+): ActivePlanSummary {
+  const active = activePlanWorkouts(workouts, studentId, todayISO);
+  if (!active.length) return { count: 0, rangeLabel: "" };
+  const from = active[0].scheduledOn!;
+  const to = active[active.length - 1].scheduledOn!;
+  return {
+    count: active.length,
+    from,
+    to,
+    rangeLabel: from === to
+      ? `em ${formatISODateBR(from)}`
+      : `de ${formatISODateBR(from)} a ${formatISODateBR(to)}`,
+  };
+}
+
+/** Texto exato da confirmação antes de excluir só a planilha ativa. */
+export function activePlanDeletionConfirmation(studentName: string, summary: ActivePlanSummary): string {
+  const treinos = summary.count === 1 ? "1 treino" : `${summary.count} treinos`;
+  return (
+    `Excluir só a planilha ativa de ${studentName}? ` +
+    `Serão apagados ${treinos} de hoje em diante sem feedback (${summary.rangeLabel}). ` +
+    `Treinos já feitos, feedback, evolução e ranking ficam. ` +
+    `Cadastro, zonas, ficha de saúde, mensagens, provas e pagamentos também continuam.`
+  );
+}
+
+/** Lista sem os treinos da planilha ativa do aluno (estado local após excluir). */
+export function withoutActivePlan<T extends ActivePlanWorkoutLike>(
+  workouts: T[],
+  studentId: string,
+  todayISO: string,
+): T[] {
+  const removeIds = new Set(activePlanWorkouts(workouts, studentId, todayISO).map((workout) => workout.id));
+  return workouts.filter((workout) => !removeIds.has(workout.id));
+}
+
+/**
+ * A função delete_student_active_plan só existe depois que o treinador
+ * executa o SQL yesplay-excluir-planilha-ativa.sql (migration 0018).
+ * Antes disso o app avisa e não finge que apagou.
+ */
+export function isDeleteActivePlanFunctionMissing(
+  error: { code?: string; message?: string } | null | undefined,
+): boolean {
+  return isRpcFunctionMissing(error, "delete_student_active_plan");
+}
