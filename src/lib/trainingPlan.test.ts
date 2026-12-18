@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { demoStudents, type Workout } from "./domain";
+import { demoStudents, generateCycle, type Workout } from "./domain";
 import { visibleStudentWorkouts } from "./studentWeek";
 import {
   adjustZonesFromMonth,
@@ -8,6 +8,7 @@ import {
   longRunCapKm,
   planGoalWeeks,
   validateGoalInput,
+  validatePlanPeriod,
   zonesToSaveOnPublish,
 } from "./trainingPlan";
 
@@ -658,5 +659,106 @@ describe("modelo avançado 21 km e 42 km derivado (planilha de Jefferson, 2026-1
     expect(draft.summary).toContain("pressupõe já correr 21 km");
     expect(draft.summary).toContain("Prazo curto para a meta");
     expect(draft.status).toBe("rascunho");
+  });
+});
+
+describe("planilha com data de início e de fim", () => {
+  it("resto de dezembro, 3 dias sem meta: só os treinos de 18/12 a 31/12/2026", () => {
+    const draft = generateCycle({
+      student: demoStudents[1], // 3 dias: seg forte, qua leve, sáb longo
+      startsOn: "2026-12-18", endsOn: "2026-12-31",
+    });
+    expect(draft.workouts.map((w) => w.scheduledOn)).toEqual([
+      "2026-12-19", "2026-12-21", "2026-12-23",
+      "2026-12-26", "2026-12-28", "2026-12-30",
+    ]);
+    expect(draft.workouts.map((w) => w.weekday)).toEqual([
+      "Sábado", "Segunda", "Quarta", "Sábado", "Segunda", "Quarta",
+    ]);
+    expect(draft.summary).toContain("Planilha de 18/12/2026 a 31/12/2026: 6 treinos");
+    expect(draft.startsOn).toBe("2026-12-18");
+    expect(draft.endsOn).toBe("2026-12-31");
+    expect(draft.status).toBe("rascunho");
+  });
+
+  it("semana parcial no modelo de 5 dias: quarta continua leve e nada fora do intervalo", () => {
+    const draft = generateCycle({
+      student: demoStudents[2], // 5 dias
+      startsOn: "2026-12-23", endsOn: "2026-12-27",
+    });
+    expect(draft.workouts.map((w) => [w.scheduledOn, w.weekday])).toEqual([
+      ["2026-12-23", "Quarta"], ["2026-12-24", "Quinta"], ["2026-12-26", "Sábado"],
+    ]);
+    expect(draft.workouts[0].type).toBe("rodagem-leve");
+    expect(draft.workouts[0].description).toContain("Z1/Z2");
+  });
+
+  it("fim antes do início: erro claro em português e não gera", () => {
+    expect(validatePlanPeriod("2026-12-18", "2026-12-31")).toEqual({ days: 14, calendarWeeks: 3 });
+    expect(validatePlanPeriod("2026-12-31", "2026-12-18").error)
+      .toContain("data de fim da planilha está antes da data de início");
+    expect(() => generateCycle({
+      student: demoStudents[1], startsOn: "2026-12-31", endsOn: "2026-12-18",
+    })).toThrow("antes da data de início");
+    expect(() => generateGoalPlan({
+      student: demoStudents[1], goalKm: 10, months: 1, startsOn: "2026-12-31",
+      endsOn: "2026-12-18", analysis: emptyAnalysis(),
+    })).toThrow("antes da data de início");
+  });
+
+  it("meta depois do fim: gera só até o fim, avisa e não força treino alvo", () => {
+    const draft = generateGoalPlan({
+      student: { ...demoStudents[1], frequency: 3, level: "intermediário" },
+      goalKm: 21, months: 1, startsOn: "2026-12-18", endsOn: "2026-12-31",
+      goalDate: "2027-06", focus: "distancia", currentKm: 15,
+      analysis: emptyAnalysis(),
+    });
+    expect(draft.workouts.map((w) => w.scheduledOn)).toEqual([
+      "2026-12-19", "2026-12-21", "2026-12-23",
+      "2026-12-26", "2026-12-28", "2026-12-30",
+    ]);
+    expect(draft.workouts.every((w) => w.type !== "simulado" && w.type !== "prova")).toBe(true);
+    expect(draft.summary).toContain("Planilha de 18/12/2026 a 31/12/2026: 6 treinos");
+    expect(draft.summary).toContain("planilha termina antes da meta");
+    expect(draft.summary).toContain("junho de 2027");
+    expect(draft.summary).not.toContain("Prazo curto");
+  });
+
+  it("iniciante de meta 5 km em período curto: longo baixo, sem Z5 e sem 15 km", () => {
+    const draft = generateGoalPlan({
+      student: { ...demoStudents[3], frequency: 3, level: "iniciante", goal: "fazer até 5 km" },
+      goalKm: 5, months: 1, startsOn: "2026-12-18", endsOn: "2026-12-31",
+      currentKm: 3, analysis: emptyAnalysis(),
+    });
+    const longs = draft.workouts.filter((w) => w.type === "longo");
+    expect(longs.map((w) => w.scheduledOn)).toEqual(["2026-12-19", "2026-12-26"]);
+    expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(4);
+    expect(Math.max(...draft.workouts.map((w) => w.distanceKm))).toBeLessThanOrEqual(5);
+    expect(draft.workouts.every((w) => !w.description.includes("Z5"))).toBe(true);
+    expect(draft.workouts.some((w) => w.description.includes("Bloco 1 · Aquecimento"))).toBe(true);
+    expect(draft.workouts.some((w) => w.description.includes("km/h"))).toBe(true);
+  });
+
+  it("foco distância no recorte sem meta: qualidade controlada, sem Z4/Z5", () => {
+    const draft = generateCycle({
+      student: demoStudents[0], startsOn: "2026-12-18", endsOn: "2026-12-31",
+      focus: "distancia",
+    });
+    expect(draft.workouts.length).toBeGreaterThan(0);
+    expect(draft.workouts.every((w) => (w.scheduledOn || "") >= "2026-12-18" && (w.scheduledOn || "") <= "2026-12-31")).toBe(true);
+    expect(draft.workouts.every((w) => !w.description.includes("Z4") && !w.description.includes("Z5"))).toBe(true);
+  });
+
+  it("sem data de fim, comportamento atual fica igual", () => {
+    const cycle = generateCycle({ student: demoStudents[1], weeks: 4, startsOn: "2026-12-14" });
+    expect(cycle.workouts).toHaveLength(12);
+    expect(cycle.endsOn).toBeUndefined();
+    const goal = generateGoalPlan({
+      student: demoStudents[1], goalKm: 10, months: 1, startsOn: "2026-12-14",
+      analysis: emptyAnalysis(),
+    });
+    expect(goal.weeks).toBe(4);
+    expect(goal.workouts.some((w) => w.type === "simulado" && w.distanceKm === 10)).toBe(true);
+    expect(goal.summary).not.toContain("Planilha de");
   });
 });

@@ -1,6 +1,7 @@
 import {
   daysUntilRace,
   formatDistanceKm,
+  formatRaceDate,
   goalPaceLabel,
   parseRaceDate,
   raceTargetLabel,
@@ -88,6 +89,8 @@ export interface CycleDraft {
   title?: string;
   /** Data de início do ciclo (aaaa-mm-dd), quando conhecida. */
   startsOn?: string;
+  /** Data de fim da planilha (aaaa-mm-dd), quando Jefferson definiu o período. */
+  endsOn?: string;
   /** Meta do período (km) e meses de preparação, quando gerado por meta. */
   goalKm?: number;
   goalMonths?: number;
@@ -526,7 +529,7 @@ export function trainingCaps(
 
 export function generateCycle(input: {
   student: Student;
-  weeks?: 4 | 5;
+  weeks?: number;
   longKm?: number;
   feedbackNote?: string;
   /** Prova alvo do aluno (próxima prova principal). Sem prova, ciclo como sempre. */
@@ -535,9 +538,24 @@ export function generateCycle(input: {
   startsOn?: string;
   /** Maior distância que o aluno corre hoje (km): longo inicial nasce aí ou abaixo. */
   currentKm?: number | null;
+  /**
+   * Fim da planilha (aaaa-mm-dd), pedido de Jefferson em 2026-12-18:
+   * com início e fim, gera só os treinos dentro do intervalo (ex.:
+   * resto de dezembro), mantendo os dias do modelo e omitindo os
+   * treinos fora do período, sem completar 4–5 semanas.
+   */
+  endsOn?: string;
+  /** Foco distância: qualidade controlada em Z2/Z3, sem forçar pace. */
+  focus?: "distancia" | "pace";
 }): CycleDraft {
   const { student } = input;
-  const weeks = input.weeks ?? (student.frequency === 3 ? 4 : 5);
+  const exactStart = input.startsOn && parseRaceDate(input.startsOn) ? input.startsOn.slice(0, 10) : null;
+  const exactEnd = input.endsOn && parseRaceDate(input.endsOn) ? input.endsOn.slice(0, 10) : null;
+  if (input.endsOn && !exactEnd) throw new Error("Data de fim da planilha inválida: confira o dia, o mês e o ano.");
+  if (exactEnd && exactStart && exactEnd < exactStart) {
+    throw new Error("A data de fim da planilha está antes da data de início: ajuste as datas e gere de novo.");
+  }
+  const distanceFocus = input.focus === "distancia";
   const z = student.zones;
 
   // Prova alvo: só mira o ciclo se ainda vai acontecer. A semana da prova
@@ -549,6 +567,9 @@ export function generateCycle(input: {
   const race = input.race && (daysUntilRace(input.race.raceDate, cycleStart) ?? -1) >= 0 ? input.race : null;
   const raceDate = race ? parseRaceDate(race.raceDate) : null;
   const cycleMonday = mondayOf(cycleStart);
+  const weeks = exactEnd
+    ? Math.max(1, Math.floor((mondayOf(parseRaceDate(exactEnd)!).getTime() - cycleMonday.getTime()) / (7 * 86_400_000)) + 1)
+    : input.weeks ?? (student.frequency === 3 ? 4 : 5);
   const raceWeek = raceDate
     ? Math.floor((raceDate.getTime() - cycleMonday.getTime()) / (7 * 86_400_000)) + 1
     : 0;
@@ -659,21 +680,33 @@ export function generateCycle(input: {
 
   const workouts: Workout[] = [];
   for (let week = 1; week <= weeks; week += 1) {
-    const recovery = weeks === 4 ? week === 3 : week === 4;
+    // Período com data de fim: recorte curto (resto do mês) não força
+    // semana de recuperação nem fechamento de ciclo longo.
+    const recovery = exactEnd ? week % 4 === 0 && week < weeks : weeks === 4 ? week === 3 : week === 4;
     const finalWeek = week === weeks;
     const longStep = student.level === "iniciante" ? 0.5 : 1;
     const longKm = recovery
       ? Math.max(3, Math.min(caps.longCapKm, effectiveBaseLong - 1))
       : Math.min(caps.longCapKm, effectiveBaseLong + Math.max(0, week - 1) * longStep);
-    const strong = capSession(strongRotation[(week - 1) % strongRotation.length]);
-    const rhythm = capSession(rhythmRotation[(week - 1) % rhythmRotation.length]);
+    let strong = capSession(strongRotation[(week - 1) % strongRotation.length]);
+    let rhythm = capSession(rhythmRotation[(week - 1) % rhythmRotation.length]);
+    if (distanceFocus) {
+      strong = { title: "Progressivo controlado", type: "progressivo", km: strong.km,
+        description: strongWorkout(z, `${fmtKm(strong.km)} km progressivos e controlados: começo em Z2${zp(z, "Z2")} e fechamento em Z3${zp(z, "Z3")}, sem forçar o ritmo. O foco é evoluir na distância.`) };
+      rhythm = { title: "Ritmado confortável", type: "ritmado", km: rhythm.km,
+        description: strongWorkout(z, `${fmtKm(rhythm.km)} km contínuos entre Z2 e Z3${zpRange(z, "Z2", "Z3")}, ritmo confortável do começo ao fim.`) };
+    } else if (exactEnd && rhythm.type === "simulado") {
+      // Recorte com data de fim não vira simulado de fechamento.
+      rhythm = { title: "Progressivo de ritmo", type: "progressivo", km: rhythm.km,
+        description: strongWorkout(z, `${fmtKm(rhythm.km)} km: 2 km Z2${zp(z, "Z2")} + meio em Z3${zp(z, "Z3")} + fechamento Z3→Z4${zpRange(z, "Z3", "Z4")}.`) };
+    }
     const easyKm = Math.min(8, caps.easyCapKm);
     const recoveryEasyKm = Math.min(6, caps.easyCapKm);
 
     if (student.frequency === 3) {
       workouts.push(
         workout(student.id, week, "Segunda", recovery ? "Progressivo de recuperação" : strong.title, strong.type,
-          recovery ? strongWorkout(z, `${fmtKm(Math.min(8, caps.strongCapKm))} km controlados em Z2${zp(z, "Z2")}, terminando em Z4${zp(z, "Z4")} sem forçar.`) : strong.description,
+          recovery ? strongWorkout(z, `${fmtKm(Math.min(8, caps.strongCapKm))} km controlados em Z2${zp(z, "Z2")}, terminando em ${distanceFocus ? `Z3${zp(z, "Z3")}` : `Z4${zp(z, "Z4")}`} sem forçar.`) : strong.description,
           recovery ? Math.min(8, caps.strongCapKm) : strong.km),
         workout(student.id, week, "Quarta", recovery ? "Rodagem regenerativa" : "Rodagem leve", "rodagem-leve",
           recovery
@@ -684,14 +717,16 @@ export function generateCycle(input: {
         workout(student.id, week, "Sábado", recovery ? "Longo leve" : "Longo progressivo", "longo",
           recovery
             ? `1 km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)} km Z2${zp(z, "Z2")}. Todo confortável.`
-            : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} e fechamento em Z4${zp(z, "Z4")} = ${fmtKm(longKm)} km.`, longKm),
+            : distanceFocus
+              ? `1 km Z1${zp(z, "Z1")} + restante em Z2${zp(z, "Z2")}, com fechamento controlado em Z3${zp(z, "Z3")} se estiver bem = ${fmtKm(longKm)} km. Sem se preocupar com o pace: completar a distância é o objetivo.`
+              : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} e fechamento em Z4${zp(z, "Z4")} = ${fmtKm(longKm)} km.`, longKm),
       );
     } else {
       workouts.push(
         workout(student.id, week, "Segunda", "Rodagem leve de regeneração", "rodagem-leve",
           `${fmtKm(easyKm)} km em Z1${zp(z, "Z1")} + 4 acelerações progressivas de 100 m${recovery ? " + mobilidade" : ""}.`, easyKm),
         workout(student.id, week, "Terça", recovery ? "Fartlek leve" : strong.title, strong.type,
-          recovery ? strongWorkout(z, `${student.level === "iniciante" ? 4 : 6}x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z1${zp(z, "Z1")}).`) : strong.description,
+          recovery ? strongWorkout(z, distanceFocus ? `6x (2' em Z3${zp(z, "Z3")} / 2' leve em Z1${zp(z, "Z1")}), tudo controlado.` : `${student.level === "iniciante" ? 4 : 6}x (2' em Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' leve em Z1${zp(z, "Z1")}).`) : strong.description,
           recovery ? Math.min(7, caps.strongCapKm) : strong.km),
       );
       if (student.frequency === 5) {
@@ -703,10 +738,12 @@ export function generateCycle(input: {
       }
       workouts.push(
         workout(student.id, week, "Quinta", rhythm.title, rhythm.type, rhythm.description, rhythm.km),
-        workout(student.id, week, "Sábado", recovery ? "Longo leve" : finalWeek ? "Longo em blocos fortes" : "Longo progressivo", "longo",
+        workout(student.id, week, "Sábado", recovery ? "Longo leve" : finalWeek && !exactEnd ? "Longo em blocos fortes" : "Longo progressivo", "longo",
           recovery
             ? `1 km Z1${zp(z, "Z1")} + ${fmtKm(longKm - 1)} km Z2${zp(z, "Z2")}. Recuo planejado.`
-            : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} com trechos Z3→Z4${zpRange(z, "Z3", "Z4")} = ${fmtKm(longKm)} km.`, longKm),
+            : distanceFocus
+              ? `1 km Z1${zp(z, "Z1")} + restante em Z2${zp(z, "Z2")}, com fechamento controlado em Z3${zp(z, "Z3")} se estiver bem = ${fmtKm(longKm)} km. Sem se preocupar com o pace: completar a distância é o objetivo.`
+              : `1 km Z1${zp(z, "Z1")} + blocos em Z2/Z3${zpRange(z, "Z2", "Z3")} com trechos Z3→Z4${zpRange(z, "Z3", "Z4")} = ${fmtKm(longKm)} km.`, longKm),
       );
     }
   }
@@ -731,7 +768,7 @@ export function generateCycle(input: {
 
   // Ajuste da prova alvo sobre o ciclo montado pelo método.
   let raceNote = "";
-  if (race && raceDate && raceWeek >= 1 && raceWeek <= weeks) {
+  if (race && raceDate && raceWeek >= 1 && raceWeek <= weeks && (!exactEnd || race.raceDate <= exactEnd)) {
     const goalPace = goalPaceLabel(race);
     const raceWorkout = workout(
       student.id, raceWeek, WEEKDAY_NAMES[raceWeekdayIndex],
@@ -781,7 +818,7 @@ export function generateCycle(input: {
     raceNote =
       ` A semana ${raceWeek} é a semana da prova: treinos leves (taper), sem longo pesado na véspera, ` +
       `e a prova entra como treino alvo do dia dela${raceWeek === weeks ? "; o simulado/reavaliação do fechamento vira a própria prova" : ""}.`;
-  } else if (race && raceWeek === weeks + 1) {
+  } else if (race && raceWeek === weeks + 1 && !exactEnd) {
     // Prova logo depois do ciclo: a última semana já alivia (taper).
     for (let i = 0; i < workouts.length; i += 1) {
       const item = workouts[i];
@@ -801,6 +838,10 @@ export function generateCycle(input: {
       }
     }
     raceNote = " A prova cai logo depois deste ciclo: a última semana já alivia (taper) para chegar descansado, sem longo pesado.";
+  } else if (race && exactEnd && race.raceDate > exactEnd) {
+    raceNote =
+      ` ⚠️ A planilha termina antes da prova (${race.name} em ${formatRaceDate(race.raceDate)}): ` +
+      "este recorte é só construção até a data de fim, sem polimento nem treino alvo da prova.";
   } else if (race) {
     raceNote =
       ` Este ciclo é etapa de construção rumo à prova, com o longo subindo de forma gradual, sem saltos; ` +
@@ -816,18 +857,33 @@ export function generateCycle(input: {
     date.setDate(date.getDate() + (item.week - 1) * 7 + index);
     item.scheduledOn = toISODate(date);
   }
-  const totalKm = workouts.reduce((sum, item) => sum + item.distanceKm, 0);
+  // Com data de fim, só ficam os treinos dentro do intervalo: semana
+  // parcial no começo/fim mantém os dias do modelo, sem deslocar.
+  const periodWorkouts = exactEnd
+    ? workouts.filter((item) => item.scheduledOn && item.scheduledOn >= (exactStart || toISODate(cycleMonday)) && item.scheduledOn <= exactEnd)
+    : workouts;
+  const totalKm = periodWorkouts.reduce((sum, item) => sum + item.distanceKm, 0);
+  const periodLabel = exactEnd
+    ? `Planilha de ${formatRaceDate(exactStart || toISODate(cycleMonday))} a ${formatRaceDate(exactEnd)}: ${periodWorkouts.length} treino${periodWorkouts.length === 1 ? "" : "s"}. `
+    : "";
   return {
     studentId: student.id,
     weeks,
     status: "rascunho",
     source: "regras-yesplay",
-    startsOn: toISODate(cycleMonday),
-    ...(race ? { title: `Ciclo mirando ${race.name}` } : {}),
+    startsOn: exactEnd ? exactStart || toISODate(cycleMonday) : toISODate(cycleMonday),
+    ...(exactEnd ? { endsOn: exactEnd } : {}),
+    ...(exactEnd
+      ? { title: `Treinos de ${formatRaceDate(exactStart || toISODate(cycleMonday))} a ${formatRaceDate(exactEnd)}` }
+      : race ? { title: `Ciclo mirando ${race.name}` } : {}),
     summary:
+      periodLabel +
       (race ? `${raceTargetLabel(race, cycleStart)}. ` : "") +
-      `Ciclo de ${weeks} semanas para ${student.name} (${student.frequency} dias/semana), foco em ${student.goal}. ` +
-      `Volume planejado de aproximadamente ${fmtKm(totalKm)} km, com semana de recuperação e reavaliação ao fim do ciclo.` +
+      (exactEnd
+        ? `Planilha de ${weeks} semana${weeks === 1 ? "" : "s"} para ${student.name} (${student.frequency} dias/semana), só com os treinos entre o início e o fim escolhidos. ` +
+          `Volume planejado de aproximadamente ${fmtKm(totalKm)} km neste período.`
+        : `Ciclo de ${weeks} semanas para ${student.name} (${student.frequency} dias/semana), foco em ${student.goal}. ` +
+          `Volume planejado de aproximadamente ${fmtKm(totalKm)} km, com semana de recuperação e reavaliação ao fim do ciclo.`) +
       ` Montado para nível ${student.level}${goalKm ? ` com meta de ${fmtKm(goalKm)} km` : ""}` +
       `${neverRan ? `; nunca correu → começa corre/caminha em minutos, sessão mais longa de ${fmtKm(baseLong)} km` : currentKm ? `; hoje corre até ${fmtKm(currentKm)} km → longo inicial de ${fmtKm(baseLong)} km` : student.level === "iniciante" ? `; sem distância atual informada, longo inicial conservador de ${fmtKm(baseLong)} km` : ""}.` +
       (student.level === "iniciante" || (goalKm !== null && goalKm <= 10)
@@ -836,7 +892,7 @@ export function generateCycle(input: {
         : "") +
       raceNote +
       (input.feedbackNote ? ` Ajuste considerado a partir do feedback: ${input.feedbackNote}` : ""),
-    workouts,
+    workouts: periodWorkouts,
   };
 }
 

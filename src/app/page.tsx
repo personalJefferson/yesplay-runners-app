@@ -109,6 +109,7 @@ import {
   GOAL_SHORTCUTS_KM,
   monthsUntilRace,
   validateGoalInput,
+  validatePlanPeriod,
   zonesToSaveOnPublish,
   type GoalFocus,
 } from "@/lib/trainingPlan";
@@ -678,6 +679,9 @@ export default function Home() {
   const [goalKmText, setGoalKmText] = useState("");
   const [goalMonthsText, setGoalMonthsText] = useState("");
   const [goalStartDate, setGoalStartDate] = useState("");
+  // Fim da planilha (opcional): preenchido, manda no período gerado
+  // (ex.: só o resto de dezembro), por cima dos meses de preparação.
+  const [goalEndDate, setGoalEndDate] = useState("");
   // Foco da preparação e data da meta (mês/ano): aluno que não liga
   // para pace evolui na distância; data preenchida manda no prazo.
   const [goalFocus, setGoalFocus] = useState<GoalFocus>("distancia");
@@ -748,6 +752,8 @@ export default function Home() {
     [workouts, selectedStudent, todayISO],
   );
   const goalInput = validateGoalInput(goalKmText, goalMonthsText, goalDateText, goalStartDate || todayISO);
+  const planPeriod = validatePlanPeriod(goalStartDate || todayISO, goalEndDate);
+  const hasPlanEnd = Boolean(goalEndDate.trim());
   // Zonas recalculadas pela análise do último mês: o rascunho já usa as
   // novas, mas o cadastro só muda quando Jefferson aprova e publica.
   const selectedZoneAdjustment = useMemo(
@@ -776,6 +782,7 @@ export default function Home() {
     if (goalPrefillKey === key) return;
     setGoalPrefillKey(key);
     setGoalStartDate(todayInSaoPaulo());
+    setGoalEndDate("");
     if (selectedTargetRace) {
       setGoalKmText(String(selectedTargetRace.distanceKm).replace(".", ","));
       setGoalMonthsText(String(monthsUntilRace(selectedTargetRace.raceDate, todayInSaoPaulo())));
@@ -2068,6 +2075,72 @@ export default function Home() {
       return;
     }
     const creationStudent: Student = { ...selectedStudent, level: selectedCreationLevel };
+    const planStart = goalStartDate || todayInSaoPaulo();
+    // Data de fim preenchida manda no período: só treinos entre o
+    // início e o fim (ex.: resto de dezembro), sem completar meses.
+    if (hasPlanEnd && planPeriod.error) {
+      setError(planPeriod.error);
+      return;
+    }
+    if (hasPlanEnd && !goalKmText.trim() && (goalMonthsText.trim() || goalDateText.trim())) {
+      setError("Informe a meta (km) ou limpe os meses/data da meta para gerar só o período da planilha.");
+      return;
+    }
+    if (hasPlanEnd && goalKmText.trim()) {
+      const goalKmValue = parseDecimalInput(goalKmText);
+      if (goalKmValue === null || !Number.isFinite(goalKmValue) || goalKmValue < 3 || goalKmValue > 100 || !selectedMonthAnalysis) {
+        setError("Meta inválida: informe em km, por exemplo 5, 10, 21 ou 42 (aceita vírgula, ex.: 21,1).");
+        return;
+      }
+      setError("");
+      setPdfImport(null);
+      const periodDraft = generateGoalPlan({
+        student: creationStudent,
+        goalKm: Math.round(goalKmValue * 10) / 10,
+        months: Math.max(1, Math.ceil((planPeriod.calendarWeeks || 1) / 4)),
+        startsOn: planStart,
+        endsOn: goalEndDate,
+        analysis: selectedMonthAnalysis,
+        race: selectedTargetRace,
+        currentKm: currentKmValue,
+        focus: goalFocus,
+        goalDate: goalDateText.trim() || undefined,
+      });
+      setDraft(periodDraft);
+      setNotice(
+        `Rascunho gerado: planilha de ${formatRaceDate(planStart)} a ${formatRaceDate(goalEndDate)}, ` +
+        `${periodDraft.workouts.length} treinos, mirando ${formatDistanceKm(goalKmValue)} km ` +
+        `(${GOAL_FOCUS_LABEL[goalFocus].toLowerCase()}). Confira, ajuste o que precisar e aprove para publicar. ` +
+        "Para o aluno continua aparecendo só a semana atual.",
+      );
+      return;
+    }
+    if (hasPlanEnd) {
+      // Sem meta, o recorte sai pelas regras do método aqui no app
+      // (sem IA, para nenhum treino cair fora das datas escolhidas).
+      setError("");
+      setPdfImport(null);
+      const studentWithZones: Student = selectedZoneAdjustment?.changed
+        ? { ...creationStudent, zones: selectedZoneAdjustment.zones }
+        : creationStudent;
+      const periodDraft = generateCycle({
+        student: studentWithZones,
+        race: selectedTargetRace,
+        currentKm: currentKmValue,
+        startsOn: planStart,
+        endsOn: goalEndDate,
+        focus: goalFocus,
+      });
+      setDraft(selectedZoneAdjustment?.changed
+        ? { ...periodDraft, adjustedZones: selectedZoneAdjustment.zones, zoneAdjustmentLabel: selectedZoneAdjustment.label, summary: `${periodDraft.summary} ${selectedZoneAdjustment.label}` }
+        : periodDraft);
+      setNotice(
+        `Rascunho gerado: planilha de ${formatRaceDate(planStart)} a ${formatRaceDate(goalEndDate)}, ` +
+        `${periodDraft.workouts.length} treinos. Confira, ajuste o que precisar e aprove para publicar. ` +
+        "Para o aluno continua aparecendo só a semana atual.",
+      );
+      return;
+    }
     // Com meta e prazo preenchidos, gera o período inteiro em cima da
     // média do último mês (regras do método, aqui no app; a ficha de
     // saúde não sai daqui). Sem meta, o ciclo de 4–5 semanas como antes.
@@ -3405,16 +3478,20 @@ export default function Home() {
                     </label>
                     <label>Preparação (meses)
                       <input type="number" min={1} max={12} inputMode="numeric" placeholder="Ex.: 3" value={goalMonthsText}
-                        disabled={!!goalDateText}
+                        disabled={!!goalDateText || hasPlanEnd}
                         onChange={(e) => setGoalMonthsText(e.target.value)} />
                     </label>
                     <label>Data da meta (mês/ano)
                       <input type="month" value={goalDateText}
                         onChange={(e) => setGoalDateText(e.target.value)} />
                     </label>
-                    <label>Início da preparação
+                    <label>Data de início da planilha
                       <input type="date" value={goalStartDate}
                         onChange={(e) => setGoalStartDate(e.target.value)} />
+                    </label>
+                    <label>Data de fim da planilha (opcional)
+                      <input type="date" value={goalEndDate}
+                        onChange={(e) => setGoalEndDate(e.target.value)} />
                     </label>
                     <label>Hoje corre até (km)
                       <input inputMode="decimal" placeholder="Ex.: 3 (0 = nunca correu)" value={currentKmText}
@@ -3436,7 +3513,22 @@ export default function Home() {
                     </button>
                     {neverRan && <span className="muted">Começa em minutos/metros alternando trote e caminhada, subindo até o trote contínuo.</span>}
                   </div>
-                  {goalWeeks && goalInput.goalKm ? (
+                  {hasPlanEnd ? (
+                    planPeriod.error ? (
+                      <p className="notice error" role="alert">{planPeriod.error}</p>
+                    ) : (
+                      <p className="muted">
+                        A <strong>data de fim manda no período</strong>: planilha de{" "}
+                        <strong>{formatRaceDate(goalStartDate || todayISO)} a {formatRaceDate(goalEndDate)}</strong>,{" "}
+                        {planPeriod.days} dia{planPeriod.days === 1 ? "" : "s"} ({planPeriod.calendarWeeks}{" "}
+                        semana{planPeriod.calendarWeeks === 1 ? "" : "s"} no calendário).
+                        Gera só os treinos entre essas datas, nos dias do modelo
+                        {goalKmText.trim() ? `, mirando a meta de ${goalKmText.trim()} km` : ""} — os meses de
+                        preparação ficam de lado. Você revisa e aprova; para o aluno continua
+                        aparecendo só a semana atual.
+                      </p>
+                    )
+                  ) : goalWeeks && goalInput.goalKm ? (
                     <p className="muted">
                       {goalInput.monthsFromDate && goalInput.goalDate
                         ? <>A <strong>data da meta manda no prazo</strong>: {formatGoalDateLabel(goalInput.goalDate)} são
@@ -3450,12 +3542,14 @@ export default function Home() {
                   ) : (
                     <p className="muted">
                       Preencha a meta e os meses — ou a data da meta, ex.: junho de 2027 — para gerar o período inteiro.
-                      Deixando vazio, gera o ciclo de 4–5 semanas como antes.
+                      Para uma planilha com data certa, ex.: só o resto de dezembro, preencha a
+                      data de início e a data de fim da planilha. Deixando tudo vazio, gera o ciclo
+                      de 4–5 semanas como antes.
                     </p>
                   )}
                   <div className="actions">
                     <button className="btn primary" disabled={busy} onClick={generateDraft}>
-                      {busy ? "Gerando..." : goalWeeks ? `Gerar rascunho do período (${goalWeeks} semanas)` : "Gerar rascunho do ciclo"}
+                      {busy ? "Gerando..." : hasPlanEnd ? "Gerar rascunho da planilha (início a fim)" : goalWeeks ? `Gerar rascunho do período (${goalWeeks} semanas)` : "Gerar rascunho do ciclo"}
                     </button>
                     {draft && <button className="btn blue" onClick={approveDraft}>Aprovar e publicar</button>}
                     {draft && <button className="btn danger" onClick={() => { setDraft(null); setPdfImport(null); }}>Descartar rascunho</button>}

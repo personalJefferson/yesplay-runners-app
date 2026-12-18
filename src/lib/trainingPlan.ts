@@ -458,6 +458,31 @@ export function validateGoalInput(
 }
 
 
+/**
+ * Período da planilha com data de início e de fim (pedido de Jefferson
+ * em 2026-12-18, ex.: criar só para o resto de dezembro). Com o fim
+ * preenchido, ele manda no período: gera somente treinos entre o
+ * início e o fim, inclusive, mantendo os dias do modelo.
+ */
+export function validatePlanPeriod(
+  startsOn: string,
+  endsOn?: string,
+): { days?: number; calendarWeeks?: number; error?: string } {
+  const endText = String(endsOn ?? "").trim();
+  if (!endText) return {};
+  const start = parseISO(startsOn);
+  const end = parseISO(endText);
+  if (!start) return { error: "Data de início da planilha inválida: confira o dia, o mês e o ano." };
+  if (!end) return { error: "Data de fim da planilha inválida: confira o dia, o mês e o ano." };
+  if (endText.slice(0, 10) < startsOn.slice(0, 10)) {
+    return { error: "A data de fim da planilha está antes da data de início: ajuste as datas e gere de novo." };
+  }
+  const days = Math.round((end.getTime() - start.getTime()) / DAY_MS) + 1;
+  const calendarWeeks =
+    Math.floor((parseISO(mondayISOOf(endText))!.getTime() - parseISO(mondayISOOf(startsOn))!.getTime()) / (7 * DAY_MS)) + 1;
+  return { days, calendarWeeks };
+}
+
 export interface GoalWeekPlan {
   week: number;
   phase: string;
@@ -493,8 +518,12 @@ export function planGoalWeeks(input: {
   currentKm?: number | null;
   /** Foco distância: subida mais gradual do volume e do longo. */
   focus?: GoalFocus;
+  /** Semanas exatas do período início/fim (manda sobre meses × 4). */
+  totalWeeks?: number;
+  /** Recorte que termina antes da meta: sem polimento nem treino alvo. */
+  noTaper?: boolean;
 }): { weeks: GoalWeekPlan[]; baseWeeklyKm: number; peakWeeklyKm: number; longCapKm: number; shortDeadline: boolean; initialLongKm: number; currentKm: number | null } {
-  const totalWeeks = input.months * 4;
+  const totalWeeks = input.totalWeeks ?? input.months * 4;
   const monday = mondayISOOf(input.startsOn);
   const level = input.level ?? "avançado";
   const focus = input.focus ?? "pace";
@@ -531,7 +560,7 @@ export function planGoalWeeks(input: {
       : Math.max(clamp(input.goalKm * 1.55, 22, 72) * freqFactor, base * 1.05),
     );
   const longCap = caps.longCapKm;
-  const taperWeeks = advancedLong && input.goalKm >= 38 && totalWeeks >= 16 ? 3 : totalWeeks >= 12 ? 2 : 1;
+  const taperWeeks = input.noTaper ? 0 : advancedLong && input.goalKm >= 38 && totalWeeks >= 16 ? 3 : totalWeeks >= 12 ? 2 : 1;
   const loadWeeks = totalWeeks - taperWeeks;
 
   const weeks: GoalWeekPlan[] = [];
@@ -691,6 +720,11 @@ export function generateGoalPlan(input: {
   focus?: GoalFocus;
   /** Data da meta (aaaa-mm ou aaaa-mm-dd), quando Jefferson informou. */
   goalDate?: string;
+  /**
+   * Fim da planilha (aaaa-mm-dd): com ele, o período gerado é só do
+   * início ao fim, sem treino fora do intervalo e sem completar meses.
+   */
+  endsOn?: string;
 }): CycleDraft {
   const { student, goalKm, months, analysis } = input;
   const focus = input.focus ?? "pace";
@@ -700,6 +734,24 @@ export function generateGoalPlan(input: {
   const zoneAdjustment = adjustZonesFromMonth(student.zones, analysis);
   const z = zoneAdjustment.zones;
   const monday = mondayISOOf(input.startsOn);
+  const exactStart = input.startsOn.slice(0, 10);
+  const exactEnd = input.endsOn?.trim() ? input.endsOn.trim().slice(0, 10) : null;
+  if (exactEnd) {
+    const periodCheck = validatePlanPeriod(exactStart, exactEnd);
+    if (periodCheck.error) throw new Error(periodCheck.error);
+  }
+  const periodWeeks = exactEnd ? validatePlanPeriod(exactStart, exactEnd).calendarWeeks! : null;
+  // Meta/prova depois do fim: o recorte é construção, sem polimento
+  // nem treino alvo forçado no último sábado.
+  const goalDateAfterPeriod = exactEnd && input.goalDate
+    ? input.goalDate.length > 7
+      ? input.goalDate.slice(0, 10) > exactEnd
+      : input.goalDate.slice(0, 7) > exactEnd.slice(0, 7)
+    : false;
+  const raceAfterPeriod = exactEnd && input.race ? input.race.raceDate > exactEnd : false;
+  const metaWithinPeriod = exactEnd !== null && !goalDateAfterPeriod && !raceAfterPeriod &&
+    (Boolean(input.race && input.race.raceDate >= exactStart) || Boolean(input.goalDate));
+  const noTaper = exactEnd !== null && !metaWithinPeriod;
   const caps = trainingCaps(student.level, student.frequency, goalKm);
   const advancedLong = applyAdvancedLongGoalCaps(caps, student.level, student.frequency, goalKm);
   if (distanceFocus && student.level === "intermediário" && goalKm >= 21) {
@@ -720,11 +772,13 @@ export function generateGoalPlan(input: {
     goalKm, months, frequency: student.frequency,
     baseWeeklyKm: analysis.baseWeeklyKm, startsOn: monday, level: student.level,
     currentKm, focus,
+    ...(periodWeeks ? { totalWeeks: periodWeeks } : {}),
+    ...(noTaper ? { noTaper: true } : {}),
   });
   const totalWeeks = plan.weeks.length;
-  const endISO = plan.weeks[totalWeeks - 1].endsOn;
+  const endISO = exactEnd ?? plan.weeks[totalWeeks - 1].endsOn;
   const race = input.race && parseISO(input.race.raceDate) ? input.race : null;
-  const raceInPeriod = race !== null && race.raceDate >= monday && race.raceDate <= endISO;
+  const raceInPeriod = race !== null && race.raceDate >= (exactEnd ? exactStart : monday) && race.raceDate <= endISO;
 
   const advancedShortGoal = student.level === "avançado" && goalKm <= 10;
   const strongRotation = [
@@ -812,7 +866,7 @@ export function generateGoalPlan(input: {
   const workouts: Workout[] = [];
   for (const weekPlan of plan.weeks) {
     const { week } = weekPlan;
-    const finalWeek = week === totalWeeks;
+    const finalWeek = week === totalWeeks && !noTaper;
     const dateOf = (weekday: string) =>
       addDaysISO(weekPlan.startsOn, WEEKDAY_NAMES.indexOf(weekday));
     // Distribui o volume da semana: longão fixo no sábado e o restante
@@ -847,7 +901,9 @@ export function generateGoalPlan(input: {
         };
       }
       if (student.level === "avançado") return strongRotation[(week - 1) % strongRotation.length](km);
-      const loadTotal = Math.max(1, totalWeeks - (totalWeeks >= 12 ? 2 : 1));
+      // Recorte curto com data de fim não acelera a fase: qualidade
+      // continua como começo de preparação, sem tiro em Z5.
+      const loadTotal = exactEnd ? Math.max(4, totalWeeks) : Math.max(1, totalWeeks - (totalWeeks >= 12 ? 2 : 1));
       const fraction = week / loadTotal;
       if (fraction <= 0.3) {
         return [
@@ -865,7 +921,7 @@ export function generateGoalPlan(input: {
           },
         ][(week - 1) % 3];
       }
-      if (fraction > 0.7 && goalKm <= 10) {
+      if (fraction > 0.7 && goalKm <= 10 && !exactEnd) {
         return {
           title: "Intervalado curto", type: "intervalado",
           description: strongWorkout(z, `${clamp(Math.round(km), 6, 8)}x500 m em Z5${zp(z, "Z5")} com [2' de trote leve em Z1${zp(z, "Z1")}]. Tiro curto de pico, como nas planilhas de base.`),
@@ -1006,7 +1062,7 @@ export function generateGoalPlan(input: {
         : fraction < 0.5 ? "2 min trotando + 1 min caminhando"
         : fraction < 0.75 ? "4 min trotando + 1 min caminhando"
         : "trote contínuo bem leve, caminhando só se precisar";
-      const isGoalDay = item.week === totalWeeks && item.weekday === "Sábado";
+      const isGoalDay = !noTaper && item.week === totalWeeks && item.weekday === "Sábado";
       if (!isGoalDay) {
         item.distanceKm = Math.min(item.distanceKm, item.weekday === "Sábado" ? 2 + (item.week - 1) * 0.4 : 3);
         item.title = item.weekday === "Sábado" ? "Corre e caminha (o mais longo da semana)" : "Corre e caminha";
@@ -1055,12 +1111,24 @@ export function generateGoalPlan(input: {
     workouts.sort((a, b) => (a.scheduledOn || "").localeCompare(b.scheduledOn || ""));
   }
 
-  const totalKm = workouts.reduce((sum, workout) => sum + workout.distanceKm, 0);
+  // Com data de fim, só ficam os treinos dentro do intervalo: semana
+  // parcial mantém os dias do modelo, sem deslocar nem vazar.
+  const periodWorkouts = exactEnd
+    ? workouts.filter((workout) => workout.scheduledOn && workout.scheduledOn >= exactStart && workout.scheduledOn <= exactEnd)
+    : workouts;
+  const totalKm = periodWorkouts.reduce((sum, workout) => sum + workout.distanceKm, 0);
   const phasesLine = [...new Set(plan.weeks.map((week) => week.phase))].join(" → ");
   const recMonths = recommendedMonths(student.level, goalKm);
   const prerequisiteKm = basePrerequisiteKm(student.level, goalKm);
   const warnings: string[] = [];
-  if (plan.shortDeadline || months < recMonths) {
+  if (exactEnd && (goalDateAfterPeriod || raceAfterPeriod)) {
+    warnings.push(
+      `⚠️ A planilha termina antes da meta: ela vai só até ${formatRaceDate(exactEnd)}` +
+      `${raceAfterPeriod && race ? ` e a prova ${race.name} é em ${formatRaceDate(race.raceDate)}` : input.goalDate ? ` e a meta é em ${formatGoalDateLabel(input.goalDate)}` : ""}. ` +
+      "Este recorte é construção até a data de fim, sem polimento nem treino alvo da meta.",
+    );
+  }
+  if (!exactEnd && (plan.shortDeadline || months < recMonths)) {
     warnings.push(
       `⚠️ Prazo curto para a meta a partir da média atual (${formatKmBR(plan.baseWeeklyKm)} km/semana): ` +
       `a planilha de base de ${student.level} para ${formatDistanceKm(goalKm)} km leva ${recMonths} meses ` +
@@ -1081,33 +1149,49 @@ export function generateGoalPlan(input: {
     weeks: totalWeeks,
     status: "rascunho",
     source: "regras-yesplay",
-    title: `Preparação ${formatDistanceKm(goalKm)} km em ${months} ${months === 1 ? "mês" : "meses"}`,
-    startsOn: monday,
+    title: exactEnd
+      ? `Treinos de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}`
+      : `Preparação ${formatDistanceKm(goalKm)} km em ${months} ${months === 1 ? "mês" : "meses"}`,
+    startsOn: exactEnd ? exactStart : monday,
+    ...(exactEnd ? { endsOn: exactEnd } : {}),
     goalKm,
     goalMonths: months,
     goalFocus: focus,
     goalDate: input.goalDate || undefined,
     adjustedZones: zoneAdjustment.changed ? zoneAdjustment.zones : undefined,
     zoneAdjustmentLabel: zoneAdjustment.label,
-    weekPlans: plan.weeks.map(({ week, phase, startsOn, endsOn, volumeKm }) =>
-      ({ week, phase, startsOn, endsOn, volumeKm })),
+    weekPlans: plan.weeks
+      .filter((weekPlan) => !exactEnd || periodWorkouts.some((workout) => workout.week === weekPlan.week))
+      .map(({ week, phase, startsOn, endsOn, volumeKm }) =>
+        ({ week, phase, startsOn, endsOn, volumeKm })),
     summary:
+      (exactEnd
+        ? `Planilha de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}: ${periodWorkouts.length} treino${periodWorkouts.length === 1 ? "" : "s"}. `
+        : "") +
       `${analysis.summaryLine} ` +
       (distanceFocus
         ? "Foco: evoluir na distância, não no pace — a progressão do longo e do volume manda, " +
           "o treino forte fica controlado em Z2/Z3, sem intervalado pesado, e o ritmo é o que a aluna já corre. "
         : "Foco: melhorar o pace, com treino de qualidade nas zonas. ") +
-      (input.goalDate
+      (input.goalDate && !exactEnd
         ? `Data da meta: ${formatGoalDateLabel(input.goalDate)} — a data manda no prazo ` +
           `(~${months} ${months === 1 ? "mês" : "meses"}, ${totalWeeks} semanas de preparação). `
-        : "") +
+        : input.goalDate && exactEnd
+          ? `Data da meta: ${formatGoalDateLabel(input.goalDate)}; a data de fim manda no período desta planilha. `
+          : "") +
       `${zoneAdjustment.label} ` +
-      `Meta de ${formatDistanceKm(goalKm)} km em ${months} ${months === 1 ? "mês" : "meses"} ` +
-      `(${totalWeeks} semanas, de ${formatRaceDate(monday)} a ${formatRaceDate(endISO)}), ` +
-      `modelo de ${student.frequency} dias/semana. Fases: ${phasesLine}. ` +
-      `Volume sobe de ${formatKmBR(plan.baseWeeklyKm)} km/semana até o pico de ${formatKmBR(plan.peakWeeklyKm)} km/semana, ` +
-      `com semana regenerativa a cada 4ª semana (volume cai ~35%) e polimento no fim; longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km ` +
-      `e treino alvo de ${formatDistanceKm(goalKm)} km na última semana. ` +
+      (exactEnd
+        ? `Meta de ${formatDistanceKm(goalKm)} km; esta planilha cobre ${totalWeeks} semana${totalWeeks === 1 ? "" : "s"} ` +
+          `(de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}), modelo de ${student.frequency} dias/semana. Fases: ${phasesLine}. ` +
+          `Volume de ${formatKmBR(plan.baseWeeklyKm)} km/semana até ${formatKmBR(plan.peakWeeklyKm)} km/semana neste recorte` +
+          `${noTaper ? ", sem polimento nem treino alvo forçado no fim do recorte" : ", com polimento e treino alvo da meta no fim"}; ` +
+          `longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km. `
+        : `Meta de ${formatDistanceKm(goalKm)} km em ${months} ${months === 1 ? "mês" : "meses"} ` +
+          `(${totalWeeks} semanas, de ${formatRaceDate(monday)} a ${formatRaceDate(endISO)}), ` +
+          `modelo de ${student.frequency} dias/semana. Fases: ${phasesLine}. ` +
+          `Volume sobe de ${formatKmBR(plan.baseWeeklyKm)} km/semana até o pico de ${formatKmBR(plan.peakWeeklyKm)} km/semana, ` +
+          `com semana regenerativa a cada 4ª semana (volume cai ~35%) e polimento no fim; longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km ` +
+          `e treino alvo de ${formatDistanceKm(goalKm)} km na última semana. `) +
       `Volume total planejado de aproximadamente ${formatKmBR(totalKm)} km. ` +
       `Montado para nível ${student.level} com meta de ${formatDistanceKm(goalKm)} km` +
       `${neverRan ? `; nunca correu → começa corre/caminha em minutos/metros, sessão mais longa inicial de ${formatKmBR(plan.initialLongKm)} km` : currentKm ? `; hoje corre até ${formatKmBR(currentKm)} km → longo inicial de ${formatKmBR(plan.initialLongKm)} km` : student.level === "iniciante" ? `; sem distância atual informada, longo inicial conservador de ${formatKmBR(plan.initialLongKm)} km` : ""}: ` +
@@ -1123,7 +1207,7 @@ export function generateGoalPlan(input: {
       "e flexibilidade (3 séries de 30 segundos) 2x por semana, fora dos dias de corrida do modelo. " +
       "O aluno continua vendo só os treinos da semana atual em Minha semana." +
       warning,
-    workouts,
+    workouts: periodWorkouts,
   };
 }
 
