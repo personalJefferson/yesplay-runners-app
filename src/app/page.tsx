@@ -134,6 +134,13 @@ import {
   visitorLoginDecision,
   type VisitorInvite,
 } from "@/lib/visitor";
+import {
+  isIOSDevice,
+  pushButtonState,
+  pushViewFromUrl,
+  vapidPublicKeyToBytes,
+  type PushButtonState,
+} from "@/lib/push";
 
 type Role = "coach" | "student" | "blocked" | "visitor" | null;
 type View = "painel" | "alunos" | "gerador" | "treinos" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento";
@@ -619,6 +626,10 @@ export default function Home() {
   const [currentStudentId, setCurrentStudentId] = useState(configured ? "" : demoStudents[0].id);
   const [draft, setDraft] = useState<CycleDraft | null>(null);
   const [pdfImport, setPdfImport] = useState<(PdfImportResult & { fileName: string }) | null>(null);
+  const [pushState, setPushState] = useState<PushButtonState>("sem-suporte");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushConfigMessage, setPushConfigMessage] = useState("");
+  const [pendingPushView, setPendingPushView] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -889,6 +900,10 @@ export default function Home() {
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }
+    // Toque no aviso push com o app fechado abre /?view=...; a tela
+    // certa é aplicada depois do login, conforme o papel de quem entra.
+    const pushView = pushViewFromUrl(window.location.search);
+    if (pushView) setPendingPushView(pushView);
     if (!configured) {
       try {
         const saved = window.localStorage.getItem("yesplay-demo-v1");
@@ -936,6 +951,193 @@ export default function Home() {
       ? { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` }
       : { "Content-Type": "application/json" };
   }
+
+  // ---- Notificações push no celular (como WhatsApp) ----
+  // Cada aparelho ativa uma vez no botão. O disparo é do servidor, que
+  // confere o evento no banco; aqui só avisamos que ele aconteceu.
+  // Falha de push nunca trava feedback, mensagem ou edição já salvos.
+  async function notifyPush(type: string, id?: string) {
+    if (!configured) return;
+    try {
+      await fetch("/api/push/dispatch", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ type, id }),
+      });
+    } catch {
+      // Aviso é best-effort: o evento já está salvo no app.
+    }
+  }
+
+  function pushEnvironment() {
+    const supported =
+      "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      Boolean((navigator as { standalone?: boolean }).standalone);
+    return {
+      supported,
+      permission: supported ? Notification.permission : "default",
+      isIOS: isIOSDevice(navigator.userAgent, navigator.maxTouchPoints),
+      standalone,
+    };
+  }
+
+  async function refreshPushState() {
+    if (!configured) return;
+    const env = pushEnvironment();
+    let hasSubscription = false;
+    if (env.supported && env.permission === "granted") {
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = await registration.pushManager.getSubscription();
+        if (subscription) {
+          hasSubscription = true;
+          // Permissão já concedida: sincroniza a assinatura ao entrar,
+          // para trocar de aparelho/login não deixar aviso órfão.
+          await fetch("/api/push/subscribe", {
+            method: "POST",
+            headers: await authHeaders(),
+            body: JSON.stringify({ subscription: subscription.toJSON() }),
+          }).catch(() => undefined);
+        }
+      } catch {
+        // Sem assinatura legível, o botão de ativar resolve.
+      }
+    }
+    setPushState(pushButtonState({ ...env, subscribed: hasSubscription }));
+    if (role === "coach") {
+      // Só o treinador vê o motivo técnico se o envio não estiver
+      // configurado (SQL ou segredo na Cloudflare); aluno não vê erro cru.
+      try {
+        const response = await fetch("/api/push/config", { headers: await authHeaders() });
+        const data = await response.json().catch(() => ({}));
+        setPushConfigMessage(response.ok ? "" : data.message || "");
+      } catch {
+        setPushConfigMessage("");
+      }
+    }
+  }
+
+  async function enablePush() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setError("");
+    try {
+      const env = pushEnvironment();
+      if (!env.supported) {
+        setPushState(pushButtonState({ ...env, subscribed: false }));
+        return;
+      }
+      // Permissão só depois do toque no botão, nunca ao abrir o app.
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setPushState("negado");
+        return;
+      }
+      const configResponse = await fetch("/api/push/config", { headers: await authHeaders() });
+      const config = await configResponse.json().catch(() => ({}));
+      if (!configResponse.ok || !config.publicKey) {
+        setPushConfigMessage(
+          role === "coach"
+            ? config.message || "Notificações ainda não configuradas no servidor."
+            : "As notificações ainda estão sendo ativadas pelo treinador. Tente de novo mais tarde; os avisos continuam dentro do app.",
+        );
+        setPushState("ativar");
+        return;
+      }
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: vapidPublicKeyToBytes(config.publicKey) as BufferSource,
+      });
+      const saveResponse = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ subscription: subscription.toJSON() }),
+      });
+      const saved = await saveResponse.json().catch(() => ({}));
+      if (!saveResponse.ok) {
+        setPushConfigMessage(
+          role === "coach"
+            ? saved.message || "Não consegui ativar as notificações neste aparelho."
+            : "Não consegui ativar as notificações neste aparelho. Tente de novo; os avisos continuam dentro do app.",
+        );
+        setPushState("ativar");
+        return;
+      }
+      setPushConfigMessage("");
+      setPushState("ativado");
+      setNotice(
+        role === "coach"
+          ? "🔔 Notificações ativadas neste aparelho. Feedback de aluno, mensagem, já paguei e novo aluno vão avisar na tela do celular, mesmo com o app fechado."
+          : "🔔 Notificações ativadas neste aparelho. Recado do treinador e treino atualizado vão avisar na tela do celular, mesmo com o app fechado.",
+      );
+    } catch {
+      setPushConfigMessage("Não consegui ativar as notificações neste aparelho. Confira se o app está aberto pelo atalho da tela inicial e tente de novo.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function disablePush() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      if (subscription) {
+        await fetch("/api/push/subscribe", {
+          method: "DELETE",
+          headers: await authHeaders(),
+          body: JSON.stringify({ endpoint: subscription.endpoint }),
+        }).catch(() => undefined);
+        await subscription.unsubscribe().catch(() => undefined);
+      }
+      setPushState("ativar");
+      setNotice("Notificações desativadas neste aparelho. Os avisos continuam dentro do app.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  // Ao entrar (treinador/aluno), confere o estado do botão e sincroniza
+  // a assinatura se a permissão já estiver concedida neste aparelho.
+  useEffect(() => {
+    if (configured && (role === "coach" || role === "student" || role === "blocked")) {
+      void refreshPushState();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role]);
+
+  // Toque no aviso com o app já aberto: o service worker pede a tela.
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; view?: string } | null;
+      if (data?.type === "yesplay-open-view" && data.view) setPendingPushView(data.view);
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
+
+  // Aplica a tela do aviso depois do login, só se o papel pode abrir.
+  useEffect(() => {
+    if (!pendingPushView || !role) return;
+    const allowed: Record<string, View[]> = {
+      coach: ["painel", "alertas", "mensagens"],
+      student: ["semana", "mensagens", "pagamento"],
+      blocked: ["mensagens", "pagamento"],
+      visitor: [],
+    };
+    if (allowed[role]?.includes(pendingPushView as View)) {
+      setView(pendingPushView as View);
+    }
+    setPendingPushView("");
+    if (window.location.search.includes("view=")) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, [pendingPushView, role]);
 
   async function loadMessages() {
     if (!configured) return;
@@ -1054,6 +1256,8 @@ export default function Home() {
           id: data.id, studentId: data.student_id, senderRole: data.sender_role,
           body: data.body, createdAt: data.created_at, readAt: data.read_at,
         }]);
+        // Aviso na tela do celular de quem recebe, mesmo com o app fechado.
+        void notifyPush("mensagem", data.id);
       }
       setMessageDraft("");
       setMessagesLoadError("");
@@ -1416,8 +1620,8 @@ export default function Home() {
     }
   }
 
-  // Atualiza mensagens a cada 30 segundos com o app aberto (sem push por
-  // enquanto: a notificação é o contador/alerta dentro do app).
+  // Atualiza mensagens a cada 30 segundos com o app aberto. Com o app
+  // fechado, quem avisa é o push na tela do celular (botão 🔔).
   useEffect(() => {
     if (!configured || !role || role === "visitor") return;
     // Mesmo se a tabela ainda não existia na última tentativa, continua
@@ -1523,6 +1727,7 @@ export default function Home() {
         setRole("blocked");
         setView("pagamento");
         await loadStudentsFromSupabase(data.user.id);
+        void notifyPush("novo-aluno");
       } else if (profile.role === "coach") {
         setRole("coach");
         setView("painel");
@@ -1531,6 +1736,7 @@ export default function Home() {
         setRole("student");
         setView("semana");
         await loadStudentsFromSupabase(data.user.id);
+        void notifyPush("novo-aluno");
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : (caught as {message?: string})?.message || "Erro ao entrar.");
@@ -1764,6 +1970,8 @@ export default function Home() {
           Z3: { pace: "—", use: "Moderado" }, Z4: { pace: "—", use: "Limiar" }, Z5: { pace: "—", use: "Velocidade" },
         },
         targets: Array.isArray(row.targets) ? row.targets : [],
+        // Adesão/ranking só com treino que já chegou na data (ou já
+        // registrado): o futuro do mês publicado não derruba o percentual.
         ...adherenceCounts(own, todayInSaoPaulo()),
         streak: (() => {
           let streak = 0;
@@ -2580,6 +2788,8 @@ export default function Home() {
               id: data.id, studentId: data.student_id, senderRole: data.sender_role,
               body: data.body, createdAt: data.created_at, readAt: data.read_at,
             }]);
+            // Push de treino atualizado: toque abre Minha semana.
+            void notifyPush("treino-atualizado", data.id);
             studentNotified = true;
           } catch {
             notifyFailed = true;
@@ -2682,6 +2892,8 @@ export default function Home() {
           urgent: Boolean(feedback.pain),
         });
       }
+      // Push para o treinador só no feedback novo, sem dor/comentário.
+      if (!isFeedbackUpdate) void notifyPush("feedback", workout.id);
     }
     setWorkouts((current) => current.map((item) => item.id === workout.id ? {
       ...item, status: feedback.status, actualKm: Number(feedback.actualKm.replace(",", ".")) || undefined,
@@ -2864,16 +3076,17 @@ export default function Home() {
         if (studentError || !studentRow?.coach_id) {
           throw new Error("Não consegui avisar o treinador agora. Chame ele no WhatsApp e envie o comprovante.");
         }
-        const { error: notificationError } = await supabase!.from("coach_notifications").insert({
+        const { data: paymentNotice, error: notificationError } = await supabase!.from("coach_notifications").insert({
           coach_id: studentRow.coach_id,
           student_id: student.id,
           kind: "pagamento",
           message,
           urgent: Boolean(student.manualBlock) || student.paymentStatus === "bloqueado",
-        });
+        }).select("id").single();
         if (notificationError) {
           throw new Error("Não consegui avisar o treinador agora. Chame ele no WhatsApp e envie o comprovante.");
         }
+        if (paymentNotice?.id) void notifyPush("pagamento", paymentNotice.id);
       } else {
         setAlerts((current) => [{
           id: `pagamento-${Date.now()}`, studentId: student.id, studentName: student.name, kind: "pagamento" as const,
@@ -3147,6 +3360,63 @@ export default function Home() {
               setRole(null); setVisitorBlocked(false); setVisitorInvites([]); setVisitorLink(""); setNotice(""); setError("");
             }}>Sair</button>
           </nav>
+
+          {configured && (role === "coach" || role === "student" || role === "blocked") && (
+            <div className="notice" role="status" style={{ marginTop: 14 }}>
+              {pushState === "ativado" ? (
+                <>
+                  <strong>🔔 Notificações ativadas neste aparelho.</strong>{" "}
+                  {role === "coach"
+                    ? "Feedback de aluno, mensagem, já paguei e novo aluno avisam na tela do celular, mesmo com o app fechado."
+                    : "Recado do treinador e treino atualizado avisam na tela do celular, mesmo com o app fechado."}
+                  {" "}
+                  <button type="button" className="btn small" disabled={pushBusy} onClick={() => void disablePush()}>
+                    {pushBusy ? "Aguarde..." : "Desativar neste aparelho"}
+                  </button>
+                </>
+              ) : pushState === "ios-instalar" ? (
+                <>
+                  <strong>🔔 Para receber avisos no iPhone:</strong> toque em Compartilhar no Safari,
+                  escolha <strong>Adicionar à Tela de Início</strong>, abra o app pelo ícone novo e
+                  toque em ativar notificações por lá. Sem o atalho, o iPhone não entrega o aviso
+                  com o app fechado.
+                </>
+              ) : pushState === "negado" ? (
+                <>
+                  <strong>🔔 Notificações bloqueadas neste aparelho.</strong> Para liberar, abra as
+                  configurações do navegador/app, procure Notificações para este site/app e permita.
+                  Depois volte aqui e toque em ativar. Enquanto isso, os avisos continuam dentro do app.
+                  {" "}
+                  <button type="button" className="btn small blue" disabled={pushBusy} onClick={() => void enablePush()}>
+                    Tentar ativar de novo
+                  </button>
+                </>
+              ) : pushState === "sem-suporte" ? (
+                <>
+                  <strong>🔔 Este navegador não entrega avisos com o app fechado.</strong>{" "}
+                  {role === "coach"
+                    ? "Abra o app pelo atalho da tela inicial no celular (Android/Chrome ou iPhone pelo ícone) e ative por lá. Os avisos continuam em Alertas."
+                    : "Abra o app pelo atalho da tela inicial no celular e ative por lá. Os avisos continuam dentro do app."}
+                </>
+              ) : (
+                <>
+                  <strong>🔔 Avisos na tela do celular, como WhatsApp</strong> — mesmo sem estar mexendo no app.{" "}
+                  {role === "coach"
+                    ? "Feedback de aluno, mensagem, já paguei e novo aluno."
+                    : "Recado do treinador e treino atualizado."}
+                  {" "}
+                  <button type="button" className="btn primary small" disabled={pushBusy} onClick={() => void enablePush()}>
+                    {pushBusy ? "Ativando..." : "🔔 Ativar notificações no celular"}
+                  </button>
+                </>
+              )}
+              {pushConfigMessage && (
+                <p style={{ marginTop: 8 }}>
+                  <strong>Atenção:</strong> {pushConfigMessage}
+                </p>
+              )}
+            </div>
+          )}
 
           {view === "painel" && role === "coach" && (
             <section className="grid" aria-labelledby="titulo-painel">
