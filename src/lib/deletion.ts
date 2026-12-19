@@ -1,5 +1,5 @@
-// Exclusão de aluno e de alerta/feedback: lógica pura (confirmação pelo
-// nome, remoção do estado local e detecção da função ainda não criada).
+// Exclusão de aluno e de alerta/feedback: lógica pura (confirmações,
+// remoção do estado local e detecção da função ainda não criada).
 // A exclusão de verdade acontece no banco, na função delete_student
 // (migration 0012), que só o treinador pode executar.
 
@@ -14,9 +14,9 @@ export function normalizePersonName(value: string): string {
 }
 
 /**
- * Confirmação forte da exclusão: o treinador digita o nome do aluno.
- * Aceita diferença de acento, maiúscula e espaços a mais, para não
- * travar no celular, mas exige o nome inteiro.
+ * Confirmação forte de Excluir todos os treinos: o treinador digita o
+ * nome do aluno. Aceita diferença de acento, maiúscula e espaços a
+ * mais, para não travar no celular, mas exige o nome inteiro.
  */
 export function deleteConfirmationMatches(typed: string, studentName: string): boolean {
   const expected = normalizePersonName(studentName);
@@ -246,4 +246,15 @@ export function isDeleteActivePlanFunctionMissing(
   error: { code?: string; message?: string } | null | undefined,
 ): boolean {
   return isRpcFunctionMissing(error, "delete_student_active_plan");
+}
+
+/**
+ * Confirmação de Excluir aluno (pedido de Jefferson em 2026-12-19):
+ * em vez do nome inteiro, que é muito grande, ele digita a senha de
+ * confirmação combinada. É só trava contra toque acidental dentro da
+ * conta do treinador; quem pode excluir continua sendo só o treinador
+ * dono, na função do banco. Aceita maiúsculas e espaços nas pontas.
+ */
+export function studentDeletePasswordMatches(typed: string): boolean {
+  return String(typed ?? "").trim().toLowerCase() === "yesplay";
 }

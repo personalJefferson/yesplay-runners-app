@@ -53,6 +53,7 @@ import {
   activePlanSummary,
   alertDeletionTarget,
   deleteConfirmationMatches,
+  studentDeletePasswordMatches,
   isDeleteStudentFunctionMissing,
   isDeleteActivePlanFunctionMissing,
   isDeleteStudentWorkoutsFunctionMissing,
@@ -680,7 +681,7 @@ export default function Home() {
   });
   const [workoutEditBusy, setWorkoutEditBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
-  const [deleteConfirmName, setDeleteConfirmName] = useState("");
+  const [deleteConfirmPassword, setDeleteConfirmPassword] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteWorkoutsOpen, setDeleteWorkoutsOpen] = useState(false);
   const [deleteWorkoutsConfirmName, setDeleteWorkoutsConfirmName] = useState("");
@@ -1410,16 +1411,16 @@ export default function Home() {
     }
   }
 
-  // Excluir aluno: abre a confirmação forte (digitar o nome inteiro) no
+  // Excluir aluno: abre a confirmação com senha no
   // topo da lista, para não apagar ninguém com um toque acidental.
   function askDeleteStudent(student: Student) {
     setDeleteTarget(student);
-    setDeleteConfirmName("");
+    setDeleteConfirmPassword("");
     setError("");
     requestAnimationFrame(() => {
       window.setTimeout(() => {
         document.getElementById("excluir-aluno")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        document.getElementById("excluir-aluno-nome")?.focus({ preventScroll: true });
+        document.getElementById("excluir-aluno-senha")?.focus({ preventScroll: true });
       }, 60);
     });
   }
@@ -1427,8 +1428,8 @@ export default function Home() {
   async function deleteStudent() {
     const student = deleteTarget;
     if (!student || deleteBusy) return;
-    if (!deleteConfirmationMatches(deleteConfirmName, student.name)) {
-      setError(`Para excluir, digite o nome inteiro do aluno: ${student.name}.`);
+    if (!studentDeletePasswordMatches(deleteConfirmPassword)) {
+      setError("Senha incorreta. Para excluir o aluno, digite a senha de confirmação.");
       return;
     }
     setDeleteBusy(true);
@@ -1464,7 +1465,7 @@ export default function Home() {
       if (editingId === student.id) setEditingId(null);
       if (selectedStudentId === student.id) { setDraft(null); setPdfImport(null); }
       setDeleteTarget(null);
-      setDeleteConfirmName("");
+      setDeleteConfirmPassword("");
       setNotice(`Aluno ${student.name} excluído, com treinos, feedback, mensagens, provas, pagamentos, convites e alertas.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não consegui excluir o aluno.");
@@ -3750,24 +3751,25 @@ export default function Home() {
                       desse aluno. <strong>Não tem volta.</strong> Ele perde o acesso ao app
                       e só volta com um convite novo.
                     </p>
-                    <label className="form">Para confirmar, digite o nome inteiro do aluno
+                    <label className="form">Digite a senha para confirmar
                       <input
-                        id="excluir-aluno-nome"
-                        placeholder={deleteTarget.name}
-                        value={deleteConfirmName}
-                        onChange={(e) => setDeleteConfirmName(e.target.value)}
+                        id="excluir-aluno-senha"
+                        type="password"
+                        placeholder="Senha de confirmação"
+                        value={deleteConfirmPassword}
+                        onChange={(e) => setDeleteConfirmPassword(e.target.value)}
                         autoComplete="off"
                       />
                     </label>
                     <div className="actions" style={{ marginTop: 10 }}>
                       <button
                         className="btn danger"
-                        disabled={deleteBusy || !deleteConfirmationMatches(deleteConfirmName, deleteTarget.name)}
+                        disabled={deleteBusy || !studentDeletePasswordMatches(deleteConfirmPassword)}
                         onClick={() => void deleteStudent()}
                       >
                         {deleteBusy ? "Excluindo..." : "Excluir para sempre"}
                       </button>
-                      <button className="btn" disabled={deleteBusy} onClick={() => { setDeleteTarget(null); setDeleteConfirmName(""); }}>
+                      <button className="btn" disabled={deleteBusy} onClick={() => { setDeleteTarget(null); setDeleteConfirmPassword(""); }}>
                         Cancelar, não excluir
                       </button>
                     </div>

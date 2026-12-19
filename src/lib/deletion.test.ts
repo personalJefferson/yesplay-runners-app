@@ -12,6 +12,7 @@ import {
   isDeleteActivePlanFunctionMissing,
   isDeleteStudentWorkoutsFunctionMissing,
   normalizePersonName,
+  studentDeletePasswordMatches,
   withoutStudent,
   withoutStudentAlerts,
   withoutActivePlan,
@@ -34,6 +35,22 @@ describe("confirmação de exclusão pelo nome", () => {
 
   it("normaliza nome para comparação", () => {
     expect(normalizePersonName("  João   D'Ávila ")).toBe("joao d'avila");
+  });
+});
+
+describe("confirmação de excluir aluno pela senha", () => {
+  it("libera só com a senha combinada, aceitando caixa e espaços nas pontas", () => {
+    expect(studentDeletePasswordMatches("yesplay")).toBe(true);
+    expect(studentDeletePasswordMatches("  YESPLAY ")).toBe(true);
+    expect(studentDeletePasswordMatches("YesPlay")).toBe(true);
+  });
+
+  it("recusa senha errada, vazia ou o nome do aluno", () => {
+    expect(studentDeletePasswordMatches("yespla")).toBe(false);
+    expect(studentDeletePasswordMatches("yesplay1")).toBe(false);
+    expect(studentDeletePasswordMatches("")).toBe(false);
+    expect(studentDeletePasswordMatches("   ")).toBe(false);
+    expect(studentDeletePasswordMatches("Ana Paula Becker")).toBe(false);
   });
 });
 
