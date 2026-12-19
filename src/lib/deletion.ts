@@ -13,16 +13,6 @@ export function normalizePersonName(value: string): string {
     .trim();
 }
 
-/**
- * Confirmação forte de Excluir todos os treinos: o treinador digita o
- * nome do aluno. Aceita diferença de acento, maiúscula e espaços a
- * mais, para não travar no celular, mas exige o nome inteiro.
- */
-export function deleteConfirmationMatches(typed: string, studentName: string): boolean {
-  const expected = normalizePersonName(studentName);
-  return expected.length > 0 && normalizePersonName(typed) === expected;
-}
-
 /** Remove de uma lista tudo que pertence ao aluno excluído. */
 export function withoutStudent<T extends { studentId: string }>(items: T[], studentId: string): T[] {
   return items.filter((item) => item.studentId !== studentId);
@@ -249,12 +239,13 @@ export function isDeleteActivePlanFunctionMissing(
 }
 
 /**
- * Confirmação de Excluir aluno (pedido de Jefferson em 2026-12-19):
- * em vez do nome inteiro, que é muito grande, ele digita a senha de
- * confirmação combinada. É só trava contra toque acidental dentro da
- * conta do treinador; quem pode excluir continua sendo só o treinador
- * dono, na função do banco. Aceita maiúsculas e espaços nas pontas.
+ * Confirmação de Excluir aluno e de Excluir todos os treinos (pedidos
+ * de Jefferson em 2026-12-19): em vez do nome inteiro do aluno, que é
+ * muito grande, ele digita a senha de confirmação combinada, a mesma
+ * nos dois. É só trava contra toque acidental dentro da conta do
+ * treinador; quem pode excluir continua sendo só o treinador dono, na
+ * função do banco. Aceita maiúsculas e espaços nas pontas.
  */
-export function studentDeletePasswordMatches(typed: string): boolean {
+export function deletePasswordMatches(typed: string): boolean {
   return String(typed ?? "").trim().toLowerCase() === "yesplay";
 }

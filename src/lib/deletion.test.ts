@@ -7,50 +7,36 @@ import {
   activePlanSummary,
   activePlanWorkouts,
   alertDeletionTarget,
-  deleteConfirmationMatches,
   isDeleteStudentFunctionMissing,
   isDeleteActivePlanFunctionMissing,
   isDeleteStudentWorkoutsFunctionMissing,
   normalizePersonName,
-  studentDeletePasswordMatches,
+  deletePasswordMatches,
   withoutStudent,
   withoutStudentAlerts,
   withoutActivePlan,
   withoutStudentWorkoutAlerts,
 } from "./deletion";
 
-describe("confirmação de exclusão pelo nome", () => {
-  it("aceita o nome inteiro, ignorando acento, caixa e espaços", () => {
-    expect(deleteConfirmationMatches("Ana Paula Becker", "Ana Paula Becker")).toBe(true);
-    expect(deleteConfirmationMatches("  ana   paula becker ", "Ana Paula Becker")).toBe(true);
-    expect(deleteConfirmationMatches("joao duarte", "João Duarte")).toBe(true);
-  });
-
-  it("recusa nome parcial, diferente ou vazio", () => {
-    expect(deleteConfirmationMatches("Ana Paula", "Ana Paula Becker")).toBe(false);
-    expect(deleteConfirmationMatches("Ana Paula Beckerr", "Ana Paula Becker")).toBe(false);
-    expect(deleteConfirmationMatches("", "Ana Paula Becker")).toBe(false);
-    expect(deleteConfirmationMatches("Ana Paula Becker", "")).toBe(false);
-  });
-
+describe("normalização de nome", () => {
   it("normaliza nome para comparação", () => {
     expect(normalizePersonName("  João   D'Ávila ")).toBe("joao d'avila");
   });
 });
 
-describe("confirmação de excluir aluno pela senha", () => {
+describe("confirmação de excluir aluno e todos os treinos pela senha", () => {
   it("libera só com a senha combinada, aceitando caixa e espaços nas pontas", () => {
-    expect(studentDeletePasswordMatches("yesplay")).toBe(true);
-    expect(studentDeletePasswordMatches("  YESPLAY ")).toBe(true);
-    expect(studentDeletePasswordMatches("YesPlay")).toBe(true);
+    expect(deletePasswordMatches("yesplay")).toBe(true);
+    expect(deletePasswordMatches("  YESPLAY ")).toBe(true);
+    expect(deletePasswordMatches("YesPlay")).toBe(true);
   });
 
   it("recusa senha errada, vazia ou o nome do aluno", () => {
-    expect(studentDeletePasswordMatches("yespla")).toBe(false);
-    expect(studentDeletePasswordMatches("yesplay1")).toBe(false);
-    expect(studentDeletePasswordMatches("")).toBe(false);
-    expect(studentDeletePasswordMatches("   ")).toBe(false);
-    expect(studentDeletePasswordMatches("Ana Paula Becker")).toBe(false);
+    expect(deletePasswordMatches("yespla")).toBe(false);
+    expect(deletePasswordMatches("yesplay1")).toBe(false);
+    expect(deletePasswordMatches("")).toBe(false);
+    expect(deletePasswordMatches("   ")).toBe(false);
+    expect(deletePasswordMatches("Ana Paula Becker")).toBe(false);
   });
 });
 

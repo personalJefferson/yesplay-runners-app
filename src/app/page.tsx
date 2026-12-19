@@ -52,8 +52,7 @@ import {
   activePlanDeletionConfirmation,
   activePlanSummary,
   alertDeletionTarget,
-  deleteConfirmationMatches,
-  studentDeletePasswordMatches,
+  deletePasswordMatches,
   isDeleteStudentFunctionMissing,
   isDeleteActivePlanFunctionMissing,
   isDeleteStudentWorkoutsFunctionMissing,
@@ -684,7 +683,7 @@ export default function Home() {
   const [deleteConfirmPassword, setDeleteConfirmPassword] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteWorkoutsOpen, setDeleteWorkoutsOpen] = useState(false);
-  const [deleteWorkoutsConfirmName, setDeleteWorkoutsConfirmName] = useState("");
+  const [deleteWorkoutsConfirmPassword, setDeleteWorkoutsConfirmPassword] = useState("");
   const [deleteWorkoutsBusy, setDeleteWorkoutsBusy] = useState(false);
   // Excluir só a planilha ativa (hoje em diante, pendente e sem feedback),
   // mantendo feitos/feedback/evolução/ranking, para pôr outra planilha.
@@ -1428,7 +1427,7 @@ export default function Home() {
   async function deleteStudent() {
     const student = deleteTarget;
     if (!student || deleteBusy) return;
-    if (!studentDeletePasswordMatches(deleteConfirmPassword)) {
+    if (!deletePasswordMatches(deleteConfirmPassword)) {
       setError("Senha incorreta. Para excluir o aluno, digite a senha de confirmação.");
       return;
     }
@@ -1514,15 +1513,15 @@ export default function Home() {
   }
 
   // Excluir todos os treinos de um aluno mantendo o cadastro: abre a
-  // confirmação forte (digitar o nome inteiro) em Treinos do aluno.
+  // confirmação com a senha, igual ao Excluir aluno, em Treinos do aluno.
   function askDeleteStudentWorkouts() {
     setDeleteWorkoutsOpen(true);
-    setDeleteWorkoutsConfirmName("");
+    setDeleteWorkoutsConfirmPassword("");
     setError("");
     requestAnimationFrame(() => {
       window.setTimeout(() => {
         document.getElementById("excluir-treinos-aluno")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        document.getElementById("excluir-treinos-aluno-nome")?.focus({ preventScroll: true });
+        document.getElementById("excluir-treinos-aluno-senha")?.focus({ preventScroll: true });
       }, 60);
     });
   }
@@ -1530,8 +1529,8 @@ export default function Home() {
   async function deleteStudentWorkouts() {
     const student = selectedStudent;
     if (!student || deleteWorkoutsBusy) return;
-    if (!deleteConfirmationMatches(deleteWorkoutsConfirmName, student.name)) {
-      setError(`Para excluir os treinos, digite o nome inteiro do aluno: ${student.name}.`);
+    if (!deletePasswordMatches(deleteWorkoutsConfirmPassword)) {
+      setError("Para excluir os treinos, digite a senha de confirmação.");
       return;
     }
     setDeleteWorkoutsBusy(true);
@@ -1561,7 +1560,7 @@ export default function Home() {
       setEditingWorkoutId(null);
       setWorkoutFilter("todos");
       setDeleteWorkoutsOpen(false);
-      setDeleteWorkoutsConfirmName("");
+      setDeleteWorkoutsConfirmPassword("");
       setNotice(`Treinos de ${student.name} excluídos (${workoutIds.length} treino${workoutIds.length === 1 ? "" : "s"}). O cadastro continua: crie os novos em Criação de treinos.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não consegui excluir os treinos.");
@@ -3764,7 +3763,7 @@ export default function Home() {
                     <div className="actions" style={{ marginTop: 10 }}>
                       <button
                         className="btn danger"
-                        disabled={deleteBusy || !studentDeletePasswordMatches(deleteConfirmPassword)}
+                        disabled={deleteBusy || !deletePasswordMatches(deleteConfirmPassword)}
                         onClick={() => void deleteStudent()}
                       >
                         {deleteBusy ? "Excluindo..." : "Excluir para sempre"}
@@ -4322,7 +4321,7 @@ export default function Home() {
                 </p>
                 {students.length ? (
                   <label className="form">Aluno
-                    <select value={selectedStudent?.id || ""} onChange={(e) => { setSelectedStudentId(e.target.value); setEditingWorkoutId(null); setDeleteWorkoutsOpen(false); setDeleteWorkoutsConfirmName(""); setDeleteActivePlanOpen(false); setDeleteActivePlanDone(null); }}>
+                    <select value={selectedStudent?.id || ""} onChange={(e) => { setSelectedStudentId(e.target.value); setEditingWorkoutId(null); setDeleteWorkoutsOpen(false); setDeleteWorkoutsConfirmPassword(""); setDeleteActivePlanOpen(false); setDeleteActivePlanDone(null); }}>
                       {students.map((student) => (
                         <option key={student.id} value={student.id}>{student.name}</option>
                       ))}
@@ -4374,24 +4373,25 @@ export default function Home() {
                       provas, pagamentos, convite e conta. Depois você cria os treinos
                       novos em <strong>Criação de treinos</strong>.
                     </p>
-                    <label className="form">Para confirmar, digite o nome inteiro do aluno
+                    <label className="form">Digite a senha para confirmar
                       <input
-                        id="excluir-treinos-aluno-nome"
-                        placeholder={selectedStudent.name}
-                        value={deleteWorkoutsConfirmName}
-                        onChange={(e) => setDeleteWorkoutsConfirmName(e.target.value)}
+                        id="excluir-treinos-aluno-senha"
+                        type="password"
+                        placeholder="Senha de confirmação"
+                        value={deleteWorkoutsConfirmPassword}
+                        onChange={(e) => setDeleteWorkoutsConfirmPassword(e.target.value)}
                         autoComplete="off"
                       />
                     </label>
                     <div className="actions" style={{ marginTop: 10 }}>
                       <button
                         className="btn danger"
-                        disabled={deleteWorkoutsBusy || !deleteConfirmationMatches(deleteWorkoutsConfirmName, selectedStudent.name)}
+                        disabled={deleteWorkoutsBusy || !deletePasswordMatches(deleteWorkoutsConfirmPassword)}
                         onClick={() => void deleteStudentWorkouts()}
                       >
                         {deleteWorkoutsBusy ? "Excluindo..." : "Excluir todos os treinos para sempre"}
                       </button>
-                      <button className="btn" disabled={deleteWorkoutsBusy} onClick={() => { setDeleteWorkoutsOpen(false); setDeleteWorkoutsConfirmName(""); }}>
+                      <button className="btn" disabled={deleteWorkoutsBusy} onClick={() => { setDeleteWorkoutsOpen(false); setDeleteWorkoutsConfirmPassword(""); }}>
                         Cancelar, não excluir
                       </button>
                     </div>
