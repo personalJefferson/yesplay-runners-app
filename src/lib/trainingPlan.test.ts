@@ -980,6 +980,92 @@ describe("pedido escrito na descrição da Criação de treinos (2026-12-18)", (
     expect(student.zones.Z5.pace).toBe("5'20–5'00");
   });
 
+  it("primeira planilha sem base anterior com desenho da semana (caso real 2026-12-20)", () => {
+    const texto = "crie novo treino sem base anterior voltado a melhorar pace sendo treino segunda leve ,terça forte, quarta regenerativos quinta folga sabado longo e domingo folga";
+    const parsed = parseCreationRequest(texto);
+    expect(parsed.recognized).toBe(true);
+    expect(parsed.noPreviousBase).toBe(true);
+    expect(parsed.useLastPlan).toBe(false);
+    expect(parsed.focus).toBe("pace");
+    expect(parsed.weekDesign).toEqual({
+      "Segunda": "leve", "Terça": "forte", "Quarta": "regenerativo",
+      "Quinta": "folga", "Sábado": "longo", "Domingo": "folga",
+    });
+    expect(parsed.hasUnrecognizedPart).toBe(false);
+    expect(parsed.understoodLabel).toBe(
+      "Entendi: primeira planilha sem base anterior · foco melhorar o pace · " +
+      "seg leve, ter forte, qua regenerativo, qui folga, sex folga, sáb longo, dom folga.",
+    );
+    // Variações com acento e outras palavras.
+    const variacao = parseCreationRequest(
+      "primeira planilha dela, foco no pace: segunda-feira leve, terça intervalado, quarta regenerativo, quinta descanso, sexta educativos, sábado longão, domingo folga",
+    );
+    expect(variacao.noPreviousBase).toBe(true);
+    expect(variacao.focus).toBe("pace");
+    expect(variacao.weekDesign?.["Terça"]).toBe("intervalado");
+    expect(variacao.weekDesign?.["Sexta"]).toBe("educativos");
+    expect(variacao.hasUnrecognizedPart).toBe(false);
+    expect(parseCreationRequest("sem planilha anterior, evoluir na distância, segunda ritmo e sábado longo").focus)
+      .toBe("distancia");
+  });
+
+  it("desenho da semana manda nos dias/tipos, com tetos de iniciante 5 km e zonas dela", () => {
+    const texto = "crie novo treino sem base anterior voltado a melhorar pace sendo treino segunda leve ,terça forte, quarta regenerativos quinta folga sabado longo e domingo folga";
+    const zones = {
+      Z1: { pace: "7'30–7'00", use: "Aquecimento" },
+      Z2: { pace: "7'00–6'30", use: "Base" },
+      Z3: { pace: "6'30–6'10", use: "Moderado" },
+      Z4: { pace: "6'10–5'50", use: "Limiar" },
+      Z5: { pace: "5'50–5'30", use: "Velocidade" },
+    };
+    // Cadastro importado em 3 dias e análise com base alta: nem o
+    // modelo antigo nem o mês anterior podem mandar na primeira planilha.
+    const student = { ...demoStudents[3], id: "aluna-nova", frequency: 3 as const, level: "iniciante" as const, zones };
+    const draft = generateGoalPlan({
+      student, goalKm: 5, months: 1, startsOn: "2026-12-21",
+      endsOn: planEndFromDuration("2026-12-21", 28),
+      currentKm: null, focus: "distancia", analysis: goodAnalysis(),
+      creationRequest: {
+        request: parseCreationRequest(texto),
+        lastPlan: lastPlanStats(lastPlanWorkouts("aluna-nova", [9, 8, 15]), "aluna-nova"),
+        progression: progressionFromEvolution(goodAnalysis(), student.level),
+        goalKmSource: "campo",
+      },
+    });
+    expect(draft.goalFocus).toBe("pace");
+    expect(draft.status).toBe("rascunho");
+    const week1 = draft.workouts.filter((w) => w.week === 1);
+    expect(week1.map((w) => w.weekday)).toEqual(["Segunda", "Terça", "Quarta", "Sábado"]);
+    expect(week1.map((w) => w.title)).toEqual([
+      "Rodagem leve", "Forte controlado", "Rodagem regenerativa", "Longo progressivo",
+    ]);
+    // Nenhuma semana tem treino em quinta, sexta ou domingo.
+    expect(draft.workouts.every((w) => ["Segunda", "Terça", "Quarta", "Sábado"].includes(w.weekday))).toBe(true);
+    // Longo inicial baixo e teto de iniciante meta 5 km em tudo.
+    expect(week1.find((w) => w.weekday === "Sábado")?.distanceKm).toBeLessThanOrEqual(3.5);
+    expect(Math.max(...draft.workouts.map((w) => w.distanceKm))).toBeLessThanOrEqual(8);
+    expect(draft.workouts.filter((w) => w.type === "longo").every((w) => w.distanceKm <= 8)).toBe(true);
+    // Forte em 4 blocos, controlado no começo, pace/velocidade das zonas dela.
+    const forte = week1.find((w) => w.weekday === "Terça")!;
+    expect(forte.description).toContain("Bloco 1 · Aquecimento");
+    expect(forte.description).toContain("Bloco 2 · Educativos");
+    expect(forte.description).toContain("Bloco 3 · Treino alvo");
+    expect(forte.description).toContain("Bloco 4 · Desaquecimento");
+    expect(forte.description).toContain("Z3/Z4 (");
+    expect(forte.description).not.toContain("Z5");
+    expect(week1.find((w) => w.weekday === "Segunda")?.description).toMatch(/km Z1\/Z2 \(/);
+    expect(week1.find((w) => w.weekday === "Quarta")?.description).toMatch(/km Z1 \(7'30–7'00\/km · /);
+    expect(draft.summary).toContain("primeira planilha sem base anterior");
+    expect(draft.summary).toContain("seg leve, ter forte, qua regenerativo, qui folga, sex folga, sáb longo, dom folga");
+    expect(draft.summary).not.toContain("base na planilha anterior");
+    expect(draft.summary).not.toContain("não foi reconhecida");
+    // Recorte de 28 dias sem data da meta: sem treino alvo forçado,
+    // o último sábado continua sendo o longo do desenho.
+    const last = draft.workouts.at(-1)!;
+    expect(last.weekday).toBe("Sábado");
+    expect(last.type).toBe("longo");
+  });
+
   it("sem descrição, o comportamento atual fica igual", () => {
     expect(parseCreationRequest("").recognized).toBe(false);
     const draft = generateGoalPlan({

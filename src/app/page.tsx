@@ -2740,8 +2740,8 @@ export default function Home() {
     if (hasCreationRequest) {
       if (!creationRequest.recognized || !selectedMonthAnalysis) {
         setError(
-          "Não reconheci duração, base na última planilha nem evolução na descrição. " +
-          "Escreva ex.: \"crie novo treino para 30 dias tirando base na última planilha, só melhorando conforme a evolução que ele teve\" — ou apague a descrição para gerar como antes.",
+          "Não reconheci duração, base, foco, dias da semana nem evolução na descrição. " +
+          "Escreva ex.: \"crie novo treino sem base anterior voltado a melhorar pace sendo treino segunda leve, terça forte, quarta regenerativo, quinta folga, sábado longo e domingo folga\" — ou apague a descrição para gerar como antes.",
         );
         return;
       }
@@ -2759,7 +2759,7 @@ export default function Home() {
         : selectedTargetRace?.distanceKm
           || (Number.isFinite(goalFromText) && goalFromText >= 3 ? goalFromText : null)
           || (currentKmValue && currentKmValue > 0 ? Math.max(3, currentKmValue) : null)
-          || (selectedLastPlan ? Math.max(3, selectedLastPlan.biggestKm) : null)
+          || (!creationRequest.noPreviousBase && selectedLastPlan ? Math.max(3, selectedLastPlan.biggestKm) : null)
           || 10;
       const requestEndsOn = requestEndDate || goalEndDate.trim() || undefined;
       const requestMonths = creationRequest.durationDays
@@ -4389,8 +4389,9 @@ export default function Home() {
                         <> Meta de {goalKmText.trim()} km escolhida abaixo manda no teto e na direção, junto da evolução.</>
                       )}
                       {creationRequest.hasUnrecognizedPart && (
-                        <> ⚠️ Parte do texto não é aplicada automaticamente: só duração, base na última planilha e
-                        evolução são reconhecidas. O restante fica registrado no resumo do rascunho para você conferir e editar.</>
+                        <> ⚠️ Parte do texto não é aplicada automaticamente: são reconhecidos duração, base ou sem
+                        base anterior, foco, dias da semana com tipo e evolução. O restante fica registrado no
+                        resumo do rascunho para você conferir e editar.</>
                       )}
                       {!creationRequest.recognized && (
                         <> Ajuste a descrição ou apague o campo para gerar como antes.</>

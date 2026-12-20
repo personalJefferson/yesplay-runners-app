@@ -496,17 +496,44 @@ export function validatePlanPeriod(
  * progressão conforme a evolução. O que não for reconhecido é avisado
  * na tela e registrado no resumo, nunca fingido como entendido.
  */
+/** Tipo de sessão citado para um dia da semana no pedido escrito. */
+export type WeekSessionKind =
+  | "leve" | "forte" | "regenerativo" | "ritmo" | "intervalado"
+  | "tiro" | "fartlek" | "educativos" | "longo" | "folga";
+
 export interface CreationRequest {
   text: string;
   durationDays?: number;
   durationLabel?: string;
   useLastPlan: boolean;
   useEvolution: boolean;
+  /** "sem base anterior / primeira planilha": não usar planilha nem feedback anterior. */
+  noPreviousBase: boolean;
+  /** Foco citado no texto ("melhorar pace" / "evoluir na distância"). */
+  focus?: GoalFocus;
+  /**
+   * Desenho da semana citado dia a dia (ex.: segunda leve, terça
+   * forte, quarta regenerativo, quinta folga, sábado longo, domingo
+   * folga). Dia não citado vira folga. Só vale com 2+ dias citados.
+   */
+  weekDesign?: Partial<Record<string, WeekSessionKind>>;
   recognized: boolean;
   /** Sobrou algo no texto que o app não aplica automaticamente. */
   hasUnrecognizedPart: boolean;
   /** Confere em português do que foi entendido. */
   understoodLabel: string;
+}
+
+const WEEKDAY_SHORT: Record<string, string> = {
+  "Segunda": "seg", "Terça": "ter", "Quarta": "qua", "Quinta": "qui",
+  "Sexta": "sex", "Sábado": "sáb", "Domingo": "dom",
+};
+
+/** "seg leve, ter forte, qua regenerativo, qui folga, sex folga, sáb longo, dom folga" */
+export function weekDesignLabel(design: Partial<Record<string, WeekSessionKind>>): string {
+  return WEEKDAY_NAMES
+    .map((weekday) => `${WEEKDAY_SHORT[weekday]} ${design[weekday] ?? "folga"}`)
+    .join(", ");
 }
 
 function normalizeRequestText(text: string): string {
@@ -539,14 +566,79 @@ export function parseCreationRequest(text: string): CreationRequest {
     }
   }
 
+  // "Sem base anterior / primeira planilha" vem antes da base na
+  // última planilha: "sem planilha anterior" não pode casar com ela.
+  const noBasePattern =
+    /(sem\s+base\s+anterior|sem\s+planilha\s+anterior|sem\s+base|primeira\s+planilha|primeiro\s+ciclo|comecando\s+do\s+zero|alun[ao]\s+nov[ao]|sem\s+historico)/;
+  const noPreviousBase = noBasePattern.test(normalized);
+  if (noPreviousBase) rest = rest.replace(new RegExp(noBasePattern.source, "g"), " ");
+
   const lastPlanPattern =
     /(tirando\s+base\s+na\s+ultima\s+planilha|base\s+na\s+ultima\s+planilha|ultima\s+planilha|planilha\s+anterior|planilha\s+passada|ultimo\s+ciclo|base\s+na\s+ultima)/;
-  const useLastPlan = lastPlanPattern.test(normalized);
+  const useLastPlan = !noPreviousBase && lastPlanPattern.test(rest);
   if (useLastPlan) rest = rest.replace(new RegExp(lastPlanPattern.source, "g"), " ");
+
+  // Foco citado: "voltado a melhorar pace", "foco no pace" ou
+  // "evoluir na distância". Vem antes da evolução para "melhorar
+  // pace" não virar progressão conforme evolução.
+  let focus: GoalFocus | undefined;
+  const paceFocusPattern =
+    /((voltad[ao]\s+a\s+)?melhorar\s+(o\s+)?pace|baixar\s+(o\s+)?(pace|tempo)|foco\s+(no\s+|em\s+)?pace|melhorar\s+o\s+tempo)/;
+  const distanceFocusPattern =
+    /(evoluir\s+na\s+distancia|melhorar\s+(a\s+)?distancia|foco\s+(na\s+|em\s+)?distancia|aumentar\s+(a\s+)?distancia)/;
+  if (paceFocusPattern.test(rest)) {
+    focus = "pace";
+    rest = rest.replace(new RegExp(paceFocusPattern.source, "g"), " ");
+  } else if (distanceFocusPattern.test(rest)) {
+    focus = "distancia";
+    rest = rest.replace(new RegExp(distanceFocusPattern.source, "g"), " ");
+  }
+
+  // Desenho da semana dia a dia: "segunda leve, terça forte, quarta
+  // regenerativos, quinta folga, sábado longo e domingo folga".
+  // Aceita com/sem acento, "treino/de" entre o dia e o tipo e o tipo
+  // antes do dia ("leve na segunda").
+  const dayNames: Record<string, string> = {
+    segunda: "Segunda", seg: "Segunda",
+    terca: "Terça", ter: "Terça",
+    quarta: "Quarta", qua: "Quarta",
+    quinta: "Quinta", qui: "Quinta",
+    sexta: "Sexta", sex: "Sexta",
+    sabado: "Sábado", sab: "Sábado",
+    domingo: "Domingo", dom: "Domingo",
+  };
+  const kindNames: Record<string, WeekSessionKind> = {
+    leve: "leve", rodagem: "leve", forte: "forte",
+    regenerativo: "regenerativo", regenerativos: "regenerativo",
+    regenerativa: "regenerativo", regenerativas: "regenerativo",
+    ritmo: "ritmo", ritmado: "ritmo", ritmada: "ritmo",
+    intervalado: "intervalado", intervalados: "intervalado",
+    tiro: "tiro", tiros: "tiro", fartlek: "fartlek",
+    educativos: "educativos", educativo: "educativos",
+    longo: "longo", longao: "longo", folga: "folga", descanso: "folga",
+  };
+  const dayAlt = Object.keys(dayNames).join("|");
+  const kindAlt = Object.keys(kindNames).join("|");
+  const design: Partial<Record<string, WeekSessionKind>> = {};
+  const dayFirst = new RegExp(
+    `\\b(${dayAlt})(?:-feira)?\\b\\s*(?:de\\s+|treino\\s+de\\s+|treino\\s+|:\\s*)?(${kindAlt})\\b`, "g");
+  rest = rest.replace(dayFirst, (_match, day: string, kind: string) => {
+    design[dayNames[day]] = kindNames[kind];
+    return " ";
+  });
+  const kindFirst = new RegExp(
+    `\\b(${kindAlt})\\b\\s+(?:na|no)\\s+(${dayAlt})(?:-feira)?\\b`, "g");
+  rest = rest.replace(kindFirst, (_match, kind: string, day: string) => {
+    if (!design[dayNames[day]]) design[dayNames[day]] = kindNames[kind];
+    return " ";
+  });
+  // Um dia solto ("sábado longo") não redesenha a semana inteira:
+  // o desenho só manda com 2+ dias citados; aí o não citado é folga.
+  const weekDesign = Object.keys(design).length >= 2 ? design : undefined;
 
   const evolutionPattern =
     /(conforme\s+a\s+evolucao|evolucao\s+que\s+(ele|ela)\s+teve|melhorando|melhorar\s+conforme|progredir|progressao|evolucao)/;
-  const useEvolution = evolutionPattern.test(normalized);
+  const useEvolution = !noPreviousBase && evolutionPattern.test(rest);
   if (useEvolution) rest = rest.replace(new RegExp(evolutionPattern.source, "g"), " ");
 
   // Palavras comuns do pedido que não são uma instrução nova.
@@ -555,15 +647,19 @@ export function parseCreationRequest(text: string): CreationRequest {
     "novo", "nova", "treino", "treinos", "planilha", "para", "pra", "de", "do",
     "da", "dos", "das", "o", "a", "os", "as", "um", "uma", "tirando", "base",
     "na", "no", "em", "so", "conforme", "que", "ele", "ela", "teve", "aluno",
-    "aluna", "dele", "dela", "com", "e", "por", "favor",
+    "aluna", "dele", "dela", "com", "e", "por", "favor", "sendo", "voltado",
+    "voltada", "anterior", "primeira", "primeiro", "sem", "foco", "pace",
   ]);
   const leftover = rest
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((word) => word.length > 2 && !filler.has(word) && !/^\d+$/.test(word));
-  const recognized = Boolean(durationDays || useLastPlan || useEvolution);
+  const recognized = Boolean(durationDays || useLastPlan || useEvolution || noPreviousBase || focus || weekDesign);
   const parts = [
     durationDays ? `${durationDays} dias de planilha` : null,
+    noPreviousBase ? "primeira planilha sem base anterior" : null,
+    focus === "pace" ? "foco melhorar o pace" : focus === "distancia" ? "foco evoluir na distância" : null,
+    weekDesign ? weekDesignLabel(weekDesign) : null,
     useLastPlan ? "base na última planilha do aluno" : null,
     useEvolution ? "progressão conforme a evolução do último mês" : null,
   ].filter(Boolean);
@@ -573,11 +669,14 @@ export function parseCreationRequest(text: string): CreationRequest {
     durationLabel,
     useLastPlan,
     useEvolution,
+    noPreviousBase,
+    focus,
+    weekDesign,
     recognized,
     hasUnrecognizedPart: leftover.length > 0,
     understoodLabel: recognized
       ? `Entendi: ${parts.join(" · ")}.`
-      : "Não reconheci duração, base na última planilha nem evolução nesse texto.",
+      : "Não reconheci duração, base, foco, dias da semana nem evolução nesse texto.",
   };
 }
 
@@ -1262,11 +1361,34 @@ export function generateGoalPlan(input: {
   creationRequest?: CreationRequestApplication;
 }): CycleDraft {
   const { student, goalKm, months, analysis } = input;
-  const focus = input.focus ?? "pace";
+  const request = input.creationRequest?.request;
+  // Foco citado no pedido escrito ("melhorar pace") manda sobre o botão.
+  const focus = request?.focus ?? input.focus ?? "pace";
   const distanceFocus = focus === "distancia";
+  // "Sem base anterior / primeira planilha": nada de planilha nem de
+  // feedback anterior como base — nem volume, nem longo, nem zonas
+  // recalculadas pelo mês. Vale o modelo do nível/meta e as zonas
+  // cadastradas da aluna.
+  const noPreviousBase = Boolean(request?.noPreviousBase);
+  const weekDesign = request?.weekDesign;
+  const designTrainingDays = weekDesign
+    ? WEEKDAY_NAMES.filter((weekday) => weekDesign[weekday] && weekDesign[weekday] !== "folga")
+    : [];
+  // Frequência do desenho citado (4 dias no caso dela), para os tetos
+  // e o volume combinarem com os dias que ele desenhou.
+  const designFrequency = (designTrainingDays.length
+    ? Math.min(5, Math.max(3, designTrainingDays.length))
+    : student.frequency) as Student["frequency"];
   // Pace de cada treino sai das zonas do aluno, já ajustadas pela
   // análise do último mês (sem mutar o cadastro: só grava ao publicar).
-  const zoneAdjustment = adjustZonesFromMonth(student.zones, analysis);
+  const zoneAdjustment = noPreviousBase
+    ? {
+        zones: student.zones, changed: false, shiftSeconds: 0,
+        previousZ5: student.zones?.Z5?.pace?.trim() || "",
+        newZ5: student.zones?.Z5?.pace?.trim() || "",
+        label: "Zonas cadastradas mantidas, sem recálculo por mês anterior (primeira planilha).",
+      }
+    : adjustZonesFromMonth(student.zones, analysis);
   const z = zoneAdjustment.zones;
   const monday = mondayISOOf(input.startsOn);
   const exactStart = input.startsOn.slice(0, 10);
@@ -1287,8 +1409,8 @@ export function generateGoalPlan(input: {
   const metaWithinPeriod = exactEnd !== null && !goalDateAfterPeriod && !raceAfterPeriod &&
     (Boolean(input.race && input.race.raceDate >= exactStart) || Boolean(input.goalDate));
   const noTaper = exactEnd !== null && !metaWithinPeriod;
-  const caps = trainingCaps(student.level, student.frequency, goalKm);
-  const advancedLong = applyAdvancedLongGoalCaps(caps, student.level, student.frequency, goalKm);
+  const caps = trainingCaps(student.level, designFrequency, goalKm);
+  const advancedLong = !weekDesign && applyAdvancedLongGoalCaps(caps, student.level, student.frequency, goalKm);
   if (distanceFocus && student.level === "intermediário" && goalKm >= 21) {
     caps.longCapKm = Math.max(caps.longCapKm, Math.min(longRunCapKm(goalKm), 19));
   }
@@ -1297,20 +1419,21 @@ export function generateGoalPlan(input: {
     ? 0
     : input.currentKm && input.currentKm > 0
       ? input.currentKm
-      : analysis.current.biggestKm;
+      : noPreviousBase ? null : analysis.current.biggestKm;
   if (neverRan || student.level === "iniciante" || (currentKm && student.level !== "avançado")) {
     const sessionCap = neverRan ? 3 : (currentKm ?? 3) + 1;
     caps.strongCapKm = Math.min(caps.strongCapKm, sessionCap);
     caps.easyCapKm = Math.min(caps.easyCapKm, sessionCap);
   }
   const requestApp = input.creationRequest;
-  const requestLastPlan = requestApp?.request.useLastPlan ? requestApp.lastPlan ?? null : null;
-  const requestProgression = requestApp?.request.useEvolution ? requestApp.progression ?? null : null;
+  const requestLastPlan = !noPreviousBase && requestApp?.request.useLastPlan ? requestApp.lastPlan ?? null : null;
+  const requestProgression = !noPreviousBase && requestApp?.request.useEvolution ? requestApp.progression ?? null : null;
   const plan = planGoalWeeks({
-    goalKm, months, frequency: student.frequency,
+    goalKm, months, frequency: designFrequency,
     // Base na última planilha ancora o volume; sem ela, vale a média
-    // do último mês como antes. Os tetos de nível/meta seguram os dois.
-    baseWeeklyKm: requestLastPlan ? requestLastPlan.weeklyKm : analysis.baseWeeklyKm,
+    // do último mês como antes. Primeira planilha sem base anterior:
+    // volume padrão do nível/meta, sem média de mês nenhum.
+    baseWeeklyKm: noPreviousBase ? null : requestLastPlan ? requestLastPlan.weeklyKm : analysis.baseWeeklyKm,
     startsOn: monday, level: student.level,
     currentKm, focus,
     ...(periodWeeks ? { totalWeeks: periodWeeks } : {}),
@@ -1515,8 +1638,8 @@ export function generateGoalPlan(input: {
         km, dateOf(weekday));
     const strongDay = (weekday: string, km: number, session: { title: string; type: string; description: string }) =>
       goalWorkout(student.id, week, weekday, session.title, session.type, session.description, km, dateOf(weekday));
-    const longDay = () =>
-      goalWorkout(student.id, week, "Sábado",
+    const longDay = (weekday = "Sábado") =>
+      goalWorkout(student.id, week, weekday,
         weekPlan.recovery ? "Longo leve" : weekPlan.taper ? "Longo leve de polimento" : "Longo progressivo",
         "longo",
         weekPlan.recovery || weekPlan.taper
@@ -1526,8 +1649,138 @@ export function generateGoalPlan(input: {
             : advancedLong
               ? `Longo específico: ${formatKmBR(Math.max(1, weekPlan.longKm - clamp(Math.round(weekPlan.longKm * 0.35), 4, goalKm >= 38 ? 12 : 10)))}km Z2${zp(z, "Z2")} + ` +
                 `${formatKmBR(clamp(Math.round(weekPlan.longKm * 0.35), 4, goalKm >= 38 ? 12 : 10))}km Z3${zp(z, "Z3")}, fechamento em ritmo = ${formatKmBR(weekPlan.longKm)}km, rumo à meta de ${formatDistanceKm(goalKm)} km.`
-              : `1km Z1${zp(z, "Z1")} + ${formatKmBR(Math.max(1, weekPlan.longKm - 1))}km Z2/Z3${zpRange(z, "Z2", "Z3")} → Z4${zp(z, "Z4")} = ${formatKmBR(weekPlan.longKm)}km, rumo à meta de ${formatDistanceKm(goalKm)} km.`,
-        weekPlan.longKm, dateOf("Sábado"));
+              : student.level === "iniciante"
+                ? `1km Z1${zp(z, "Z1")} + ${formatKmBR(Math.max(1, weekPlan.longKm - 1))}km Z2${zp(z, "Z2")} = ${formatKmBR(weekPlan.longKm)}km, rumo à meta de ${formatDistanceKm(goalKm)} km. Longo confortável, sem forçar o pace.`
+                : `1km Z1${zp(z, "Z1")} + ${formatKmBR(Math.max(1, weekPlan.longKm - 1))}km Z2/Z3${zpRange(z, "Z2", "Z3")} → Z4${zp(z, "Z4")} = ${formatKmBR(weekPlan.longKm)}km, rumo à meta de ${formatDistanceKm(goalKm)} km.`,
+        weekPlan.longKm, dateOf(weekday));
+
+    if (weekDesign) {
+      // Desenho da semana citado no pedido escrito manda nos dias e
+      // nos tipos: só gera nos dias de treino citados, folga sem
+      // treino e dia não citado também é folga. Volume, tetos e
+      // longo continuam os do nível/meta (iniciante 5 km não ganha
+      // longo alto nem forte pesado, mesmo com foco em pace).
+      const weights: Record<WeekSessionKind, number> = {
+        leve: 1, forte: 1.2, regenerativo: 0.7, ritmo: 1.1,
+        intervalado: 1.2, tiro: 1.1, fartlek: 1.15, educativos: 0.6,
+        longo: 0, folga: 0,
+      };
+      const nonLongDays = designTrainingDays.filter((weekday) => weekDesign[weekday] !== "longo");
+      const totalWeight = nonLongDays.reduce((sum, weekday) => sum + weights[weekDesign[weekday]!], 0) || 1;
+      const phaseFraction = week / Math.max(4, totalWeeks);
+      const beginnerEarly = student.level === "iniciante" && phaseFraction <= 0.4;
+      const kmFor = (weekday: string) => {
+        const kind = weekDesign[weekday]!;
+        const cap = kind === "regenerativo" ? Math.min(4, caps.easyCapKm)
+          : kind === "leve" || kind === "educativos" ? caps.easyCapKm
+          : caps.strongCapKm;
+        return clamp(roundHalf((nonLong * weights[kind]) / totalWeight), 2, cap);
+      };
+      const goalDay = designTrainingDays.includes("Sábado") && weekDesign["Sábado"] === "longo"
+        ? "Sábado"
+        : designTrainingDays.find((weekday) => weekDesign[weekday] === "longo")
+          ?? designTrainingDays.at(-1);
+      for (const weekday of designTrainingDays) {
+        const kind = weekDesign[weekday]!;
+        const km = kmFor(weekday);
+        if (finalWeek && weekday === goalDay) {
+          const goalPace = race ? goalPaceLabel(race) : "";
+          workouts.push(goalWorkout(student.id, week, weekday,
+            raceInPeriod ? `Prova alvo: ${race!.name}` : `Treino alvo da meta: ${formatDistanceKm(goalKm)}km`,
+            raceInPeriod ? "prova" : "simulado",
+            [
+              `Bloco 1 · Aquecimento: 1km Z1${zp(z, "Z1")} + 400m Z1${zp(z, "Z1")}.`,
+              "Bloco 2 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
+              `Bloco 3 · Treino alvo: ${raceInPeriod ? `PROVA ${race!.name} — ` : ""}${formatDistanceKm(goalKm)}km` +
+                `${raceInPeriod && race!.location ? ` em ${race!.location}` : ""}` +
+                `${raceInPeriod && race!.goalTime ? `, tempo alvo ${race!.goalTime}${goalPace ? ` (${goalPace})` : ""}` : ""}. ` +
+                (distanceFocus
+                  ? "Largar controlado e completar a distância no seu ritmo, sem se preocupar com o pace: chegar é a meta."
+                  : "Largar controlado, guardar energia para a segunda metade e fechar forte."),
+              `Bloco 4 · Desaquecimento: 10min caminhada/trote Z1${zp(z, "Z1")}, hidratar e se alimentar.`,
+            ].join("\n"),
+            goalKm, dateOf(weekday)));
+          continue;
+        }
+        if (kind === "longo") { workouts.push(longDay(weekday)); continue; }
+        if (finalWeek || weekPlan.taper) {
+          workouts.push(easy(weekday, Math.min(km, 4, caps.easyCapKm),
+            kind === "regenerativo" ? "Rodagem regenerativa" : "Ativação leve"));
+          continue;
+        }
+        if (kind === "leve") { workouts.push(easy(weekday, km)); continue; }
+        if (kind === "regenerativo") {
+          workouts.push(goalWorkout(student.id, week, weekday, "Rodagem regenerativa", "rodagem-leve",
+            `${formatKmBR(km)}km Z1${zp(z, "Z1")} + mobilidade. Regenerativo curto e solto, só para recuperar.`,
+            km, dateOf(weekday)));
+          continue;
+        }
+        if (kind === "educativos") {
+          workouts.push(strongDay(weekday, km, {
+            title: "Educativos + rodagem leve", type: "educativos",
+            description: strongWorkout(z, `${formatKmBR(km)}km Z2${zp(z, "Z2")} + educativos técnicos, sem forçar o ritmo.`),
+          }));
+          continue;
+        }
+        if (weekPlan.recovery) {
+          workouts.push(strongDay(weekday, km, {
+            title: "Fartlek leve de recuperação", type: "fartlek",
+            description: strongWorkout(z, `6x (2' Z3${zp(z, "Z3")} / 2' trote Z1${zp(z, "Z1")}), tudo controlado, semana regenerativa.`),
+          }));
+          continue;
+        }
+        if (kind === "forte") {
+          workouts.push(strongDay(weekday, km, beginnerEarly
+            ? {
+                title: "Forte controlado", type: "fartlek",
+                description: strongWorkout(z, `6x (2' Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' trote Z1${zp(z, "Z1")}), forte controlado para iniciante, sem sprint.`),
+              }
+            : strongFor(km)));
+          continue;
+        }
+        if (kind === "ritmo") {
+          workouts.push(strongDay(weekday, km, beginnerEarly
+            ? {
+                title: "Ritmado controlado", type: "ritmado",
+                description: strongWorkout(z, `${formatKmBR(km)}km Z2/Z3${zpRange(z, "Z2", "Z3")}, contínuo controlado, sem forçar.`),
+              }
+            : rhythm(km)));
+          continue;
+        }
+        if (kind === "intervalado") {
+          workouts.push(strongDay(weekday, km, beginnerEarly
+            ? {
+                title: "Intervalado controlado", type: "intervalado",
+                description: strongWorkout(z, `${clamp(Math.round(km - 2), 3, 8)}x (2' Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' trote Z1${zp(z, "Z1")}), controlado, sem sprint.`),
+              }
+            : {
+                title: "Intervalado forte", type: "intervalado",
+                description: strongWorkout(z, `${clamp(Math.round(km - 2.4), 3, 10)}x1.000m Z4${zp(z, "Z4")} com [2' trote Z1${zp(z, "Z1")}].`),
+              }));
+          continue;
+        }
+        if (kind === "tiro") {
+          workouts.push(strongDay(weekday, km, beginnerEarly
+            ? {
+                title: "Tiros controlados", type: "intervalado",
+                description: strongWorkout(z, `6x300m Z4${zp(z, "Z4")} com [2' trote Z1${zp(z, "Z1")}], tiro curto e controlado, sem sprint máximo.`),
+              }
+            : {
+                title: "Tiros curtos", type: "intervalado",
+                description: strongWorkout(z, `${student.level === "iniciante" ? 6 : 8}x500m Z5${zp(z, "Z5")} com [2' trote Z1${zp(z, "Z1")}].`),
+              }));
+          continue;
+        }
+        // fartlek
+        workouts.push(strongDay(weekday, km, {
+          title: beginnerEarly ? "Fartlek controlado" : "Fartlek", type: "fartlek",
+          description: strongWorkout(z, beginnerEarly
+            ? `${clamp(Math.round(km - 2.4), 3, 8)}x (2' Z3/Z4${zpRange(z, "Z3", "Z4")} / 2' trote Z2${zp(z, "Z2")}), sem sprint.`
+            : `${clamp(Math.round(km - 2.4), 3, 10)}x (3' Z4${zp(z, "Z4")} / 2' trote Z2${zp(z, "Z2")}).`),
+        }));
+      }
+      continue;
+    }
 
     if (finalWeek) {
       // Última semana leve, com o treino alvo/simulado da meta no fim.
@@ -1700,6 +1953,25 @@ export function generateGoalPlan(input: {
         `(${periodWorkouts.length} treino${periodWorkouts.length === 1 ? "" : "s"})`,
       );
     }
+    if (req.noPreviousBase) {
+      applied.push(
+        "primeira planilha sem base anterior: nenhuma planilha nem feedback anterior entrou na base; " +
+        `volume inicial de ${formatKmBR(plan.baseWeeklyKm)} km/semana e longo inicial de ${formatKmBR(plan.initialLongKm)} km ` +
+        `pelos tetos de nível ${student.level} com meta de ${formatDistanceKm(goalKm)} km, com as zonas cadastradas`,
+      );
+    }
+    if (req.focus) {
+      applied.push(req.focus === "pace"
+        ? "foco melhorar o pace, com treino de qualidade nas zonas cadastradas" +
+          (student.level === "iniciante" ? ", forte controlado para iniciante no começo" : "")
+        : "foco evoluir na distância, com qualidade controlada em Z2/Z3");
+    }
+    if (req.weekDesign) {
+      applied.push(
+        `desenho da semana do seu pedido: ${weekDesignLabel(req.weekDesign)} — ` +
+        "só há treino nos dias citados, folga e dia não citado ficam sem treino",
+      );
+    }
     if (req.useLastPlan) {
       applied.push(requestLastPlan
         ? `base na planilha anterior${requestLastPlan.title ? ` "${requestLastPlan.title}"` : ""}: ` +
@@ -1751,7 +2023,7 @@ export function generateGoalPlan(input: {
     }
     if (req.hasUnrecognizedPart) {
       applied.push(
-        "⚠️ parte do pedido não foi reconhecida automaticamente (só duração, base na última planilha e evolução são aplicados); " +
+        "⚠️ parte do pedido não foi reconhecida automaticamente (são aplicados duração, base/sem base anterior, foco, dias da semana com tipo e evolução); " +
         "o texto inteiro fica registrado aqui para você conferir e editar o rascunho",
       );
     }
@@ -1776,13 +2048,21 @@ export function generateGoalPlan(input: {
     weekPlans: plan.weeks
       .filter((weekPlan) => !exactEnd || periodWorkouts.some((workout) => workout.week === weekPlan.week))
       .map(({ week, phase, startsOn, endsOn, volumeKm }) =>
-        ({ week, phase, startsOn, endsOn, volumeKm })),
+        ({
+          week, phase, startsOn, endsOn,
+          volumeKm: weekDesign
+            ? round1(periodWorkouts.filter((workout) => workout.week === week)
+                .reduce((sum, workout) => sum + workout.distanceKm, 0))
+            : volumeKm,
+        })),
     summary:
       requestSummary +
       (exactEnd
         ? `Planilha de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}: ${periodWorkouts.length} treino${periodWorkouts.length === 1 ? "" : "s"}. `
         : "") +
-      `${analysis.summaryLine} ` +
+      `${noPreviousBase
+        ? "Primeira planilha, sem base anterior: montado pelo nível, pela meta e pelas zonas cadastradas, sem média de mês anterior. "
+        : `${analysis.summaryLine} `}` +
       (distanceFocus
         ? "Foco: evoluir na distância, não no pace — a progressão do longo e do volume manda, " +
           "o treino forte fica controlado em Z2/Z3, sem intervalado pesado, e o ritmo é o que a aluna já corre. "
@@ -1796,13 +2076,13 @@ export function generateGoalPlan(input: {
       `${zoneAdjustment.label} ` +
       (exactEnd
         ? `Meta de ${formatDistanceKm(goalKm)} km; esta planilha cobre ${totalWeeks} semana${totalWeeks === 1 ? "" : "s"} ` +
-          `(de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}), modelo de ${student.frequency} dias/semana. Fases: ${phasesLine}. ` +
+          `(de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}), ${weekDesign ? `desenho da semana do pedido (${weekDesignLabel(weekDesign)})` : `modelo de ${student.frequency} dias/semana`}. Fases: ${phasesLine}. ` +
           `Volume de ${formatKmBR(plan.baseWeeklyKm)} km/semana até ${formatKmBR(plan.peakWeeklyKm)} km/semana neste recorte` +
           `${noTaper ? ", sem polimento nem treino alvo forçado no fim do recorte" : ", com polimento e treino alvo da meta no fim"}; ` +
           `longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km. `
         : `Meta de ${formatDistanceKm(goalKm)} km em ${months} ${months === 1 ? "mês" : "meses"} ` +
           `(${totalWeeks} semanas, de ${formatRaceDate(monday)} a ${formatRaceDate(endISO)}), ` +
-          `modelo de ${student.frequency} dias/semana. Fases: ${phasesLine}. ` +
+          `${weekDesign ? `desenho da semana do pedido (${weekDesignLabel(weekDesign)})` : `modelo de ${student.frequency} dias/semana`}. Fases: ${phasesLine}. ` +
           `Volume sobe de ${formatKmBR(plan.baseWeeklyKm)} km/semana até o pico de ${formatKmBR(plan.peakWeeklyKm)} km/semana, ` +
           `com semana regenerativa a cada 4ª semana (volume cai ~35%) e polimento no fim; longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km ` +
           `e treino alvo de ${formatDistanceKm(goalKm)} km na última semana. `) +
