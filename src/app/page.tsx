@@ -125,6 +125,15 @@ import {
   type GoalFocus,
 } from "@/lib/trainingPlan";
 import {
+  EXISTING_ACCOUNT_NOTICE,
+  PENDING_INVITE_STORAGE_KEY,
+  RETURNING_STUDENT_NOT_ACTIVATED,
+  isAlreadyRegisteredError,
+  isReturningStudentFunctionMissing,
+  returningInviteDecision,
+  translateAuthError,
+} from "@/lib/authFlow";
+import {
   isVisitorAccessMissing,
   validateVisitorInviteForm,
   visitorDemoData,
@@ -639,6 +648,13 @@ export default function Home() {
   const [signupName, setSignupName] = useState("");
   const [signupPhone, setSignupPhone] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  // Convite de aluno aguardando vínculo depois do login (aluno que já
+  // tinha conta e voltou). Fica guardado durante entrar/recuperar senha
+  // e só é gasto quando o banco vincula.
+  const [pendingInviteCode, setPendingInviteCode] = useState("");
+  const [existingAccount, setExistingAccount] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
   const [csvPreview, setCsvPreview] = useState<CsvImportResult | null>(null);
   const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -888,8 +904,24 @@ export default function Home() {
     const convite = params.get("convite");
     if (convite) {
       setInviteCode(convite);
+      setPendingInviteCode(convite);
+      try { window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, convite); } catch { /* segue só no estado */ }
       setAuthMode("student-invite");
-      setNotice("Convite recebido. Crie sua senha com o mesmo e-mail que o treinador cadastrou.");
+      setNotice("Convite recebido. Crie sua senha com o mesmo e-mail que o treinador cadastrou. Se você já teve conta no app, toque em “Já tenho conta neste e-mail” e entre com a senha antiga.");
+    } else {
+      // Volta da recuperação de senha sem o convite na URL: recupera o
+      // convite guardado neste aparelho para vincular depois de entrar.
+      try {
+        const savedInvite = window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY);
+        if (savedInvite) {
+          setInviteCode(savedInvite);
+          setPendingInviteCode(savedInvite);
+        }
+      } catch { /* sem armazenamento, o link do convite continua valendo */ }
+    }
+    if (window.location.hash.includes("type=recovery")) {
+      setRecoveryMode(true);
+      setNotice("Crie uma nova senha para voltar a entrar no app.");
     }
     const conviteProfessor = params.get("convite-professor");
     if (conviteProfessor) {
@@ -1660,6 +1692,117 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configured, role, view]);
 
+  function clearPendingInvite() {
+    setPendingInviteCode("");
+    try { window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY); } catch { /* nada a limpar */ }
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("convite");
+      url.hash = "";
+      window.history.replaceState(null, "", url.toString());
+    } catch { /* URL continua como está */ }
+  }
+
+  function keepPendingInvite(code: string) {
+    const clean = code.trim();
+    if (!clean) return;
+    setInviteCode(clean);
+    setPendingInviteCode(clean);
+    try { window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, clean); } catch { /* segue só no estado */ }
+  }
+
+  // Quem já tinha conta (aluno excluído que voltou) entra com a senha
+  // antiga; o convite válido vincula ao novo cadastro aqui, com a trava
+  // no banco. Antes do SQL de ativação, avisa em português sem gastar o
+  // convite e sem quebrar o login normal de quem já tem perfil.
+  async function linkPendingInviteAfterLogin(
+    supabase: NonNullable<ReturnType<typeof getSupabaseBrowserClient>>,
+    userId: string,
+    profileRole: string | null,
+  ): Promise<boolean> {
+    const decision = returningInviteDecision({ pendingInviteCode, profileRole });
+    if (decision === "sem-convite") return false;
+    if (decision === "ignorar-treinador-ou-visitante") {
+      clearPendingInvite();
+      setNotice("Você entrou com um acesso que não é de aluno, então o convite não foi vinculado.");
+      return false;
+    }
+    const { error: linkError } = await supabase.rpc("accept_returning_student_invite", {
+      invite_code: pendingInviteCode.trim(),
+    });
+    if (!linkError) {
+      clearPendingInvite();
+      setExistingAccount(false);
+      setNotice("Conta vinculada ao seu cadastro de aluno. Bem-vindo de volta!");
+      return true;
+    }
+    if (isReturningStudentFunctionMissing(linkError)) {
+      if (profileRole) {
+        setNotice(RETURNING_STUDENT_NOT_ACTIVATED);
+        return false;
+      }
+      await supabase.auth.signOut();
+      throw new Error(RETURNING_STUDENT_NOT_ACTIVATED);
+    }
+    const message = translateAuthError(linkError, "Não foi possível vincular este convite. Peça um novo convite ao treinador.");
+    if (profileRole) {
+      clearPendingInvite();
+      setNotice(`Convite não vinculado: ${message}`);
+      return false;
+    }
+    await supabase.auth.signOut();
+    throw new Error(message);
+  }
+
+  async function requestPasswordRecovery() {
+    setBusy(true);
+    setError("");
+    try {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail) throw new Error("Digite seu e-mail primeiro, depois toque em “Esqueci minha senha”.");
+      keepPendingInvite(pendingInviteCode || inviteCode);
+      const redirectTo = pendingInviteCode || inviteCode
+        ? `${window.location.origin}/?convite=${encodeURIComponent((pendingInviteCode || inviteCode).trim())}`
+        : window.location.origin;
+      const { error: recoveryError } = await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+      if (recoveryError) throw recoveryError;
+      setNotice("Se este e-mail tiver conta no app, enviamos um link para criar uma nova senha. Abra o link, crie a senha e depois entre normalmente; se você abriu pelo convite, ele continua guardado neste aparelho.");
+    } catch (caught) {
+      setError(translateAuthError(caught as { message?: string }, "Não foi possível enviar o link de recuperação. Confira o e-mail e tente de novo."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveRecoveredPassword(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+      if (newPassword.length < 8) throw new Error("A nova senha precisa ter pelo menos 8 caracteres.");
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session?.user) {
+        throw new Error("Este link de recuperação expirou. Toque em “Esqueci minha senha” para receber outro.");
+      }
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) throw updateError;
+      setRecoveryMode(false);
+      setNewPassword("");
+      setPassword("");
+      setAuthMode("login");
+      setNotice("Senha nova salva. Entrando no app...");
+      await finishLogin(supabase, sessionData.session.user.id);
+    } catch (caught) {
+      setError(translateAuthError(caught as { message?: string }, "Não foi possível salvar a nova senha. Peça um novo link em “Esqueci minha senha”."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function login(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -1667,14 +1810,39 @@ export default function Home() {
     try {
       const supabase = getSupabaseBrowserClient();
       if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
-      const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+      const { data, error: authError } = await supabase.auth.signInWithPassword({
+        email: email.trim().toLowerCase(),
+        password,
+      });
       if (authError || !data.user) throw authError || new Error("Não foi possível entrar.");
-      const { data: profile, error: profileError } = await supabase
+      await finishLogin(supabase, data.user.id);
+    } catch (caught) {
+      setError(translateAuthError(caught as { message?: string }, "Erro ao entrar. Confira e-mail e senha e tente de novo."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function finishLogin(
+    supabase: NonNullable<ReturnType<typeof getSupabaseBrowserClient>>,
+    userId: string,
+  ) {
+      const data = { user: { id: userId } };
+      let { data: profile } = await supabase
         .from("profiles")
         .select("role, access_status")
         .eq("id", data.user.id)
-        .single();
-      if (profileError) {
+        .maybeSingle();
+      const linkedReturning = await linkPendingInviteAfterLogin(supabase, data.user.id, profile?.role ?? null);
+      if (linkedReturning) {
+        const refreshed = await supabase
+          .from("profiles")
+          .select("role, access_status")
+          .eq("id", data.user.id)
+          .maybeSingle();
+        profile = refreshed.data;
+      }
+      if (!profile) {
         throw new Error("Seu acesso não está ativo no app. Se você foi excluído ou ainda não tem convite, fale com o treinador.");
       }
       setMyProfileId(data.user.id);
@@ -1743,11 +1911,6 @@ export default function Home() {
         await loadStudentsFromSupabase(data.user.id);
         void notifyPush("novo-aluno");
       }
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : (caught as {message?: string})?.message || "Erro ao entrar.");
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function signup(event: FormEvent) {
@@ -1767,7 +1930,7 @@ export default function Home() {
         if (visitorError) {
           throw new Error(isVisitorAccessMissing(visitorError)
             ? "O acesso de professor visitante ainda não foi ativado pelo treinador. Peça para ele ativar e gerar um novo convite."
-            : `Não foi possível validar o convite: ${visitorError.message}`);
+            : "Não foi possível validar o convite. Confira o e-mail e tente de novo; se continuar, peça um novo convite ao treinador.");
         }
         if (visitorStatus !== "ok") {
           const visitorMessages: Record<string, string> = {
@@ -1792,10 +1955,14 @@ export default function Home() {
           },
         });
         if (visitorSignupError) {
-          if (visitorSignupError.message.toLowerCase().includes("database error")) {
-            throw new Error("Não foi possível criar a conta com este convite. Confira se o e-mail é o mesmo do convite; se estiver certo, peça um novo convite ao treinador.");
+          if (isAlreadyRegisteredError(visitorSignupError)) {
+            setExistingAccount(true);
+            setPassword("");
+            setAuthMode("login");
+            setNotice(EXISTING_ACCOUNT_NOTICE);
+            return;
           }
-          throw visitorSignupError;
+          throw new Error(translateAuthError(visitorSignupError, "Não foi possível criar a conta com este convite. Confira se o e-mail é o mesmo do convite; se estiver certo, peça um novo convite ao treinador."));
         }
         if (!visitorData.session) {
           setNotice("Cadastro criado. Confirme o e-mail, se o Supabase pedir, e depois entre com sua senha.");
@@ -1833,26 +2000,36 @@ export default function Home() {
         },
       });
       if (signupError) {
-        if (signupError.message.toLowerCase().includes("database error")) {
-          throw new Error("Não foi possível criar a conta com este convite. Confira se o e-mail é o mesmo que o treinador cadastrou; se estiver certo, peça um novo convite.");
+        if (isAlreadyRegisteredError(signupError)) {
+          // Aluno excluído que voltou: a conta de login continua
+          // existindo. Guarda o convite e guia para entrar com a senha
+          // antiga; o vínculo acontece depois do login.
+          keepPendingInvite(inviteCode);
+          setExistingAccount(true);
+          setPassword("");
+          setAuthMode("login");
+          setNotice(EXISTING_ACCOUNT_NOTICE);
+          return;
         }
-        throw signupError;
+        throw new Error(translateAuthError(signupError, "Não foi possível criar a conta com este convite. Confira se o e-mail é o mesmo que o treinador cadastrou; se estiver certo, peça um novo convite."));
       }
       if (!data.session) {
-        setNotice("Cadastro criado. Confirme o e-mail, se o Supabase pedir, e depois entre com sua senha.");
+        keepPendingInvite(inviteCode);
+        setNotice("Cadastro criado. Confirme o e-mail, se o app pedir, e depois entre com sua senha para concluir o vínculo com seu cadastro.");
         setAuthMode("login");
         return;
       }
       if (inviteCode) {
-        const { error: inviteError } = await supabase.rpc("accept_student_invite", { invite_code: inviteCode });
-        if (inviteError && !inviteError.message.toLowerCase().includes("já utilizado")) {
-          throw new Error(`Conta criada, mas o convite não vinculou: ${inviteError.message}`);
+        const { error: inviteError } = await supabase.rpc("accept_student_invite", { invite_code: inviteCode.trim() });
+        if (inviteError && !inviteError.message.toLowerCase().includes("já foi utilizado")) {
+          throw new Error(`Conta criada, mas o convite não vinculou: ${translateAuthError(inviteError, "peça um novo convite ao treinador.")}`);
         }
       }
+      clearPendingInvite();
       setNotice("Conta criada e vinculada ao seu cadastro de aluno.");
       await login(new Event("submit") as unknown as FormEvent);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : (caught as {message?: string})?.message || "Erro ao criar conta.");
+      setError(translateAuthError(caught as { message?: string }, "Erro ao criar conta. Confira os dados e tente de novo."));
     } finally {
       setBusy(false);
     }
@@ -3294,6 +3471,16 @@ export default function Home() {
                     <button type="button" className="btn primary small" onClick={() => setAuthMode("visitor-invite")}>Convite de professor visitante</button>
                   )}
                 </div>
+                {recoveryMode ? (
+                  <form className="form" onSubmit={saveRecoveredPassword} style={{ marginTop: 16 }}>
+                    <label>Nova senha<input type="password" required minLength={8} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" /></label>
+                    <button className="btn primary" disabled={busy}>{busy ? "Aguarde..." : "Salvar nova senha e entrar"}</button>
+                    <button type="button" className="btn small" disabled={busy} onClick={() => { setRecoveryMode(false); setAuthMode("login"); }}>
+                      Voltar para Entrar
+                    </button>
+                    <p className="muted">Use pelo menos 8 caracteres. Depois de salvar, o app entra e vincula o convite guardado, se houver.</p>
+                  </form>
+                ) : (
                 <form className="form" onSubmit={authMode === "login" ? login : signup} style={{ marginTop: 16 }}>
                   {authMode !== "login" && (
                     <>
@@ -3302,21 +3489,41 @@ export default function Home() {
                     </>
                   )}
                   {authMode !== "login" && (
-                    <label>Código do convite<input required value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} /></label>
+                    <label>Código do convite<input required value={inviteCode} onChange={(event) => { setInviteCode(event.target.value); if (authMode === "student-invite") { if (event.target.value.trim()) keepPendingInvite(event.target.value); else { setPendingInviteCode(""); try { window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY); } catch { /* nada a limpar */ } } } }} /></label>
                   )}
                   <label>E-mail<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" /></label>
-                  <label>Senha<input type="password" required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "login" ? "current-password" : "new-password"} /></label>
+                  <label>{authMode === "login" && existingAccount ? "Senha antiga" : "Senha"}<input type="password" required minLength={authMode === "login" ? undefined : 8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "login" ? "current-password" : "new-password"} /></label>
                   <button className="btn primary" disabled={busy}>
                     {busy ? "Aguarde..." : authMode === "login" ? "Entrar" : authMode === "visitor-invite" ? "Criar conta de professor visitante" : "Criar minha conta de aluno"}
                   </button>
+                  {authMode === "student-invite" && (
+                    <button type="button" className="btn small" disabled={busy} onClick={() => {
+                      keepPendingInvite(inviteCode);
+                      setExistingAccount(true);
+                      setPassword("");
+                      setError("");
+                      setAuthMode("login");
+                      setNotice(EXISTING_ACCOUNT_NOTICE);
+                    }}>
+                      Já tenho conta neste e-mail
+                    </button>
+                  )}
+                  {authMode === "login" && (
+                    <button type="button" className="btn small" disabled={busy} onClick={() => void requestPasswordRecovery()}>
+                      Esqueci minha senha
+                    </button>
+                  )}
                   <p className="muted">
                     {authMode === "student-invite"
-                        ? "Use o mesmo e-mail que o treinador cadastrou. O convite vincula seu login à sua planilha."
+                        ? "Use o mesmo e-mail que o treinador cadastrou. O convite vincula seu login à sua planilha. Se você já teve conta no app, toque em “Já tenho conta neste e-mail”."
                         : authMode === "visitor-invite"
                           ? "Use o mesmo e-mail do convite. O acesso de professor visitante é só para visualizar o app com alunos fictícios de demonstração, sem dados reais."
-                          : "Treinador e alunos usam o mesmo login; o app abre a área certa pelo perfil."}
+                          : pendingInviteCode
+                            ? "Entre com o mesmo e-mail do convite: ao entrar, o app vincula seu login ao cadastro atual."
+                            : "Treinador e alunos usam o mesmo login; o app abre a área certa pelo perfil."}
                   </p>
                 </form>
+                )}
               </>
             ) : (
               <>
@@ -3566,7 +3773,7 @@ export default function Home() {
                         {visitorDemo.alerts.map((alert) => (
                           <div className="row" key={alert.id}>
                             <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p></div>
-                              <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                                <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
                           </div>
                         ))}
                       </div>
@@ -3629,7 +3836,7 @@ export default function Home() {
                     {visitorDemo.alerts.map((alert) => (
                       <div className="row" key={alert.id}>
                         <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
-                          <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
                       </div>
                     ))}
                   </div>
@@ -4613,7 +4820,7 @@ export default function Home() {
                     <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
                     <div className="actions">
                       {alert.isNew && <span className="pill pago">novo</span>}
-                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
+                      <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
                       <button className="btn small danger" disabled={deleteBusy} onClick={() => void deleteAlert(alert)}>Excluir</button>
                     </div>
                   </div>
