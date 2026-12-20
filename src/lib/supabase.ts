@@ -45,9 +45,22 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
   return browserClient;
 }
 
+/** Remove espaços/aspas que podem vir junto ao colar um segredo no painel. */
+export function normalizeServerSecret(value: string | undefined): string | null {
+  const clean = value?.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+  return clean || null;
+}
+
 export function getSupabaseAdminClient(): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL)?.trim();
+  const key = normalizeServerSecret(process.env.SUPABASE_SERVICE_ROLE_KEY);
   if (!url || !key) return null;
-  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    // A chave secreta nova (sb_secret_) é recusada se o pedido parecer
+    // vir de navegador. Este cliente só roda no servidor, então ele se
+    // identifica como servidor em vez de herdar um User-Agent ambíguo
+    // do runtime (Cloudflare/OpenNext).
+    global: { headers: { "User-Agent": "yesplay-runners-server" } },
+  });
 }

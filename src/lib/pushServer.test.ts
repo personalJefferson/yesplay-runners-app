@@ -4,6 +4,7 @@ import {
   dispatchPushEvent,
   feedbackIsNew,
   isRecentEvent,
+  pushConfigFailure,
   savePushSubscription,
   validateSubscription,
 } from "./pushServer";
@@ -296,6 +297,14 @@ describe("regras puras do disparo", () => {
   it("feedback novo x atualização", () => {
     expect(feedbackIsNew(recent, recent)).toBe(true);
     expect(feedbackIsNew(new Date(NOW - 3600_000).toISOString(), recent)).toBe(false);
+  });
+
+  it("separa SQL não executado, chave recusada e falha temporária", () => {
+    expect(pushConfigFailure({ code: "PGRST205", message: "Could not find the table 'public.push_config'" }).reason).toBe("sql");
+    expect(pushConfigFailure({ code: "42501", message: "permission denied for table push_config" }).reason).toBe("chave");
+    expect(pushConfigFailure({ status: 401, message: "Invalid API key" }).reason).toBe("chave");
+    expect(pushConfigFailure({ status: 401, message: "Forbidden use of secret API key in browser" }).reason).toBe("chave");
+    expect(pushConfigFailure({ message: "fetch failed" }).reason).toBe("conexao");
   });
 
   it("assinatura precisa de endpoint https e chaves", () => {

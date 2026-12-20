@@ -111,7 +111,7 @@ describe("utilidades do push", () => {
   it("reconhece SQL de push ainda não executado", () => {
     expect(isPushTableMissing({ message: 'relation "public.push_subscriptions" does not exist' })).toBe(true);
     expect(isPushTableMissing({ code: "PGRST205", message: "Could not find the table 'public.push_config'" })).toBe(true);
-    expect(isPushTableMissing({ message: "permission denied" })).toBe(false);
+    expect(isPushTableMissing({ message: "permission denied for table push_config" })).toBe(false);
     expect(isPushTableMissing(null)).toBe(false);
   });
 

@@ -174,9 +174,6 @@ export function isPushTableMissing(error: { message?: string; code?: string } | 
   return (
     error.code === "42P01" ||
     error.code === "PGRST205" ||
-    message.includes("push_subscriptions") ||
-    message.includes("push_config") ||
-    message.includes("push_dispatch_log") ||
     (message.includes("does not exist") && message.includes("push")) ||
     (message.includes("could not find") && message.includes("push"))
   );

@@ -18,7 +18,7 @@ import {
   vapidAuthorizationHeader,
   type VapidKeys,
 } from "./pushCrypto";
-import { getSupabaseAdminClient } from "./supabase";
+import { getSupabaseAdminClient, normalizeServerSecret } from "./supabase";
 
 /**
  * Disparo de push no servidor. Regras que não podem falhar:
@@ -71,7 +71,7 @@ export function feedbackIsNew(createdAt: string, updatedAt: string): boolean {
 }
 
 function serverSecret(): string | null {
-  return process.env.SUPABASE_SERVICE_ROLE_KEY || null;
+  return normalizeServerSecret(process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
 function vapidSubject(): string {
@@ -83,12 +83,48 @@ function vapidSubject(): string {
 
 export type PushConfigState =
   | { configured: true; publicKey: string }
-  | { configured: false; reason: "segredo" | "sql"; message: string };
+  | { configured: false; reason: "segredo" | "sql" | "chave" | "conexao"; message: string };
 
 const SECRET_MESSAGE =
   "Notificações ainda não configuradas no servidor: falta cadastrar o segredo SUPABASE_SERVICE_ROLE_KEY na Cloudflare (copiado direto do Supabase, sem passar pelo chat).";
 const SQL_MESSAGE =
-  "Notificações ainda não ativadas no banco: execute uma vez o SQL yesplay-notificacoes-push.sql no editor SQL do Supabase.";
+  "Notificações ainda não ativadas no banco: execute uma vez o SQL yesplay-notificacoes-push.sql no editor SQL do Supabase e confirme o Success.";
+const KEY_MESSAGE =
+  "O servidor não conseguiu usar a chave secreta das notificações. Na Cloudflare, confira se SUPABASE_SERVICE_ROLE_KEY está como Segredo, com a chave Secret/service_role do Supabase (não a pública), e se foi implantado. Não precisa executar o SQL de novo por este aviso.";
+const CONNECTION_MESSAGE =
+  "Não consegui conferir as notificações no banco agora. Recarregue o app daqui a pouco; se o aviso continuar, confira se a implantação mais recente da Cloudflare terminou.";
+
+type PushDbError = { message?: string; code?: string; status?: number } | null | undefined;
+
+/**
+ * Separa as causas que antes caíam todas no aviso de SQL: tabela que
+ * ainda não existe, chave secreta recusada/sem permissão e falha
+ * temporária de conexão. Sem isso, Jefferson reexecutava o SQL mesmo
+ * quando o problema era a chave, e vice-versa.
+ */
+export function pushConfigFailure(error: PushDbError): Extract<PushConfigState, { configured: false }> {
+  if (isPushTableMissing(error)) {
+    return { configured: false, reason: "sql", message: SQL_MESSAGE };
+  }
+  const message = String(error?.message || "").toLowerCase();
+  const code = String(error?.code || "");
+  if (
+    error?.status === 401 ||
+    error?.status === 403 ||
+    code === "42501" ||
+    code === "PGRST301" ||
+    message.includes("invalid api key") ||
+    message.includes("no api key") ||
+    message.includes("unauthorized") ||
+    message.includes("forbidden use of secret") ||
+    message.includes("permission denied") ||
+    message.includes("jwt") ||
+    message.includes("row-level security")
+  ) {
+    return { configured: false, reason: "chave", message: KEY_MESSAGE };
+  }
+  return { configured: false, reason: "conexao", message: CONNECTION_MESSAGE };
+}
 
 /**
  * Estado da configuração e chave pública VAPID. Na primeira vez, gera
@@ -107,7 +143,7 @@ export async function pushConfigState(
     .eq("id", 1)
     .maybeSingle();
   if (error) {
-    return { configured: false, reason: "sql", message: SQL_MESSAGE };
+    return pushConfigFailure(error);
   }
   if (data?.vapid_public_key) return { configured: true, publicKey: data.vapid_public_key };
 
@@ -129,7 +165,7 @@ export async function pushConfigState(
     if (existing?.vapid_public_key) {
       return { configured: true, publicKey: existing.vapid_public_key };
     }
-    return { configured: false, reason: "sql", message: SQL_MESSAGE };
+    return pushConfigFailure(insertError);
   }
   return { configured: true, publicKey: keys.publicKey };
 }
@@ -208,7 +244,7 @@ export async function savePushSubscription(
       configured: false,
       sent: 0,
       recipients: 0,
-      message: isPushTableMissing(error) ? SQL_MESSAGE : "Não consegui ativar as notificações neste aparelho. Tente de novo.",
+      message: pushConfigFailure(error).message,
     };
   }
   return { status: 200, configured: true, sent: 0, recipients: 1 };
@@ -225,8 +261,8 @@ export async function deletePushSubscription(
     .delete()
     .eq("profile_id", actor.userId)
     .eq("endpoint", endpoint);
-  if (error && isPushTableMissing(error)) {
-    return { status: 503, configured: false, sent: 0, recipients: 0, message: SQL_MESSAGE };
+  if (error) {
+    return { status: 503, configured: false, sent: 0, recipients: 0, message: pushConfigFailure(error).message };
   }
   return { status: 200, configured: true, sent: 0, recipients: 0 };
 }
