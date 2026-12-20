@@ -128,9 +128,13 @@ import {
   EXISTING_ACCOUNT_NOTICE,
   PENDING_INVITE_STORAGE_KEY,
   RETURNING_STUDENT_NOT_ACTIVATED,
+  UNLINKED_LOGIN_MESSAGE,
   isAlreadyRegisteredError,
+  isNoReturningInviteError,
   isReturningStudentFunctionMissing,
-  returningInviteDecision,
+  isReturningStudentV2Missing,
+  resolvePendingInviteCode,
+  returningLinkAttempt,
   translateAuthError,
 } from "@/lib/authFlow";
 import {
@@ -1728,44 +1732,81 @@ export default function Home() {
     try { window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, clean); } catch { /* segue só no estado */ }
   }
 
+  // Código do convite relido na hora do login (estado, URL ou aparelho):
+  // o vínculo do aluno que voltou não pode depender só do estado da tela.
+  function freshPendingInviteCode(): string {
+    let storedCode = "";
+    try { storedCode = window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY) || ""; } catch { /* segue sem armazenamento */ }
+    return resolvePendingInviteCode({
+      stateCode: pendingInviteCode || inviteCode,
+      urlSearch: window.location.search,
+      storedCode,
+    });
+  }
+
   // Quem já tinha conta (aluno excluído que voltou) entra com a senha
   // antiga; o convite válido vincula ao novo cadastro aqui, com a trava
-  // no banco. Antes do SQL de ativação, avisa em português sem gastar o
-  // convite e sem quebrar o login normal de quem já tem perfil.
+  // no banco. Mesmo sem o código guardado na tela, o banco procura um
+  // convite válido para o e-mail autenticado — sem isso o aluno caía na
+  // mensagem de conta excluída com o convite esperando. Antes do SQL de
+  // correção, cai para a função antiga com o código; sem código, avisa
+  // em português com o próximo passo, sem gastar convite nenhum.
   async function linkPendingInviteAfterLogin(
     supabase: NonNullable<ReturnType<typeof getSupabaseBrowserClient>>,
     userId: string,
     profileRole: string | null,
-  ): Promise<boolean> {
-    const decision = returningInviteDecision({ pendingInviteCode, profileRole });
-    if (decision === "sem-convite") return false;
-    if (decision === "ignorar-treinador-ou-visitante") {
-      clearPendingInvite();
-      setNotice("Você entrou com um acesso que não é de aluno, então o convite não foi vinculado.");
-      return false;
+  ): Promise<{ linked: boolean; accessStatus?: string }> {
+    const code = freshPendingInviteCode();
+    const attempt = returningLinkAttempt({ pendingInviteCode: code, profileRole });
+    if (attempt === "ignorar-treinador-ou-visitante") {
+      if (code) {
+        clearPendingInvite();
+        setNotice("Você entrou com um acesso que não é de aluno, então o convite não foi vinculado.");
+      }
+      return { linked: false };
     }
-    const { error: linkError } = await supabase.rpc("accept_returning_student_invite", {
-      invite_code: pendingInviteCode.trim(),
+    let { data: linkData, error: linkError } = await supabase.rpc("accept_returning_student_invite_v2", {
+      invite_code: code || null,
     });
+    if (linkError && isReturningStudentV2Missing(linkError)) {
+      if (!code) {
+        if (profileRole) return { linked: false };
+        await supabase.auth.signOut();
+        throw new Error(RETURNING_STUDENT_NOT_ACTIVATED);
+      }
+      const legacy = await supabase.rpc("accept_returning_student_invite", { invite_code: code });
+      linkData = legacy.data ? { access_status: undefined } : null;
+      linkError = legacy.error;
+    }
     if (!linkError) {
       clearPendingInvite();
       setExistingAccount(false);
       setNotice("Conta vinculada ao seu cadastro de aluno. Bem-vindo de volta!");
-      return true;
+      const accessStatus = (linkData as { access_status?: string } | null)?.access_status;
+      return { linked: true, accessStatus };
     }
     if (isReturningStudentFunctionMissing(linkError)) {
       if (profileRole) {
         setNotice(RETURNING_STUDENT_NOT_ACTIVATED);
-        return false;
+        return { linked: false };
       }
       await supabase.auth.signOut();
       throw new Error(RETURNING_STUDENT_NOT_ACTIVATED);
     }
+    if (isNoReturningInviteError(linkError)) {
+      // Login normal de aluno já vinculado: nenhum convite esperando é
+      // o esperado, entra sem aviso. Sem perfil, explica a saída.
+      if (profileRole) return { linked: false };
+      await supabase.auth.signOut();
+      throw new Error(UNLINKED_LOGIN_MESSAGE);
+    }
     const message = translateAuthError(linkError, "Não foi possível vincular este convite. Peça um novo convite ao treinador.");
     if (profileRole) {
-      clearPendingInvite();
-      setNotice(`Convite não vinculado: ${message}`);
-      return false;
+      if (code) {
+        clearPendingInvite();
+        setNotice(`Convite não vinculado: ${message}`);
+      }
+      return { linked: false };
     }
     await supabase.auth.signOut();
     throw new Error(message);
@@ -1851,16 +1892,17 @@ export default function Home() {
         .eq("id", data.user.id)
         .maybeSingle();
       const linkedReturning = await linkPendingInviteAfterLogin(supabase, data.user.id, profile?.role ?? null);
-      if (linkedReturning) {
+      if (linkedReturning.linked) {
         const refreshed = await supabase
           .from("profiles")
           .select("role, access_status")
           .eq("id", data.user.id)
           .maybeSingle();
-        profile = refreshed.data;
+        profile = refreshed.data
+          || { role: "student", access_status: linkedReturning.accessStatus || "active" };
       }
       if (!profile) {
-        throw new Error("Seu acesso não está ativo no app. Se você foi excluído ou ainda não tem convite, fale com o treinador.");
+        throw new Error(UNLINKED_LOGIN_MESSAGE);
       }
       setMyProfileId(data.user.id);
       // Professor visitante: não carrega alunos, mensagens nem provas

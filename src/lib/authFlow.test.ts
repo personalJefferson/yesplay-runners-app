@@ -97,3 +97,49 @@ describe("aluno que voltou: travas da função no banco", () => {
     expect(sql).toContain("where not exists");
   });
 });
+
+describe("aluno excluído que voltou: regressão de 2026-12-20", () => {
+  it("sem perfil e sem código guardado, procura convite válido do e-mail (não cai em conta excluída)", async () => {
+    const { returningLinkAttempt, UNLINKED_LOGIN_MESSAGE } = await import("./authFlow");
+    // Cenário exato do Jefferson: excluído (sem perfil) -> recadastrado ->
+    // convite -> Já tenho conta -> senha antiga, código perdido na tela.
+    expect(returningLinkAttempt({ pendingInviteCode: "", profileRole: null }))
+      .toBe("procurar-convite-do-email");
+    expect(returningLinkAttempt({ pendingInviteCode: "abc", profileRole: null }))
+      .toBe("vincular-com-codigo");
+    expect(returningLinkAttempt({ pendingInviteCode: "", profileRole: "student" }))
+      .toBe("procurar-convite-do-email");
+    expect(returningLinkAttempt({ pendingInviteCode: "abc", profileRole: "coach" }))
+      .toBe("ignorar-treinador-ou-visitante");
+    expect(returningLinkAttempt({ pendingInviteCode: "", profileRole: "visitor" }))
+      .toBe("ignorar-treinador-ou-visitante");
+    expect(UNLINKED_LOGIN_MESSAGE).toContain("link de convite");
+    expect(UNLINKED_LOGIN_MESSAGE).toContain("Já tenho conta neste e-mail");
+    expect(UNLINKED_LOGIN_MESSAGE.toLowerCase()).not.toContain("excluíd");
+  });
+
+  it("recupera o código do estado, da URL ou do aparelho, nessa ordem", async () => {
+    const { resolvePendingInviteCode } = await import("./authFlow");
+    expect(resolvePendingInviteCode({ stateCode: " estado ", urlSearch: "?convite=url", storedCode: "guardado" })).toBe("estado");
+    expect(resolvePendingInviteCode({ stateCode: "", urlSearch: "?convite=url", storedCode: "guardado" })).toBe("url");
+    expect(resolvePendingInviteCode({ stateCode: "  ", urlSearch: "", storedCode: " guardado " })).toBe("guardado");
+    expect(resolvePendingInviteCode({})).toBe("");
+  });
+
+  it("migration 0022 procura convite do e-mail autenticado com todas as travas", async () => {
+    const { readFileSync } = await import("node:fs");
+    const sql = readFileSync("supabase/migrations/0022_returning_student_fix.sql", "utf8");
+    expect(sql).toContain("accept_returning_student_invite_v2");
+    expect(sql).toContain("lower(i.email) = lower(current_email)");
+    expect(sql).toContain("i.accepted_at is null");
+    expect(sql).toContain("i.expires_at > now()");
+    expect(sql).toContain("current_role in ('coach', 'visitor')");
+    expect(sql).toContain("já está vinculado a outro cadastro");
+    expect(sql).toContain("já está vinculado a outro login");
+    expect(sql).toContain("manual_block");
+    expect(sql).toContain("paused_at");
+    expect(sql).toContain("kind = 'novo-aluno'");
+    expect(sql).toContain("grant execute on function public.accept_returning_student_invite_v2(text) to authenticated");
+    expect(sql).toContain("Nenhum convite válido para este e-mail");
+  });
+});

@@ -109,3 +109,71 @@ export function returningInviteDecision(input: {
 
 /** Chave temporária para o convite sobreviver ao vai-e-vem da recuperação de senha. */
 export const PENDING_INVITE_STORAGE_KEY = "yesplay-convite-pendente";
+
+/**
+ * Login válido, mas ainda sem cadastro ligado. Nunca é beco sem saída:
+ * sempre diz o próximo passo (abrir o link do convite ou pedir outro).
+ */
+export const UNLINKED_LOGIN_MESSAGE =
+  "Seu login existe, mas ainda não está ligado a um cadastro de aluno. Abra o link de convite que o treinador enviou, toque em “Já tenho conta neste e-mail” e entre com a senha antiga. Se o link expirou, peça um novo convite ao treinador.";
+
+/** A função nova (v2) ainda não existe no banco (SQL de correção não executado). */
+export function isReturningStudentV2Missing(error: AuthErrorLike): boolean {
+  const text = errorText(error);
+  return (
+    text.includes("accept_returning_student_invite_v2") &&
+    (text.includes("could not find") ||
+      text.includes("does not exist") ||
+      text.includes("schema cache") ||
+      text.includes("pgrst202"))
+  );
+}
+
+/** Não há convite válido para o e-mail autenticado (resposta do banco). */
+export function isNoReturningInviteError(error: AuthErrorLike): boolean {
+  return errorText(error).includes("nenhum convite válido");
+}
+
+/**
+ * Recupera o código do convite de onde ele estiver: estado da tela,
+ * URL do link aberto ou armazenamento do aparelho. O vínculo não pode
+ * depender só do estado, que se perde se o link for aberto de outro
+ * jeito (atalho, outro navegador, código não digitado).
+ */
+export function resolvePendingInviteCode(input: {
+  stateCode?: string | null;
+  urlSearch?: string | null;
+  storedCode?: string | null;
+}): string {
+  const fromState = (input.stateCode || "").trim();
+  if (fromState) return fromState;
+  if (input.urlSearch) {
+    const fromUrl = (new URLSearchParams(input.urlSearch).get("convite") || "").trim();
+    if (fromUrl) return fromUrl;
+  }
+  return (input.storedCode || "").trim();
+}
+
+export type ReturningLinkAttempt =
+  | "vincular-com-codigo"
+  | "procurar-convite-do-email"
+  | "ignorar-treinador-ou-visitante";
+
+/**
+ * Depois do login, tenta vincular sempre que quem entrou é aluno ou
+ * ainda não tem perfil (aluno excluído que voltou) — mesmo sem o código
+ * guardado na tela, porque o banco procura um convite válido, não usado
+ * e não expirado para o e-mail autenticado. Sem isso, o aluno excluído
+ * caía na mensagem de conta excluída mesmo com convite válido esperando.
+ * Treinador e professor visitante nunca viram aluno por esse caminho.
+ */
+export function returningLinkAttempt(input: {
+  pendingInviteCode: string;
+  profileRole: string | null | undefined;
+}): ReturningLinkAttempt {
+  if (input.profileRole === "coach" || input.profileRole === "visitor") {
+    return "ignorar-treinador-ou-visitante";
+  }
+  if (input.pendingInviteCode.trim()) return "vincular-com-codigo";
+  return "procurar-convite-do-email";
+}
