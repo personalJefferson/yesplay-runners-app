@@ -93,6 +93,7 @@ a { color: var(--blue); }
 .pill.pago, .pill.feito { color: var(--green); border-color: rgba(46,229,157,.5); }
 .pill.pendente, .pill.adaptado { color: var(--yellow); border-color: rgba(255,212,0,.5); }
 .pill.atrasado, .pill.bloqueado, .pill.nao-feito { color: var(--red); border-color: rgba(255,93,115,.55); }
+.pill.pausado { color: var(--blue, #4da3ff); border-color: rgba(77,163,255,.55); }
 
 .form { display: grid; gap: 13px; }
 .form label { display: grid; gap: 6px; font-weight: 750; }

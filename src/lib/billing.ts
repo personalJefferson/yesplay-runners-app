@@ -19,6 +19,8 @@
  * janeiro/2027 + dia 10, para o app já se comportar certo.
  */
 
+import { isBillingExemptForMonth } from "./pause";
+
 export interface BillingSettings {
   /** Data ISO (AAAA-MM-DD) a partir da qual a cobrança fica ativa. */
   billingStartDate: string;
@@ -298,17 +300,32 @@ export async function loadBillingSettings(
  * sobrescrita e rodar o cron duas vezes não duplica cobrança.
  */
 export function monthlyPaymentRows(
-  students: { id: string; monthly_fee?: number | string | null }[],
+  students: {
+    id: string;
+    monthly_fee?: number | string | null;
+    paused_at?: string | null;
+    billing_resume_month?: string | null;
+  }[],
   cycle: Pick<BillingCycleState, "referenceMonth" | "dueDate">,
 ): { student_id: string; reference_month: string; amount_brl: number; due_date: string; status: "pending" }[] {
-  return students.map((student) => {
-    const fee = Number(student.monthly_fee);
-    return {
-      student_id: student.id,
-      reference_month: cycle.referenceMonth,
-      amount_brl: fee > 0 ? fee : 85,
-      due_date: cycle.dueDate,
-      status: "pending" as const,
-    };
-  });
+  // Aluno pausado não recebe mensalidade nova, e quem reativou só volta
+  // a ser cobrado no mês seguinte ao da volta.
+  return students
+    .filter(
+      (student) =>
+        !isBillingExemptForMonth(
+          { pausedAt: student.paused_at, billingResumeMonth: student.billing_resume_month },
+          cycle.referenceMonth,
+        ),
+    )
+    .map((student) => {
+      const fee = Number(student.monthly_fee);
+      return {
+        student_id: student.id,
+        reference_month: cycle.referenceMonth,
+        amount_brl: fee > 0 ? fee : 85,
+        due_date: cycle.dueDate,
+        status: "pending" as const,
+      };
+    });
 }

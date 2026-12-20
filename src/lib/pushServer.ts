@@ -346,12 +346,15 @@ async function resolveEvent(
     if (!isRecentEvent(message.created_at, nowMs)) return { status: 200, skipped: "antigo" };
     const { data: student } = await admin
       .from("students")
-      .select("id, full_name, coach_id, profile_id")
+      .select("*")
       .eq("id", message.student_id)
       .maybeSingle();
     if (!student) return { status: 403, skipped: "evento-nao-confere" };
 
     if (event.type === "treino-atualizado") {
+      // Aluno pausado não recebe aviso de treino atualizado; recado do
+      // treinador (tipo mensagem) continua chegando normalmente.
+      if (student.paused_at) return { status: 200, skipped: "aluno-pausado" };
       if (message.sender_role !== "coach" || actor.role !== "coach" || !message.body.startsWith("Atualizei seu treino")) {
         return { status: 403, skipped: "evento-nao-confere" };
       }

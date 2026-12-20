@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { billingCycleState, isBillingActive, loadBillingSettings, monthlyPaymentRows } from "@/lib/billing";
 import { todayInSaoPaulo } from "@/lib/studentWeek";
+import { isBillingExemptForMonth } from "@/lib/pause";
 import { getSupabaseAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
@@ -56,10 +57,21 @@ export async function GET(request: Request) {
   // quem não pagou nunca virava atrasado/bloqueado. Upsert ignorando
   // duplicadas: quem já pagou não é sobrescrito e rodar duas vezes (cron
   // na Cloudflare e na Vercel) não duplica cobrança.
-  const { data: activeStudents, error: studentsError } = await supabase
+  // Aluno pausado não recebe mensalidade nova e quem reativou só volta
+  // a ser cobrado no mês seguinte (monthlyPaymentRows filtra). Sem o SQL
+  // da pausa executado, as colunas não existem: cai para a consulta antiga
+  // para a régua não quebrar.
+  let activeStudentsResult = await supabase
     .from("students")
-    .select("id, monthly_fee")
+    .select("id, monthly_fee, paused_at, billing_resume_month")
     .eq("active", true);
+  if (activeStudentsResult.error) {
+    activeStudentsResult = (await supabase
+      .from("students")
+      .select("id, monthly_fee")
+      .eq("active", true)) as typeof activeStudentsResult;
+  }
+  const { data: activeStudents, error: studentsError } = activeStudentsResult;
   if (studentsError) return NextResponse.json({ message: studentsError.message }, { status: 500 });
   if (activeStudents?.length) {
     const { error: upsertError } = await supabase
@@ -70,16 +82,36 @@ export async function GET(request: Request) {
       });
     if (upsertError) return NextResponse.json({ message: upsertError.message }, { status: 500 });
   }
-  const { data: payments, error } = await supabase
+  let paymentsResult = await supabase
     .from("payments")
-    .select("id, student_id, status, students(profile_id, full_name, phone, manual_block)")
+    .select("id, student_id, status, students(profile_id, full_name, phone, manual_block, paused_at, billing_resume_month)")
     .eq("reference_month", referenceMonth)
-    .neq("status", "paid");
+    .neq("status", "paid")
+    .neq("status", "cancelled");
+  if (paymentsResult.error) {
+    paymentsResult = (await supabase
+      .from("payments")
+      .select("id, student_id, status, students(profile_id, full_name, phone, manual_block)")
+      .eq("reference_month", referenceMonth)
+      .neq("status", "paid")
+      .neq("status", "cancelled")) as typeof paymentsResult;
+  }
+  const { data: payments, error } = paymentsResult;
   if (error) return NextResponse.json({ message: error.message }, { status: 500 });
 
   const actions = [];
   for (const payment of payments || []) {
     const student = Array.isArray(payment.students) ? payment.students[0] : payment.students;
+    // Pausado (ou mês da volta): sem atraso e sem bloqueio por cobrança.
+    if (
+      isBillingExemptForMonth(
+        { pausedAt: student?.paused_at, billingResumeMonth: student?.billing_resume_month },
+        referenceMonth,
+      )
+    ) {
+      actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...state, paused: Boolean(student?.paused_at), action: "nenhuma" as const, blocked: false });
+      continue;
+    }
     // Bloqueio manual do treinador manda: cron não bloqueia nem libera por cima.
     if (student?.manual_block) {
       actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...state, manualBlock: true });

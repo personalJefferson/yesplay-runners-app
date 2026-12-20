@@ -150,13 +150,27 @@ import {
   vapidPublicKeyToBytes,
   type PushButtonState,
 } from "@/lib/push";
+import {
+  billingResumeMonthAfter,
+  creationEligibleStudents,
+  isBillingExemptForMonth,
+  isPauseSetupMissing,
+  isStudentPaused,
+  PAUSED_STUDENT_NOTICE,
+  PAUSE_SETUP_MESSAGE,
+} from "@/lib/pause";
 
-type Role = "coach" | "student" | "blocked" | "visitor" | null;
+type Role = "coach" | "student" | "blocked" | "paused" | "visitor" | null;
 type View = "painel" | "alunos" | "gerador" | "treinos" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento";
 
 function paymentPillLabel(student: Student, billing: BillingSettings, active: boolean): string {
   if (student.manualBlock) return paymentLabel.bloqueado;
+  if (isStudentPaused(student)) return paymentLabel.pausado;
   if (!active) return `Começa em ${billingStartLabel(billing)}`;
+  const referenceMonth = billingCycleState(billing, todayInSaoPaulo(), false).referenceMonth;
+  if (isBillingExemptForMonth(student, referenceMonth) && student.billingResumeMonth) {
+    return `Mensalidade volta em ${billingReferenceLabel(student.billingResumeMonth)}`;
+  }
   return paymentLabel[student.paymentStatus];
 }
 
@@ -165,6 +179,7 @@ const paymentLabel: Record<PaymentStatus, string> = {
   pendente: "Pendente",
   atrasado: "Atrasado",
   bloqueado: "Bloqueado",
+  pausado: "Pausado",
 };
 
 const statusLabel: Record<WorkoutStatus, string> = {
@@ -816,9 +831,10 @@ export default function Home() {
   const selectedActivePlan = selectedStudent
     ? activePlanSummary(workouts, selectedStudent.id, todayISO)
     : { count: 0, rangeLabel: "" };
+  const creationStudents = creationEligibleStudents(students);
   const copySourceStudent =
-    students.find((student) => student.id === copySourceStudentId && student.id !== selectedStudent?.id) ||
-    students.find((student) => student.id !== selectedStudent?.id);
+    creationStudents.find((student) => student.id === copySourceStudentId && student.id !== selectedStudent?.id) ||
+    creationStudents.find((student) => student.id !== selectedStudent?.id);
   const copyPlanOptions = copySourceStudent ? studentPlanOptions(workouts, copySourceStudent.id) : [];
   const selectedCopyPlan = copyPlanOptions.find((plan) => plan.id === copyPlanId) || copyPlanOptions[0];
   // Zonas recalculadas pela análise do último mês: o rascunho já usa as
@@ -870,7 +886,7 @@ export default function Home() {
   }, [currentKmTouched, selectedMonthAnalysis?.current.biggestKm, selectedStudent?.id]);
 
   useEffect(() => {
-    if (role === "student" && currentStudent) setHealthForm(healthFormFromStudent(currentStudent));
+    if ((role === "student" || role === "paused") && currentStudent) setHealthForm(healthFormFromStudent(currentStudent));
     // Só quando troca o aluno logado, para não apagar o que ele está digitando.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role, currentStudentId]);
@@ -1136,7 +1152,7 @@ export default function Home() {
   // Ao entrar (treinador/aluno), confere o estado do botão e sincroniza
   // a assinatura se a permissão já estiver concedida neste aparelho.
   useEffect(() => {
-    if (configured && (role === "coach" || role === "student" || role === "blocked")) {
+    if (configured && (role === "coach" || role === "student" || role === "blocked" || role === "paused")) {
       void refreshPushState();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1159,6 +1175,7 @@ export default function Home() {
     const allowed: Record<string, View[]> = {
       coach: ["painel", "alertas", "mensagens"],
       student: ["semana", "mensagens", "pagamento"],
+      paused: ["mensagens", "pagamento", "evolucao"],
       blocked: ["mensagens", "pagamento"],
       visitor: [],
     };
@@ -1670,7 +1687,7 @@ export default function Home() {
     if (role === "coach" && openConversationId && countUnread(messages, "student", openConversationId)) {
       void markMessagesRead(openConversationId, "student");
     }
-    if ((role === "student" || role === "blocked") && currentStudentId && countUnread(messages, "coach", currentStudentId)) {
+    if ((role === "student" || role === "blocked" || role === "paused") && currentStudentId && countUnread(messages, "coach", currentStudentId)) {
       void markMessagesRead(currentStudentId, "coach");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1869,6 +1886,7 @@ export default function Home() {
       // a cobrança já ativa. Antes do início da cobrança (padrão: janeiro
       // de 2027), ninguém fica bloqueado por mensalidade.
       let stillBlocked = profile.access_status === "blocked";
+      let loginPaused = false;
       // Confere também quem ainda não foi marcado bloqueado no banco: se a
       // mensalidade venceu há 15+ dias e não foi paga, bloqueia no login
       // mesmo que o cron diário não tenha rodado.
@@ -1877,12 +1895,17 @@ export default function Home() {
         setBillingSettings(billing);
         setBillingForm({ billingStartDate: billing.billingStartDate, dueDay: String(billing.dueDay) });
         const { data: studentRow } = await supabase
-          .from("students").select("id, manual_block").eq("profile_id", data.user.id).maybeSingle();
+          .from("students").select("*").eq("profile_id", data.user.id).maybeSingle();
+        loginPaused = Boolean(studentRow?.paused_at);
         if (studentRow?.manual_block) {
           stillBlocked = true;
         } else if (studentRow?.id || stillBlocked) {
           const cycle = billingCycleState(billing, todayInSaoPaulo(), false);
-          if (!cycle.active) {
+          if (!cycle.active || isBillingExemptForMonth(
+            { pausedAt: studentRow?.paused_at, billingResumeMonth: studentRow?.billing_resume_month },
+            cycle.referenceMonth,
+          )) {
+            // Pausado (ou mês da volta) nunca bloqueia por mensalidade.
             stillBlocked = false;
           } else if (studentRow?.id) {
             const { data: paymentRow } = await supabase
@@ -1899,6 +1922,14 @@ export default function Home() {
       if (stillBlocked) {
         setRole("blocked");
         setView("pagamento");
+        await loadStudentsFromSupabase(data.user.id);
+        void notifyPush("novo-aluno");
+      } else if (loginPaused && profile.role !== "coach") {
+        // Pausado: aviso de pausa, Mensagens aberta, histórico em
+        // Evolução e sem treino novo nem mensalidade.
+        setRole("paused");
+        setView("mensagens");
+        setNotice(PAUSED_STUDENT_NOTICE);
         await loadStudentsFromSupabase(data.user.id);
         void notifyPush("novo-aluno");
       } else if (profile.role === "coach") {
@@ -2134,6 +2165,8 @@ export default function Home() {
         coachId: row.coach_id || undefined,
         monthlyFee: Number(row.monthly_fee) > 0 ? Number(row.monthly_fee) : MONTHLY_FEE,
         manualBlock: Boolean(row.manual_block),
+        pausedAt: row.paused_at || undefined,
+        billingResumeMonth: row.billing_resume_month || undefined,
         injuryHistory: row.injury_history || undefined,
         healthConditions: row.health_conditions || undefined,
         weightKg: row.weight_kg != null ? Number(row.weight_kg) : undefined,
@@ -2148,8 +2181,20 @@ export default function Home() {
         // Sem linha de pagamento do mês, o estado vem da data: passou do
         // vencimento é atrasado e 15 dias depois é bloqueado, mesmo se o
         // cron não rodou. Linha paga continua mandando.
-        paymentStatus: row.manual_block ? "bloqueado" : !billingNow.active ? "pendente" : paymentStatus === "paid" ? "pago" : billingNow.status,
-        paymentPaid: billingNow.active && paymentStatus === "paid",
+        paymentStatus: row.manual_block
+          ? "bloqueado"
+          : row.paused_at
+            ? "pausado"
+            : !billingNow.active ||
+                isBillingExemptForMonth(
+                  { pausedAt: row.paused_at, billingResumeMonth: row.billing_resume_month },
+                  referenceMonth,
+                )
+              ? "pendente"
+              : paymentStatus === "paid"
+                ? "pago"
+                : billingNow.status,
+        paymentPaid: billingNow.active && !row.paused_at && paymentStatus === "paid",
         zones: row.zones?.Z1 ? row.zones : {
           Z1: { pace: "—", use: "Aquecimento e recuperação" }, Z2: { pace: "—", use: "Base aeróbica" },
           Z3: { pace: "—", use: "Moderado" }, Z4: { pace: "—", use: "Limiar" }, Z5: { pace: "—", use: "Velocidade" },
@@ -2324,13 +2369,56 @@ export default function Home() {
         }
       }
       setStudents((current) => current.map((item) => item.id === student.id
-        ? { ...item, manualBlock: block, paymentStatus: block ? "bloqueado" : item.paymentPaid ? "pago" : item.paymentStatus === "bloqueado" ? "pendente" : item.paymentStatus }
+        ? { ...item, manualBlock: block, paymentStatus: block ? "bloqueado" : isStudentPaused(item) ? "pausado" : item.paymentPaid ? "pago" : item.paymentStatus === "bloqueado" ? "pendente" : item.paymentStatus }
         : item));
       setNotice(block
         ? `${student.name} bloqueado manualmente. Ele vê só a tela de pagamento até você desbloquear.`
         : `${student.name} desbloqueado. Acesso liberado.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não foi possível alterar o bloqueio.");
+    } finally { setBusy(false); }
+  }
+
+  async function togglePause(student: Student) {
+    const pause = !isStudentPaused(student);
+    setBusy(true); setError("");
+    try {
+      let pausedAt: string | undefined = pause ? new Date().toISOString() : undefined;
+      let billingResumeMonth: string | undefined = pause
+        ? student.billingResumeMonth
+        : billingResumeMonthAfter(todayInSaoPaulo());
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        const { data, error: rpcError } = await supabase!.rpc("set_student_paused", {
+          p_student_id: student.id,
+          p_paused: pause,
+        });
+        if (rpcError) {
+          throw new Error(isPauseSetupMissing(rpcError) ? PAUSE_SETUP_MESSAGE : `Não foi possível ${pause ? "pausar" : "reativar"}: ${rpcError.message}`);
+        }
+        const row = Array.isArray(data) ? data[0] : data;
+        pausedAt = row?.paused_at || undefined;
+        billingResumeMonth = row?.billing_resume_month || billingResumeMonth;
+      }
+      setStudents((current) => current.map((item) => item.id === student.id
+        ? {
+            ...item,
+            pausedAt,
+            billingResumeMonth,
+            paymentStatus: item.manualBlock ? "bloqueado" : pause ? "pausado" : "pendente",
+            paymentPaid: pause ? false : item.paymentPaid,
+          }
+        : item));
+      if (pause && selectedStudentId === student.id) {
+        const next = creationEligibleStudents(students).find((item) => item.id !== student.id);
+        if (next) setSelectedStudentId(next.id);
+        setDraft(null);
+      }
+      setNotice(pause
+        ? `${student.name} pausado. Histórico, ficha, mensagens e provas ficam guardados; sem mensalidade, sem treino novo e fora do ranking até você reativar.`
+        : `${student.name} reativado com o histórico inteiro. A mensalidade volta a nascer no mês seguinte${student.manualBlock ? "; ele continua bloqueado manualmente até você tocar em Desbloquear" : ""}.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não foi possível alterar a pausa.");
     } finally { setBusy(false); }
   }
 
@@ -2554,6 +2642,10 @@ export default function Home() {
   }
 
   function copyDraftFromStudent() {
+    if (selectedStudent && isStudentPaused(selectedStudent)) {
+      setError(`${selectedStudent.name} está pausado e fica fora da Criação de treinos. Reative em Alunos para montar treino novo.`);
+      return;
+    }
     if (!selectedStudent || !copySourceStudent || !selectedCopyPlan) {
       setError("Escolha o aluno de origem e a planilha dele para copiar.");
       return;
@@ -2587,6 +2679,10 @@ export default function Home() {
 
   async function generateDraft() {
     if (!selectedStudent) return;
+    if (isStudentPaused(selectedStudent)) {
+      setError(`${selectedStudent.name} está pausado e fica fora da Criação de treinos. Reative em Alunos para montar treino novo.`);
+      return;
+    }
     if (currentKmText.trim() && currentKmValue === null) {
       setError("Confira o campo Hoje corre até (km): informe a maior distância atual, ex.: 3.");
       return;
@@ -2814,6 +2910,10 @@ export default function Home() {
 
   async function approveDraft() {
     if (!draft || !selectedStudent) return;
+    if (isStudentPaused(selectedStudent)) {
+      setError(`${selectedStudent.name} está pausado: não publica treino novo enquanto estiver pausado. Reative em Alunos primeiro.`);
+      return;
+    }
     const published = { ...draft, status: "publicado" as const };
     const cycleTitle = published.title || `Ciclo de ${published.weeks} semanas`;
     const cycleStartsOn = published.startsOn || new Date().toISOString().slice(0, 10);
@@ -3182,6 +3282,13 @@ export default function Home() {
   }
 
   async function createPix(student: Student) {
+    if (isBillingExemptForMonth(student, billingCycle.referenceMonth)) {
+      setPixCharge(null);
+      setNotice(isStudentPaused(student)
+        ? `${student.name} está pausado: sem mensalidade enquanto estiver pausado.`
+        : `A mensalidade de ${student.name} volta em ${student.billingResumeMonth ? billingReferenceLabel(student.billingResumeMonth) : "o mês seguinte à reativação"}. Nada a pagar neste mês.`);
+      return;
+    }
     if (!billingActive) {
       setPixCharge(null);
       setNotice(`A mensalidade começa em ${billingStartLabel(billingSettings)}. Ainda não há Pix para gerar.`);
@@ -3243,6 +3350,10 @@ export default function Home() {
   }
 
   async function notifyPayment(student: Student) {
+    if (isBillingExemptForMonth(student, billingCycle.referenceMonth)) {
+      setNotice("Você está pausado ou no mês da volta: não há mensalidade a pagar agora.");
+      return;
+    }
     if (!billingActive) {
       setNotice(`A mensalidade começa em ${billingStartLabel(billingSettings)}. Ainda não há nada a pagar.`);
       return;
@@ -3288,6 +3399,12 @@ export default function Home() {
   }
 
   async function markPaymentPaid(student: Student) {
+    if (isBillingExemptForMonth(student, billingCycle.referenceMonth)) {
+      setNotice(isStudentPaused(student)
+        ? `${student.name} está pausado: não há mensalidade para marcar como paga.`
+        : `A mensalidade de ${student.name} só volta em ${student.billingResumeMonth ? billingReferenceLabel(student.billingResumeMonth) : "o mês seguinte à reativação"}.`);
+      return;
+    }
     if (!billingActive) {
       setNotice(`A cobrança só fica ativa em ${billingStartLabel(billingSettings)}. Não precisa marcar mensalidade como paga antes disso.`);
       return;
@@ -3315,7 +3432,7 @@ export default function Home() {
         }
       }
       setStudents((current) => current.map((item) => item.id === student.id
-        ? { ...item, paymentPaid: true, paymentStatus: item.manualBlock ? "bloqueado" : "pago" }
+        ? { ...item, paymentPaid: true, paymentStatus: item.manualBlock ? "bloqueado" : isStudentPaused(item) ? "pausado" : "pago" }
         : item));
       setNotice(student.manualBlock
         ? `Mensalidade de ${student.name} marcada como paga. Ele continua bloqueado manualmente até você tocar em Desbloquear.`
@@ -3424,15 +3541,23 @@ export default function Home() {
             { id: "treinos", label: "Treinos (demo)" },
             { id: "alertas", label: "Alertas (demo)" }, { id: "ranking", label: "Ranking (demo)" },
           ]
-      : role === "student"
+      : role === "paused"
         ? [
+            { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
+            { id: "evolucao", label: "Minha evolução" },
+            { id: "provas", label: "Minhas provas" },
+            { id: "ficha", label: "Minha ficha de saúde" },
+            { id: "pagamento", label: "Mensalidade" },
+          ]
+        : role === "student"
+          ? [
           { id: "semana", label: "Minha semana" }, { id: "evolucao", label: "Evolução" },
           { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
           { id: "provas", label: "Minhas provas" },
           { id: "ficha", label: "Minha ficha de saúde" },
-            { id: "ranking", label: "Ranking" }, { id: "pagamento", label: "Mensalidade" },
-          ]
-        : [
+              { id: "ranking", label: "Ranking" }, { id: "pagamento", label: "Mensalidade" },
+            ]
+          : [
             { id: "pagamento", label: "Pagamento" },
             { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
           ];
@@ -3576,7 +3701,7 @@ export default function Home() {
             }}>Sair</button>
           </nav>
 
-          {configured && (role === "coach" || role === "student" || role === "blocked") && (
+          {configured && (role === "coach" || role === "student" || role === "blocked" || role === "paused") && (
             <div className="notice" role="status" style={{ marginTop: 14 }}>
               {pushState === "ativado" ? (
                 <>
@@ -3998,7 +4123,7 @@ export default function Home() {
                       <div>
                         <h3>{student.name}</h3>
                         <p className="muted">{student.frequency} dias/semana · {student.level} · {student.goal}</p>
-                        <p className="muted">Adesão: {adherence(student)}% · sequência de {student.streak} treinos · mensalidade {formatBRL(studentFee(student))}{student.manualBlock ? " · bloqueado manualmente" : ""}</p>
+                        <p className="muted">Adesão: {adherence(student)}% · sequência de {student.streak} treinos · mensalidade {formatBRL(studentFee(student))}{student.manualBlock ? " · bloqueado manualmente" : ""}{isStudentPaused(student) ? " · pausado (histórico guardado, sem mensalidade)" : ""}</p>
                         <p className="muted">{student.profileId ? "Já entrou no app" : inviteLinks[student.email] ? "Convite pronto para enviar" : "Sem convite válido"} · {(student.phone || "").replace(/\D/g, "").length >= 12 ? "WhatsApp cadastrado" : "falta WhatsApp"}</p>
                         {(() => {
                           const target = nextTargetRace(racesForStudent(races, student.id));
@@ -4014,11 +4139,14 @@ export default function Home() {
                         <span className={`pill ${student.manualBlock ? "bloqueado" : billingActive ? student.paymentStatus : "pendente"}`}>{paymentPillLabel(student, billingSettings, billingActive)}</span>
                         <button className="btn small" onClick={() => editStudent(student)}>Editar</button>
                         <button className={`btn small ${student.manualBlock ? "blue" : "danger"}`} disabled={busy} onClick={() => toggleManualBlock(student)}>{student.manualBlock ? "Desbloquear" : "Bloquear"}</button>
+                        <button className={`btn small ${isStudentPaused(student) ? "primary" : ""}`} disabled={busy} onClick={() => void togglePause(student)}>{isStudentPaused(student) ? "Reativar aluno" : "Pausar aluno"}</button>
                         <button className="btn small" disabled={busy} onClick={() => createInvite(student)}>Gerar convite</button>
                         {inviteLinks[student.email] && (student.phone || "").replace(/\D/g, "").length >= 12 && (
                           <a className="btn small blue" href={inviteWhatsAppLink(student, inviteLinks[student.email], billingSettings)} target="_blank" rel="noreferrer">Enviar convite no WhatsApp</a>
                         )}
-                        <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Criação de treinos</button>
+                        {!isStudentPaused(student) && (
+                          <button className="btn small blue" onClick={() => { setSelectedStudentId(student.id); setView("gerador"); }}>Criação de treinos</button>
+                        )}
                         <button className="btn small" onClick={() => { setSelectedStudentId(student.id); setEditingWorkoutId(null); setView("treinos"); window.scrollTo({ top: 0 }); }}>Ver/editar treinos</button>
                         <button className="btn small primary" onClick={() => { setSelectedStudentId(student.id); setView("evolucao"); window.scrollTo({ top: 0 }); }}>📈 Evolução</button>
                         <button className="btn small" onClick={() => openConversation(student.id)}>
@@ -4083,8 +4211,14 @@ export default function Home() {
                 <div className="form">
                   <label>Aluno
                     <select value={selectedStudent.id} onChange={(e) => { setSelectedStudentId(e.target.value); setDraft(null); setCurrentKmTouched(false); setCurrentKmText(""); setNeverRan(false); setDeleteActivePlanOpen(false); setDeleteActivePlanDone(null); }}>
-                      {students.map((student) => <option key={student.id} value={student.id}>{student.name} — {student.frequency} dias</option>)}
+                      {creationStudents.map((student) => <option key={student.id} value={student.id}>{student.name} — {student.frequency} dias</option>)}
                     </select>
+                    {isStudentPaused(selectedStudent) && (
+                      <p className="notice" role="status">
+                        {selectedStudent.name} está pausado e fica fora da Criação de treinos.
+                        Reative em Alunos para montar treino novo; o histórico dele continua guardado.
+                      </p>
+                    )}
                   </label>
                   {selectedActivePlan.count > 0 && !deleteActivePlanOpen && (
                     <p className="muted" style={{ margin: 0 }}>
@@ -4330,7 +4464,7 @@ export default function Home() {
                   <div className="form-row">
                     <label>Aluno de origem
                       <select value={copySourceStudent?.id || ""} onChange={(e) => { setCopySourceStudentId(e.target.value); setCopyPlanId(""); }}>
-                        {students.filter((student) => student.id !== selectedStudent.id).map((student) => (
+                        {creationStudents.filter((student) => student.id !== selectedStudent.id).map((student) => (
                           <option key={student.id} value={student.id}>{student.name} — {student.level}</option>
                         ))}
                       </select>
@@ -4788,15 +4922,15 @@ export default function Home() {
                 <div className="list" style={{ marginTop: 14 }}>
                   {filteredStudents.map((student) => (
                     <div className="row" key={student.id}>
-                      <div><h3>{student.name}</h3><p className="muted">{formatBRL(studentFee(student))} · {billingActive ? `vencimento dia ${billingSettings.dueDay}` : `mensalidade começa em ${billingStartLabel(billingSettings)}`} · {student.email}{student.manualBlock ? " · bloqueado manualmente" : ""}</p></div>
+                      <div><h3>{student.name}</h3><p className="muted">{formatBRL(studentFee(student))} · {isStudentPaused(student) ? "pausado — sem mensalidade" : billingActive ? `vencimento dia ${billingSettings.dueDay}` : `mensalidade começa em ${billingStartLabel(billingSettings)}`} · {student.email}{student.manualBlock ? " · bloqueado manualmente" : ""}</p></div>
                       <div className="actions">
                         <span className={`pill ${student.manualBlock ? "bloqueado" : billingActive ? student.paymentStatus : "pendente"}`}>{paymentPillLabel(student, billingSettings, billingActive)}</span>
-                        <button className="btn small" disabled={busy || !billingActive} onClick={() => createPix(student)}>Gerar Pix</button>
-                        <button className="btn small primary" disabled={busy || !billingActive || student.paymentPaid || student.paymentStatus === "pago"} onClick={() => markPaymentPaid(student)}>
+                        <button className="btn small" disabled={busy || !billingActive || isBillingExemptForMonth(student, billingCycle.referenceMonth)} onClick={() => createPix(student)}>Gerar Pix</button>
+                        <button className="btn small primary" disabled={busy || !billingActive || isBillingExemptForMonth(student, billingCycle.referenceMonth) || student.paymentPaid || student.paymentStatus === "pago"} onClick={() => markPaymentPaid(student)}>
                           {student.paymentPaid || student.paymentStatus === "pago" ? "Mensalidade paga" : "Marcar como paga"}
                         </button>
                         <button className={`btn small ${student.manualBlock ? "blue" : "danger"}`} disabled={busy} onClick={() => toggleManualBlock(student)}>{student.manualBlock ? "Desbloquear" : "Bloquear"}</button>
-                        <button className="btn small blue" disabled={busy || !billingActive} onClick={() => sendWhatsApp(student,
+                        <button className="btn small blue" disabled={busy || !billingActive || isBillingExemptForMonth(student, billingCycle.referenceMonth)} onClick={() => sendWhatsApp(student,
                           `Olá, ${student.name.replace(" (demo)", "")}! Sua mensalidade da YesPlay Runners é ${formatBRL(studentFee(student))} e vence dia ${billingSettings.dueDay}. Pague pelo Pix enviado no app para manter seu acesso liberado.`)}>
                           Avisar no WhatsApp
                         </button>
@@ -4935,13 +5069,15 @@ export default function Home() {
             </section>
           )}
 
-          {view === "mensagens" && (role === "student" || role === "blocked") && currentStudent && (
+          {view === "mensagens" && (role === "student" || role === "blocked" || role === "paused") && currentStudent && (
             <section className="card" aria-labelledby="titulo-mensagens-aluno">
               <h2 id="titulo-mensagens-aluno">Mensagens com o treinador</h2>
               <p className="muted">
-                {role === "blocked"
-                  ? "Mesmo com o acesso bloqueado, você pode falar com o treinador por aqui para resolver a mensalidade. Seus treinos voltam assim que ele liberar."
-                  : "Tire dúvidas do treino, avise imprevistos e conte como está se sentindo. O treinador recebe um alerta a cada mensagem sua."}
+                {role === "paused"
+                  ? "Sua conta está pausada: seus treinos antigos e sua evolução estão guardados e não há mensalidade enquanto estiver pausado. Fale com o treinador por aqui para combinar a volta."
+                  : role === "blocked"
+                    ? "Mesmo com o acesso bloqueado, você pode falar com o treinador por aqui para resolver a mensalidade. Seus treinos voltam assim que ele liberar."
+                    : "Tire dúvidas do treino, avise imprevistos e conte como está se sentindo. O treinador recebe um alerta a cada mensagem sua."}
               </p>
               {messagesAvailable === false && (
                 <p className="notice" role="status">
@@ -5070,7 +5206,7 @@ export default function Home() {
             </section>
           )}
 
-          {view === "evolucao" && role === "student" && currentStudent && (
+          {view === "evolucao" && (role === "student" || role === "paused") && currentStudent && (
             <section className="grid" aria-labelledby="titulo-evolucao">
               <article className="card">
                 <h2 id="titulo-evolucao">Minha evolução</h2>
@@ -5094,7 +5230,7 @@ export default function Home() {
             </section>
           )}
 
-          {view === "provas" && role === "student" && currentStudent && (
+          {view === "provas" && (role === "student" || role === "paused") && currentStudent && (
             <section className="grid two" aria-labelledby="titulo-provas">
               <article className="card">
                 <h2 id="titulo-provas">Minhas provas</h2>
@@ -5145,7 +5281,7 @@ export default function Home() {
             </section>
           )}
 
-          {view === "ficha" && role === "student" && currentStudent && (
+          {view === "ficha" && (role === "student" || role === "paused") && currentStudent && (
             <section className="card" aria-labelledby="titulo-ficha">
               <h2 id="titulo-ficha">Minha ficha de saúde</h2>
               <p className="muted">
@@ -5161,7 +5297,7 @@ export default function Home() {
             </section>
           )}
 
-          {view === "ranking" && role !== "blocked" && (
+          {view === "ranking" && role !== "blocked" && role !== "paused" && (
             <section className="card" aria-labelledby="titulo-ranking">
               <h2 id="titulo-ranking">Ranking YesPlay Runners</h2>
               <p className="muted">Todos juntos, por treinos feitos. Só treino marcado como feito conta; adaptado não conta. Sequência desempata.</p>
@@ -5184,20 +5320,22 @@ export default function Home() {
           {view === "pagamento" && currentStudent && (
             <section className="grid two" aria-labelledby="titulo-pagamento">
               <article className="card">
-                <p className="workout-day">{role === "blocked" ? "Acesso bloqueado" : "Mensalidade"}</p>
+                <p className="workout-day">{role === "blocked" ? "Acesso bloqueado" : role === "paused" ? "Conta pausada" : "Mensalidade"}</p>
                 <h2 id="titulo-pagamento">{formatBRL(studentFee(currentStudent))} via Pix</h2>
                 <p className="muted">
-                  {role === "blocked" && currentStudent.manualBlock
-                    ? "Seu acesso foi bloqueado pelo treinador. Fale com ele no WhatsApp para liberar."
-                    : !billingActive
-                      ? `Sua mensalidade começa em ${billingStartLabel(billingSettings)}, com vencimento dia ${billingSettings.dueDay}. Até lá, nada a pagar: seus treinos seguem liberados e o Pix do mês aparece aqui quando a cobrança começar.`
-                      : role === "blocked"
-                        ? `Sua mensalidade venceu em ${formatBillingDayMonth(billingSchedule.due)} e o acesso foi bloqueado em ${formatBillingDayMonth(billingSchedule.block)}. Gere o Pix do mês, pague e toque em “Já paguei, avisar o treinador”: ele confere na conta e libera seus treinos, evolução e ranking.`
-                        : `Sua mensalidade vence dia ${billingSettings.dueDay} (${formatBillingDayMonth(billingSchedule.due)} neste ciclo). Avisamos no WhatsApp em ${formatBillingDayMonth(billingSchedule.reminder)}, ${formatBillingDayMonth(billingSchedule.due)}, ${formatBillingDayMonth(billingSchedule.overdue3)}, ${formatBillingDayMonth(billingSchedule.overdue7)} e ${formatBillingDayMonth(billingSchedule.lastWarning)}; o bloqueio acontece em ${formatBillingDayMonth(billingSchedule.block)}.`}
+                  {role === "paused"
+                    ? "Sua conta está pausada pelo treinador: sem mensalidade enquanto estiver pausado, e seus treinos antigos e sua evolução estão guardados. Quando voltar, a mensalidade só nasce no mês seguinte à reativação. Fale com ele em Mensagens para combinar a volta."
+                    : role === "blocked" && currentStudent.manualBlock
+                      ? "Seu acesso foi bloqueado pelo treinador. Fale com ele no WhatsApp para liberar."
+                      : !billingActive
+                        ? `Sua mensalidade começa em ${billingStartLabel(billingSettings)}, com vencimento dia ${billingSettings.dueDay}. Até lá, nada a pagar: seus treinos seguem liberados e o Pix do mês aparece aqui quando a cobrança começar.`
+                        : role === "blocked"
+                          ? `Sua mensalidade venceu em ${formatBillingDayMonth(billingSchedule.due)} e o acesso foi bloqueado em ${formatBillingDayMonth(billingSchedule.block)}. Gere o Pix do mês, pague e toque em “Já paguei, avisar o treinador”: ele confere na conta e libera seus treinos, evolução e ranking.`
+                          : `Sua mensalidade vence dia ${billingSettings.dueDay} (${formatBillingDayMonth(billingSchedule.due)} neste ciclo). Avisamos no WhatsApp em ${formatBillingDayMonth(billingSchedule.reminder)}, ${formatBillingDayMonth(billingSchedule.due)}, ${formatBillingDayMonth(billingSchedule.overdue3)}, ${formatBillingDayMonth(billingSchedule.overdue7)} e ${formatBillingDayMonth(billingSchedule.lastWarning)}; o bloqueio acontece em ${formatBillingDayMonth(billingSchedule.block)}.`}
                 </p>
                 <p><span className={`pill ${currentStudent.manualBlock ? "bloqueado" : billingActive ? currentStudent.paymentStatus : "pendente"}`}>{paymentPillLabel(currentStudent, billingSettings, billingActive)}</span></p>
                 <div className="actions">
-                  {billingActive && (
+                  {billingActive && role !== "paused" && !isBillingExemptForMonth(currentStudent, billingCycle.referenceMonth) && (
                     <button className="btn primary" disabled={busy} onClick={() => createPix(currentStudent)}>Gerar Pix do mês</button>
                   )}
                   <button className="btn blue" disabled={busy} onClick={() => sendWhatsApp(currentStudent,

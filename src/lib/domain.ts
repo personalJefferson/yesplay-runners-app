@@ -11,7 +11,7 @@ import {
 
 export type Frequency = 3 | 4 | 5;
 export type WorkoutStatus = "pendente" | "feito" | "adaptado" | "nao-feito";
-export type PaymentStatus = "pago" | "pendente" | "atrasado" | "bloqueado";
+export type PaymentStatus = "pago" | "pendente" | "atrasado" | "bloqueado" | "pausado";
 
 export interface Zone {
   pace: string;
@@ -29,6 +29,10 @@ export interface Student {
   coachId?: string;
   monthlyFee?: number;
   manualBlock?: boolean;
+  /** Pausado pelo treinador: histórico fica, sem mensalidade nem treino novo. */
+  pausedAt?: string;
+  /** Mês (AAAA-MM-01) em que a mensalidade volta após reativar. */
+  billingResumeMonth?: string;
   // Ficha de saúde (sensível: só o próprio aluno e o treinador veem)
   injuryHistory?: string;
   healthConditions?: string;
@@ -268,10 +272,12 @@ export function completedWorkoutsLabel(completedWorkouts: number): string {
  * Adaptado não conta (decisão de Jefferson em 2026-12-18); sequência
  * desempata e, persistindo o empate, o nome em pt-BR.
  */
-export function rankStudents<T extends Pick<Student, "completed" | "streak" | "name">>(
+export function rankStudents<T extends Pick<Student, "completed" | "streak" | "name"> & { pausedAt?: string | null }>(
   students: T[],
 ): (T & { completedWorkouts: number; position: number })[] {
-  return [...students]
+  // Aluno pausado sai do ranking enquanto estiver pausado; o histórico
+  // de feitos continua guardado e volta com ele ao reativar.
+  return students.filter((student) => !student.pausedAt)
     .map((student) => ({ ...student, completedWorkouts: student.completed }))
     .sort(
       (a, b) =>
