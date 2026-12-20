@@ -1701,13 +1701,18 @@ export default function Home() {
       // a cobrança já ativa. Antes do início da cobrança (padrão: janeiro
       // de 2027), ninguém fica bloqueado por mensalidade.
       let stillBlocked = profile.access_status === "blocked";
-      if (stillBlocked && profile.role !== "coach") {
+      // Confere também quem ainda não foi marcado bloqueado no banco: se a
+      // mensalidade venceu há 15+ dias e não foi paga, bloqueia no login
+      // mesmo que o cron diário não tenha rodado.
+      if (profile.role !== "coach") {
         const { settings: billing } = await loadBillingSettings(supabase);
         setBillingSettings(billing);
         setBillingForm({ billingStartDate: billing.billingStartDate, dueDay: String(billing.dueDay) });
         const { data: studentRow } = await supabase
           .from("students").select("id, manual_block").eq("profile_id", data.user.id).maybeSingle();
-        if (!studentRow?.manual_block) {
+        if (studentRow?.manual_block) {
+          stillBlocked = true;
+        } else if (studentRow?.id || stillBlocked) {
           const cycle = billingCycleState(billing, todayInSaoPaulo(), false);
           if (!cycle.active) {
             stillBlocked = false;
@@ -1963,7 +1968,10 @@ export default function Home() {
         level: row.level || "intermediário",
         // Antes do início da cobrança, mensalidade não atrasa nem bloqueia;
         // só o bloqueio manual do treinador vale.
-        paymentStatus: row.manual_block ? "bloqueado" : !billingNow.active ? "pendente" : paymentStatus === "paid" ? "pago" : paymentStatus === "blocked" ? "bloqueado" : paymentStatus === "overdue" ? "atrasado" : "pendente",
+        // Sem linha de pagamento do mês, o estado vem da data: passou do
+        // vencimento é atrasado e 15 dias depois é bloqueado, mesmo se o
+        // cron não rodou. Linha paga continua mandando.
+        paymentStatus: row.manual_block ? "bloqueado" : !billingNow.active ? "pendente" : paymentStatus === "paid" ? "pago" : billingNow.status,
         paymentPaid: billingNow.active && paymentStatus === "paid",
         zones: row.zones?.Z1 ? row.zones : {
           Z1: { pace: "—", use: "Aquecimento e recuperação" }, Z2: { pace: "—", use: "Base aeróbica" },

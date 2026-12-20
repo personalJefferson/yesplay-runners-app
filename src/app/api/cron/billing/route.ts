@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { billingCycleState, isBillingActive, loadBillingSettings } from "@/lib/billing";
+import { billingCycleState, isBillingActive, loadBillingSettings, monthlyPaymentRows } from "@/lib/billing";
 import { todayInSaoPaulo } from "@/lib/studentWeek";
 import { getSupabaseAdminClient } from "@/lib/supabase";
 
@@ -52,6 +52,24 @@ export async function GET(request: Request) {
   }
 
   const referenceMonth = state.referenceMonth;
+  // Garante a linha da mensalidade do ciclo para cada aluno ativo. Sem ela,
+  // quem não pagou nunca virava atrasado/bloqueado. Upsert ignorando
+  // duplicadas: quem já pagou não é sobrescrito e rodar duas vezes (cron
+  // na Cloudflare e na Vercel) não duplica cobrança.
+  const { data: activeStudents, error: studentsError } = await supabase
+    .from("students")
+    .select("id, monthly_fee")
+    .eq("active", true);
+  if (studentsError) return NextResponse.json({ message: studentsError.message }, { status: 500 });
+  if (activeStudents?.length) {
+    const { error: upsertError } = await supabase
+      .from("payments")
+      .upsert(monthlyPaymentRows(activeStudents, state), {
+        onConflict: "student_id,reference_month",
+        ignoreDuplicates: true,
+      });
+    if (upsertError) return NextResponse.json({ message: upsertError.message }, { status: 500 });
+  }
   const { data: payments, error } = await supabase
     .from("payments")
     .select("id, student_id, status, students(profile_id, full_name, phone, manual_block)")

@@ -288,3 +288,27 @@ export async function loadBillingSettings(
     return { settings: DEFAULT_BILLING_SETTINGS, available: false };
   }
 }
+
+/**
+ * Linhas de mensalidade do ciclo para criar no banco (tabela payments).
+ * Sem a linha do mês, o cron não tinha o que marcar como atrasado/bloqueado
+ * e quem não pagou ficava "pendente" para sempre, sem bloqueio no dia 25.
+ * O cron cria uma linha por aluno ativo a cada ciclo com upsert ignorando
+ * duplicadas (unique student_id + reference_month): linha já paga nunca é
+ * sobrescrita e rodar o cron duas vezes não duplica cobrança.
+ */
+export function monthlyPaymentRows(
+  students: { id: string; monthly_fee?: number | string | null }[],
+  cycle: Pick<BillingCycleState, "referenceMonth" | "dueDate">,
+): { student_id: string; reference_month: string; amount_brl: number; due_date: string; status: "pending" }[] {
+  return students.map((student) => {
+    const fee = Number(student.monthly_fee);
+    return {
+      student_id: student.id,
+      reference_month: cycle.referenceMonth,
+      amount_brl: fee > 0 ? fee : 85,
+      due_date: cycle.dueDate,
+      status: "pending" as const,
+    };
+  });
+}

@@ -112,3 +112,19 @@ describe("cobrança ativa a partir de janeiro de 2027", () => {
     });
   });
 });
+
+describe("linha da mensalidade do mês", () => {
+  it("cria uma linha por aluno com o valor dele, vencimento e mês de referência", async () => {
+    const { monthlyPaymentRows } = await import("./billing");
+    const cycle = billingCycleState(DEFAULT_BILLING_SETTINGS, "2027-01-01", false);
+    expect(monthlyPaymentRows([
+      { id: "a", monthly_fee: 85 },
+      { id: "b", monthly_fee: "120.50" },
+      { id: "c", monthly_fee: null },
+    ], cycle)).toEqual([
+      { student_id: "a", reference_month: "2027-01-01", amount_brl: 85, due_date: "2027-01-10", status: "pending" },
+      { student_id: "b", reference_month: "2027-01-01", amount_brl: 120.5, due_date: "2027-01-10", status: "pending" },
+      { student_id: "c", reference_month: "2027-01-01", amount_brl: 85, due_date: "2027-01-10", status: "pending" },
+    ]);
+  });
+});
