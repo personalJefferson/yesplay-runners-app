@@ -33,6 +33,8 @@ export interface Student {
   pausedAt?: string;
   /** Mês (AAAA-MM-01) em que a mensalidade volta após reativar. */
   billingResumeMonth?: string;
+  /** Data de nascimento (aaaa-mm-dd), opcional e privada. */
+  birthDate?: string;
   // Ficha de saúde (sensível: só o próprio aluno e o treinador veem)
   injuryHistory?: string;
   healthConditions?: string;
@@ -114,7 +116,7 @@ export interface CoachAlert {
   id: string;
   studentId?: string;
   studentName: string;
-  kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso" | "pagamento" | "mensagem" | "novo-aluno";
+  kind: "feedback" | "dor" | "treino-perdido" | "evolução" | "atraso" | "pagamento" | "mensagem" | "novo-aluno" | "aniversario";
   message: string;
   when: string;
   urgent?: boolean;
@@ -256,12 +258,6 @@ export function adherenceCounts(
     adapted: workouts.filter((workout) => workout.status === "adaptado").length,
   };
 }
-
-export function adherence(student: Pick<Student, "planned" | "completed" | "adapted">): number {
-  if (student.planned <= 0) return 0;
-  return Math.min(100, Math.round(((student.completed + student.adapted * 0.5) / student.planned) * 100));
-}
-
 /** Rótulo do ranking: só treino marcado como feito conta, sem percentual. */
 export function completedWorkoutsLabel(completedWorkouts: number): string {
   return completedWorkouts === 1 ? "1 treino feito" : `${completedWorkouts} treinos feitos`;
@@ -935,7 +931,7 @@ const demoZones: Student["zones"] = {
 
 export const demoStudents: Student[] = [
   {
-    id: "aluna-demo-1", name: "Marina Alves (demo)", email: "marina@exemplo.com", phone: "5551999990001",
+    id: "aluna-demo-1", name: "Marina Alves (demo)", email: "marina@exemplo.com", phone: "5551999990001", birthDate: "1990-05-10",
     frequency: 4, goal: "baixar o pace nos 10 km", level: "avançado", paymentStatus: "pago", zones: demoZones,
     targets: [{ distance: "5 km", pace: "4'20–4'10" }, { distance: "10 km", pace: "4'34–4'21" }, { distance: "21 km", pace: "4'50–4'40" }],
     planned: 16, completed: 15, adapted: 1, streak: 11, weeklyKm: [42, 43, 47, 38, 47], paceHistory: [285, 281, 278, 276, 272],

@@ -114,6 +114,7 @@ export function visitorDemoData(): VisitorDemoData {
     email: "",
     phone: "",
     cpf: undefined,
+    birthDate: undefined,
     profileId: undefined,
     coachId: undefined,
     injuryHistory: undefined,

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { billingCycleState, isBillingActive, loadBillingSettings, monthlyPaymentRows } from "@/lib/billing";
 import { todayInSaoPaulo } from "@/lib/studentWeek";
 import { isBillingExemptForMonth } from "@/lib/pause";
+import { ensureBirthdayReminders } from "@/lib/birthdayServer";
 import { getSupabaseAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
@@ -15,6 +16,12 @@ export const runtime = "nodejs";
  * avisos 3, 7 e 14 dias depois e bloqueio 15 dias depois (com o padrão,
  * dias 5, 10, 13, 17, 24 e bloqueio dia 25).
  * Agende na Vercel Cron e proteja com CRON_SECRET. O envio de WhatsApp usa /api/whatsapp.
+ *
+ * Antes da cobrança, a mesma régua diária gera o lembrete de
+ * aniversário do dia (alerta + push só para o treinador), inclusive
+ * antes de a mensalidade começar. Alerta e push têm chave
+ * anti-duplicação por aluno/ano, então cron na Cloudflare e na
+ * Vercel no mesmo dia não duplicam nada.
  */
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
@@ -35,6 +42,8 @@ export async function GET(request: Request) {
     });
   }
 
+  const birthdays = await ensureBirthdayReminders(todayISO, { admin: supabase });
+
   const { settings } = await loadBillingSettings(supabase);
   const state = billingCycleState(settings, todayISO, false);
 
@@ -48,6 +57,7 @@ export async function GET(request: Request) {
       billing: settings,
       referenceMonth: state.referenceMonth,
       actions: [],
+      birthdays,
       message: `Cobrança ainda não ativa: começa em ${settings.billingStartDate}. Nenhuma cobrança ou bloqueio foi executado.`,
     });
   }
@@ -128,5 +138,5 @@ export async function GET(request: Request) {
     actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...state });
   }
 
-  return NextResponse.json({ configured: true, active: true, today: todayISO, billing: settings, referenceMonth, actions });
+  return NextResponse.json({ configured: true, active: true, today: todayISO, billing: settings, referenceMonth, actions, birthdays });
 }

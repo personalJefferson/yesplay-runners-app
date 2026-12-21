@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AppActor } from "./apiAuth";
 import {
+  birthdayPushPayload,
   coachMessagePushPayload,
   feedbackPushPayload,
   isPushTableMissing,
@@ -36,7 +37,8 @@ export type PushDispatchType =
   | "mensagem"
   | "treino-atualizado"
   | "pagamento"
-  | "novo-aluno";
+  | "novo-aluno"
+  | "aniversario";
 
 export interface PushDispatchEvent {
   type: PushDispatchType;
@@ -513,31 +515,92 @@ export async function dispatchPushEvent(
     if ("skipped" in resolved) {
       return { status: resolved.status, configured: true, sent: 0, recipients: 0, skipped: resolved.skipped };
     }
-    const { error: claimError } = await admin.from("push_dispatch_log").insert({
-      event_key: resolved.eventKey,
-      kind: event.type,
-      recipient_count: resolved.recipientProfileIds.length,
-    });
-    if (claimError) {
-      // Já avisado (ou SQL parcial): não duplica.
-      return { status: 200, configured: true, sent: 0, recipients: 0, skipped: "duplicado" };
+    return sendClaimedPush(admin, event.type, resolved, fetchFn);
+  } catch {
+    return { status: 200, configured: true, sent: 0, recipients: 0, skipped: "falha-envio" };
+  }
+}
+
+/**
+ * Marca o evento no registro anti-duplicação e envia. Quem chama já
+ * conferiu o evento no banco; aqui só sai uma vez por eventKey.
+ */
+async function sendClaimedPush(
+  admin: SupabaseClient,
+  kind: PushDispatchType,
+  resolved: ResolvedEvent,
+  fetchFn: typeof fetch,
+): Promise<PushOutcome> {
+  const { error: claimError } = await admin.from("push_dispatch_log").insert({
+    event_key: resolved.eventKey,
+    kind,
+    recipient_count: resolved.recipientProfileIds.length,
+  });
+  if (claimError) {
+    // Já avisado (ou SQL parcial): não duplica.
+    return { status: 200, configured: true, sent: 0, recipients: 0, skipped: "duplicado" };
+  }
+  const keys = await loadVapidKeys(admin);
+  if (!keys) {
+    return { status: 200, configured: false, sent: 0, recipients: 0, skipped: "segredo", message: SECRET_MESSAGE };
+  }
+  const result = await sendPushToProfiles(
+    admin,
+    keys,
+    resolved.recipientProfileIds,
+    resolved.payload,
+    fetchFn,
+  );
+  await admin
+    .from("push_dispatch_log")
+    .update({ sent_count: result.sent, recipient_count: result.recipients })
+    .eq("event_key", resolved.eventKey);
+  return { status: 200, configured: true, sent: result.sent, recipients: result.recipients };
+}
+
+/**
+ * Push do aniversário: só para o treinador, uma vez por aluno por ano
+ * (a chave é a mesma do alerta). Chamado pela régua diária e pela
+ * abertura do painel, depois que o alerta foi criado no banco.
+ * Nunca lança e nunca avisa o aluno.
+ */
+export async function dispatchBirthdayPush(
+  input: {
+    coachId: string;
+    studentName: string;
+    age: number;
+    notificationId: string;
+    dedupeKey: string;
+  },
+  admin: SupabaseClient | null = getSupabaseAdminClient(),
+  fetchFn: typeof fetch = fetch,
+): Promise<PushOutcome> {
+  try {
+    const state = await pushConfigState(admin);
+    if (!state.configured || !admin) {
+      return {
+        status: 200,
+        configured: false,
+        sent: 0,
+        recipients: 0,
+        skipped: state.configured ? "segredo" : state.reason,
+        message: state.configured ? SECRET_MESSAGE : state.message,
+      };
     }
-    const keys = await loadVapidKeys(admin);
-    if (!keys) {
-      return { status: 200, configured: false, sent: 0, recipients: 0, skipped: "segredo", message: SECRET_MESSAGE };
-    }
-    const result = await sendPushToProfiles(
+    return sendClaimedPush(
       admin,
-      keys,
-      resolved.recipientProfileIds,
-      resolved.payload,
+      "aniversario",
+      {
+        eventKey: input.dedupeKey,
+        recipientProfileIds: [input.coachId],
+        payload: birthdayPushPayload({
+          studentName: input.studentName,
+          age: input.age,
+          notificationId: input.notificationId,
+        }),
+      },
       fetchFn,
     );
-    await admin
-      .from("push_dispatch_log")
-      .update({ sent_count: result.sent, recipient_count: result.recipients })
-      .eq("event_key", resolved.eventKey);
-    return { status: 200, configured: true, sent: result.sent, recipients: result.recipients };
   } catch {
     return { status: 200, configured: true, sent: 0, recipients: 0, skipped: "falha-envio" };
   }

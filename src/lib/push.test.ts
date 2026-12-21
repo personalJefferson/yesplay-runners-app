@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  birthdayPushPayload,
   coachMessagePushPayload,
   feedbackPushPayload,
   isIOSDevice,
@@ -60,6 +61,14 @@ describe("avisos push por evento", () => {
     expect(payload.title).toBe("Treino atualizado");
     expect(payload.view).toBe("semana");
     expect(payload.tag).toBe("treino-atualizado-m4");
+  });
+
+  it("aniversário avisa só o treinador e abre Alertas", () => {
+    const payload = birthdayPushPayload({ studentName: "Ana Paula", age: 36, notificationId: "n3" });
+    expect(payload.title).toBe("🎂 Aniversário hoje");
+    expect(payload.body).toBe("Ana Paula faz 36 anos hoje.");
+    expect(payload.url).toBe("/?view=alertas");
+    expect(payload.tag).toBe("aniversario-n3");
   });
 
   it("já paguei e novo aluno abrem Alertas sem dado sensível", () => {

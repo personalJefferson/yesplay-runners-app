@@ -16,7 +16,8 @@ export type PushEventKind =
   | "mensagem-aluno"
   | "treino-atualizado"
   | "pagamento"
-  | "novo-aluno";
+  | "novo-aluno"
+  | "aniversario";
 
 export interface PushPayload {
   title: string;
@@ -124,6 +125,21 @@ export function newStudentPushPayload(input: {
     url: "/?view=alertas",
     view: "alertas",
     tag: `novo-aluno-${input.notificationId}`,
+  };
+}
+
+/** Aniversário do aluno hoje → lembrete só para o treinador. */
+export function birthdayPushPayload(input: {
+  studentName: string;
+  age: number;
+  notificationId: string;
+}): PushPayload {
+  return {
+    title: "🎂 Aniversário hoje",
+    body: `${input.studentName} faz ${input.age} ${input.age === 1 ? "ano" : "anos"} hoje.`,
+    url: "/?view=alertas",
+    view: "alertas",
+    tag: `aniversario-${input.notificationId}`,
   };
 }
 

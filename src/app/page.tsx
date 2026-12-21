@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   adherence,
   adherenceCounts,
@@ -163,6 +163,13 @@ import {
   PAUSED_STUDENT_NOTICE,
   PAUSE_SETUP_MESSAGE,
 } from "@/lib/pause";
+import {
+  BIRTHDAY_SETUP_MESSAGE,
+  birthdayLabel,
+  isBirthdayOn,
+  isBirthdaySetupMissing,
+  validateBirthDate,
+} from "@/lib/birthday";
 
 type Role = "coach" | "student" | "blocked" | "paused" | "visitor" | null;
 type View = "painel" | "alunos" | "gerador" | "treinos" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento";
@@ -372,11 +379,12 @@ function inviteWhatsAppLink(student: Student, inviteLink: string, billing: Billi
   return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
 }
 
-const emptyHealthForm = { injuryHistory: "", healthConditions: "", weightKg: "", heightCm: "", bodyFatPercent: "" };
+const emptyHealthForm = { birthDate: "", injuryHistory: "", healthConditions: "", weightKg: "", heightCm: "", bodyFatPercent: "" };
 
 function healthFormFromStudent(student?: Student) {
   const num = (value?: number) => value ? String(value).replace(".", ",") : "";
   return {
+    birthDate: student?.birthDate || "",
     injuryHistory: student?.injuryHistory || "",
     healthConditions: student?.healthConditions || "",
     weightKg: num(student?.weightKg),
@@ -396,6 +404,12 @@ function HealthFields({ form, onChange }: {
   return (
     <fieldset className="form" style={{ border: 0, padding: 0, margin: 0 }}>
       <legend><strong>Ficha de saúde</strong> <span className="muted">(opcional, só aluno e treinador veem)</span></legend>
+      <label>Data de nascimento (opcional, para o lembrete de aniversário)
+        <input type="date" value={form.birthDate} max={todayInSaoPaulo()} onChange={(e) => onChange({ ...form, birthDate: e.target.value })} />
+      </label>
+      {form.birthDate && birthdayLabel(form.birthDate, todayInSaoPaulo()) && (
+        <p className="muted">{birthdayLabel(form.birthDate, todayInSaoPaulo())}</p>
+      )}
       <label>Histórico de lesão
         <textarea placeholder="Ex.: tendinite no joelho direito em 2024, já recuperado" value={form.injuryHistory} onChange={(e) => onChange({ ...form, injuryHistory: e.target.value })} />
       </label>
@@ -684,6 +698,8 @@ export default function Home() {
     ...emptyHealthForm,
   });
   const [healthForm, setHealthForm] = useState(emptyHealthForm);
+  const [birthdaySetupMessage, setBirthdaySetupMessage] = useState("");
+  const birthdayEnsuredRef = useRef("");
   const [zoneCalcMessage, setZoneCalcMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
@@ -1021,6 +1037,25 @@ export default function Home() {
     }
   }
 
+  // Lembrete de aniversário de hoje: a régua diária das 9h avisa com o
+  // app fechado; abrir o painel também garante, sem duplicar alerta/push.
+  async function ensureBirthdays(reloadAlerts = false) {
+    if (!configured) return;
+    try {
+      const response = await fetch("/api/birthdays/ensure", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (data.setupMissing) setBirthdaySetupMessage(data.message || BIRTHDAY_SETUP_MESSAGE);
+      else if (response.ok) setBirthdaySetupMessage("");
+      if (reloadAlerts && data.created > 0) await loadStudentsFromSupabase();
+    } catch {
+      // Lembrete é best-effort aqui; a régua diária continua valendo.
+    }
+  }
+
   function pushEnvironment() {
     const supported =
       "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -1122,7 +1157,7 @@ export default function Home() {
       setPushState("ativado");
       setNotice(
         role === "coach"
-          ? "🔔 Notificações ativadas neste aparelho. Feedback de aluno, mensagem, já paguei e novo aluno vão avisar na tela do celular, mesmo com o app fechado."
+          ? "🔔 Notificações ativadas neste aparelho. Feedback de aluno, mensagem, já paguei, novo aluno e aniversário vão avisar na tela do celular, mesmo com o app fechado."
           : "🔔 Notificações ativadas neste aparelho. Recado do treinador e treino atualizado vão avisar na tela do celular, mesmo com o app fechado.",
       );
     } catch {
@@ -1159,6 +1194,15 @@ export default function Home() {
     if (configured && (role === "coach" || role === "student" || role === "blocked" || role === "paused")) {
       void refreshPushState();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role]);
+
+  useEffect(() => {
+    if (!configured || role !== "coach") return;
+    const today = todayInSaoPaulo();
+    if (birthdayEnsuredRef.current === today) return;
+    birthdayEnsuredRef.current = today;
+    void ensureBirthdays(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configured, role]);
 
@@ -2208,6 +2252,7 @@ export default function Home() {
         monthlyFee: Number(row.monthly_fee) > 0 ? Number(row.monthly_fee) : MONTHLY_FEE,
         manualBlock: Boolean(row.manual_block),
         pausedAt: row.paused_at || undefined,
+        birthDate: row.birth_date || undefined,
         billingResumeMonth: row.billing_resume_month || undefined,
         injuryHistory: row.injury_history || undefined,
         healthConditions: row.health_conditions || undefined,
@@ -2315,6 +2360,8 @@ export default function Home() {
       ? Number(String(studentForm.monthlyFee).replace(",", ".")) : MONTHLY_FEE;
     const { profile: health, error: healthError } = validateHealthProfile(studentForm);
     if (healthError) { setError(healthError); return; }
+    const { birthDate, error: birthError } = validateBirthDate(studentForm.birthDate, todayInSaoPaulo());
+    if (birthError) { setError(birthError); return; }
     const healthColumns = {
       injury_history: health.injuryHistory || null,
       health_conditions: health.healthConditions || null,
@@ -2322,19 +2369,42 @@ export default function Home() {
       height_cm: health.heightCm ?? null,
       body_fat_percent: health.bodyFatPercent ?? null,
     };
+    const existingBirthDate = editingId
+      ? students.find((student) => student.id === editingId)?.birthDate
+      : undefined;
+    // Sem data e sem data anterior, nem manda a coluna: o cadastro
+    // continua salvando antes de o SQL do aniversário ser executado.
+    const birthColumns: { birth_date?: string | null } =
+      birthDate || existingBirthDate ? { birth_date: birthDate || null } : {};
+    let birthSaved = !configured || !("birth_date" in birthColumns);
     if (editingId) {
       setStudents((current) => current.map((student) => student.id === editingId ? {
         ...student, name: studentForm.name, email: studentForm.email, phone: studentForm.phone, cpf: studentForm.cpf || undefined,
         monthlyFee, frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones, ...health,
+        birthDate,
       } : student));
       setNotice("Aluno atualizado.");
       if (configured) {
         const supabase = getSupabaseBrowserClient();
-        const { error: updateError } = await supabase!.from("students").update({
+        const payload = {
           full_name: studentForm.name, email: studentForm.email, phone: studentForm.phone,
           cpf: studentForm.cpf || null, monthly_fee: monthlyFee,
           frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level, zones, ...healthColumns,
-        }).eq("id", editingId);
+        };
+        let { error: updateError } = await supabase!.from("students")
+          .update({ ...payload, ...birthColumns }).eq("id", editingId);
+        if (updateError && isBirthdaySetupMissing(updateError) && "birth_date" in birthColumns) {
+          // SQL do aniversário ainda não executado: salva o resto do
+          // cadastro e avisa que só a data ficou de fora.
+          ({ error: updateError } = await supabase!.from("students").update(payload).eq("id", editingId));
+          if (!updateError) {
+            setBirthdaySetupMessage(BIRTHDAY_SETUP_MESSAGE);
+            setError("Aluno atualizado, mas a data de nascimento ainda não salvou. " + BIRTHDAY_SETUP_MESSAGE);
+          }
+        } else if (!updateError) {
+          birthSaved = true;
+          setBirthdaySetupMessage("");
+        }
         if (updateError) setError(`Atualizou na tela, mas não salvou no Supabase: ${updateError.message}. Se falar de monthly_fee, execute o SQL yesplay-bloqueio-manual.sql; se falar de injury_history ou weight_kg, execute o SQL yesplay-ficha-saude.sql.`);
       }
     } else {
@@ -2342,6 +2412,7 @@ export default function Home() {
         id: `aluno-${Date.now()}`, name: studentForm.name, email: studentForm.email, phone: studentForm.phone, cpf: studentForm.cpf || undefined,
         frequency: studentForm.frequency, goal: studentForm.goal, level: studentForm.level,
         monthlyFee, paymentStatus: "pendente", zones, targets: [], planned: 0, completed: 0, adapted: 0, ...health,
+        birthDate,
         streak: 0, weeklyKm: [], paceHistory: [],
       };
       setStudents((current) => [...current, student]);
@@ -2351,10 +2422,23 @@ export default function Home() {
         const supabase = getSupabaseBrowserClient();
         const { data: auth } = await supabase!.auth.getUser();
         if (auth.user) {
-          const { data: inserted, error: insertError } = await supabase!.from("students").insert({
+          const payload = {
             coach_id: auth.user.id, full_name: student.name, email: student.email, phone: student.phone, cpf: student.cpf || null,
             frequency: student.frequency, goal: student.goal, level: student.level, zones, monthly_fee: monthlyFee, ...healthColumns,
-          }).select("id").single();
+          };
+          let { data: inserted, error: insertError } = await supabase!.from("students")
+            .insert({ ...payload, ...birthColumns }).select("id").single();
+          if (insertError && isBirthdaySetupMissing(insertError) && "birth_date" in birthColumns) {
+            ({ data: inserted, error: insertError } = await supabase!.from("students")
+              .insert(payload).select("id").single());
+            if (!insertError) {
+              setBirthdaySetupMessage(BIRTHDAY_SETUP_MESSAGE);
+              setError("Aluno cadastrado, mas a data de nascimento ainda não salvou. " + BIRTHDAY_SETUP_MESSAGE);
+            }
+          } else if (!insertError) {
+            birthSaved = true;
+            setBirthdaySetupMessage("");
+          }
           if (insertError) setError(`Não salvou no Supabase: ${insertError.message}. Se falar de injury_history ou weight_kg, execute o SQL yesplay-ficha-saude.sql.`);
           else if (inserted?.id) {
             setStudents((current) => current.map((item) => item.id === student.id ? { ...item, id: inserted.id } : item));
@@ -2365,6 +2449,10 @@ export default function Home() {
     }
     setEditingId(null);
     setStudentForm({ ...studentForm, name: "", email: "", phone: "", cpf: "", goal: "", ...emptyHealthForm });
+    // Aniversário é hoje: gera o lembrete agora, sem esperar a régua.
+    if (configured && birthSaved && birthDate && isBirthdayOn(birthDate, todayInSaoPaulo())) {
+      await ensureBirthdays(true);
+    }
   }
 
   function calculateZones() {
@@ -3492,8 +3580,11 @@ export default function Home() {
     setError("");
     const { profile: health, error: healthError } = validateHealthProfile(healthForm);
     if (healthError) { setError(healthError); return; }
+    const { birthDate, error: birthError } = validateBirthDate(healthForm.birthDate, todayInSaoPaulo());
+    if (birthError) { setError(birthError); return; }
     setBusy(true);
     try {
+      let birthSaved = !configured;
       if (configured) {
         const supabase = getSupabaseBrowserClient();
         const { error: rpcError } = await supabase!.rpc("update_my_health_profile", {
@@ -3502,11 +3593,38 @@ export default function Home() {
           p_weight_kg: health.weightKg ?? null,
           p_height_cm: health.heightCm ?? null,
           p_body_fat_percent: health.bodyFatPercent ?? null,
+          p_birth_date: birthDate || null,
         });
-        if (rpcError) throw new Error(`${rpcError.message}. Se falar que a função não existe, peça ao treinador para executar o SQL yesplay-ficha-saude.sql no Supabase.`);
+        if (rpcError && isBirthdaySetupMissing(rpcError)) {
+          // SQL do aniversário ainda não executado: a ficha antiga
+          // continua salvando; só a data de nascimento fica de fora.
+          const { error: legacyError } = await supabase!.rpc("update_my_health_profile", {
+            p_injury_history: health.injuryHistory || null,
+            p_health_conditions: health.healthConditions || null,
+            p_weight_kg: health.weightKg ?? null,
+            p_height_cm: health.heightCm ?? null,
+            p_body_fat_percent: health.bodyFatPercent ?? null,
+          });
+          if (legacyError) throw new Error(`${legacyError.message}. Se falar que a função não existe, peça ao treinador para executar o SQL yesplay-ficha-saude.sql no Supabase.`);
+          if ((birthDate || "") !== (currentStudent.birthDate || "")) {
+            setStudents((current) => current.map((student) => student.id === currentStudent.id ? { ...student, ...health } : student));
+            setNotice("Ficha de saúde atualizada. Só você e seu treinador veem esses dados.");
+            setError("A data de nascimento ainda não salvou: peça ao treinador para executar o SQL yesplay-aniversario-aluno.sql no Supabase.");
+            return;
+          }
+          birthSaved = true;
+        } else if (rpcError) {
+          throw new Error(`${rpcError.message}. Se falar que a função não existe, peça ao treinador para executar o SQL yesplay-ficha-saude.sql no Supabase.`);
+        } else {
+          birthSaved = true;
+        }
       }
-      setStudents((current) => current.map((student) => student.id === currentStudent.id ? { ...student, ...health } : student));
+      setStudents((current) => current.map((student) => student.id === currentStudent.id ? { ...student, ...health, birthDate } : student));
       setNotice("Ficha de saúde atualizada. Só você e seu treinador veem esses dados.");
+      // Aniversário é hoje: o lembrete do treinador nasce agora.
+      if (configured && birthSaved && birthDate && isBirthdayOn(birthDate, todayInSaoPaulo())) {
+        await ensureBirthdays(false);
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não foi possível salvar a ficha de saúde.");
     } finally { setBusy(false); }
@@ -3816,7 +3934,7 @@ export default function Home() {
                       <div className="row" key={alert.id}>
                         <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p></div>
                         {alert.isNew && <span className="pill pago">novo</span>}
-                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
+                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind === "aniversario" ? "aniversário" : alert.kind}</span>
                       </div>
                     ))}
                     {!alerts.length && <p className="muted">Nenhum alerta no momento.</p>}
@@ -4031,6 +4149,9 @@ export default function Home() {
             <section className="grid two" aria-labelledby="titulo-alunos">
               <article className="card">
                 <h2 id="titulo-alunos">{editingId ? "Editar aluno" : "Cadastrar aluno"}</h2>
+                {birthdaySetupMessage && (
+                  <p className="notice" role="status"><strong>Aniversário ainda não ativado.</strong> {birthdaySetupMessage}</p>
+                )}
                 <form className="form" onSubmit={saveStudent}>
                   <label>Nome<input id="aluno-nome" required value={studentForm.name} onChange={(e) => setStudentForm({ ...studentForm, name: e.target.value })} /></label>
                   <div className="form-row">
@@ -4173,6 +4294,9 @@ export default function Home() {
                             <p className="muted">🎯 {raceTargetLabel(target)}{target.goalTime ? ` · tempo alvo ${target.goalTime}` : ""}</p>
                           ) : null;
                         })()}
+                        {student.birthDate && birthdayLabel(student.birthDate, todayInSaoPaulo()) && (
+                          <p className="muted">{birthdayLabel(student.birthDate, todayInSaoPaulo())}</p>
+                        )}
                         {healthSummary(student) && <p className="muted">Ficha de saúde: {healthSummary(student)}</p>}
                         {student.injuryHistory && <p className="muted">⚠️ Lesão: {student.injuryHistory}</p>}
                         {student.healthConditions && <p className="muted">⚠️ Saúde: {student.healthConditions}</p>}
@@ -4990,14 +5114,14 @@ export default function Home() {
           {view === "alertas" && role === "coach" && (
             <section className="card" aria-labelledby="titulo-alertas">
               <h2 id="titulo-alertas">Notificações para o treinador</h2>
-              <p className="muted">Novo aluno no app, feedback, dor, treino perdido, pagamento e mensagem dos alunos. Toque em Excluir para apagar um aviso sem excluir o aluno.</p>
+              <p className="muted">Aniversário do aluno, novo aluno no app, feedback, dor, treino perdido, pagamento e mensagem dos alunos. Toque em Excluir para apagar um aviso sem excluir o aluno.</p>
               <div className="list">
                 {alerts.map((alert) => (
                   <div className="row" key={alert.id}>
                     <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
                     <div className="actions">
                       {alert.isNew && <span className="pill pago">novo</span>}
-                      <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
+                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
                       <button className="btn small danger" disabled={deleteBusy} onClick={() => void deleteAlert(alert)}>Excluir</button>
                     </div>
                   </div>
@@ -5333,6 +5457,9 @@ export default function Home() {
                 Todos os campos são opcionais e você pode atualizar quando quiser.
               </p>
               {healthSummary(currentStudent) && <p>Resumo atual: <strong>{healthSummary(currentStudent)}</strong></p>}
+              {currentStudent.birthDate && birthdayLabel(currentStudent.birthDate, todayInSaoPaulo()) && (
+                <p>{birthdayLabel(currentStudent.birthDate, todayInSaoPaulo())}</p>
+              )}
               <form className="form" onSubmit={saveMyHealth}>
                 <HealthFields form={healthForm} onChange={setHealthForm} />
                 <button className="btn primary" disabled={busy}>{busy ? "Salvando..." : "Salvar minha ficha"}</button>
