@@ -177,7 +177,7 @@ describe("geração do período por meta", () => {
       expect(draft.workouts.some((w) => w.distanceKm === goalKm && w.week === 8)).toBe(true);
       // Treino forte de segunda em 4 blocos, com pace e velocidade.
       const strong = draft.workouts.find((w) => w.week === 1 && w.weekday === "Segunda")!;
-      expect(strong.description).toContain("Bloco 1 · Aquecimento");
+      expect(strong.description).toContain("Bloco 1 · Educativos");
       expect(strong.description).toContain("km/h");
     }
   });
@@ -612,7 +612,7 @@ describe("modelo avançado 21 km e 42 km derivado (planilha de Jefferson, 2026-1
     const tuesday = draft.workouts.find((w) => w.week === 1 && w.weekday === "Terça")!;
     expect(tuesday.title).toContain("Repetições em 2 blocos");
     expect(tuesday.description).toContain("2x4x800m Z4/Z5");
-    expect(tuesday.description).toContain("Bloco 1 · Aquecimento");
+    expect(tuesday.description).toContain("Bloco 1 · Educativos");
     expect(tuesday.description).toContain("km/h");
     const thursday = draft.workouts.find((w) => w.week === 1 && w.weekday === "Quinta")!;
     expect(thursday.title).toContain("ritmo");
@@ -742,7 +742,7 @@ describe("planilha com data de início e de fim", () => {
     expect(Math.max(...longs.map((w) => w.distanceKm))).toBeLessThanOrEqual(4);
     expect(Math.max(...draft.workouts.map((w) => w.distanceKm))).toBeLessThanOrEqual(5);
     expect(draft.workouts.every((w) => !w.description.includes("Z5"))).toBe(true);
-    expect(draft.workouts.some((w) => w.description.includes("Bloco 1 · Aquecimento"))).toBe(true);
+    expect(draft.workouts.some((w) => w.description.includes("Bloco 1 · Educativos"))).toBe(true);
     expect(draft.workouts.some((w) => w.description.includes("km/h"))).toBe(true);
   });
 
@@ -1047,8 +1047,8 @@ describe("pedido escrito na descrição da Criação de treinos (2026-12-18)", (
     expect(draft.workouts.filter((w) => w.type === "longo").every((w) => w.distanceKm <= 8)).toBe(true);
     // Forte em 4 blocos, controlado no começo, pace/velocidade das zonas dela.
     const forte = week1.find((w) => w.weekday === "Terça")!;
-    expect(forte.description).toContain("Bloco 1 · Aquecimento");
-    expect(forte.description).toContain("Bloco 2 · Educativos");
+    expect(forte.description).toContain("Bloco 1 · Educativos");
+    expect(forte.description).toContain("Bloco 2 · Aquecimento");
     expect(forte.description).toContain("Bloco 3 · Treino alvo");
     expect(forte.description).toContain("Bloco 4 · Desaquecimento");
     expect(forte.description).toContain("Z3/Z4 (");
@@ -1095,8 +1095,8 @@ describe("copiar treino de outro aluno (2026-12-18)", () => {
       week: 1, weekday: "Segunda", title: "Intervalado forte", type: "intervalado", distanceKm: 9,
       scheduledOn: "2026-12-14", status: "feito", actualKm: 9, feedback: "foi bem", effort: 8,
       description: [
-        "Bloco 1 · Aquecimento: 1km Z1 (6'00–5'30/km · 10,0–10,9 km/h) + 400m Z1 (6'00–5'30/km · 10,0–10,9 km/h).",
-        "Bloco 2 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
+        "Bloco 1 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
+        "Bloco 2 · Aquecimento: 1km Z1 (6'00–5'30/km · 10,0–10,9 km/h) + 400m Z1 (6'00–5'30/km · 10,0–10,9 km/h).",
         "Bloco 3 · Treino alvo: 6x1.000m Z4 (4'50–4'30/km · 12,4–13,3 km/h) com [2' trote Z1 (6'00–5'30/km · 10,0–10,9 km/h)] + 4x400m Z5 (4'30–4'10/km · 13,3–14,4 km/h).",
         "Bloco 4 · Desaquecimento: 1km Z1 (6'00–5'30/km · 10,0–10,9 km/h).",
       ].join("\n"),

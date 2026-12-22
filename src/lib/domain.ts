@@ -407,7 +407,7 @@ export function zpRange(zones: Student["zones"], from: ZoneKey, to: ZoneKey): st
 
 /**
  * Treino forte/qualidade montado em blocos, no formato do Jefferson:
- * Bloco 1 aquecimento, Bloco 2 educativos, Bloco 3 treino alvo
+ * Bloco 1 educativos, Bloco 2 aquecimento, Bloco 3 treino alvo
  * (parte principal) e Bloco 4 desaquecimento. Um bloco por linha,
  * no formato do Jefferson: distância primeiro, zona em segundo e
  * parênteses só no pace e velocidade (ex.: "5km Z1 (pace · velocidade)").
@@ -416,8 +416,8 @@ export function zpRange(zones: Student["zones"], from: ZoneKey, to: ZoneKey): st
  */
 export function strongWorkout(zones: Student["zones"], target: string): string {
   return [
-    `Bloco 1 · Aquecimento: 1km Z1${zp(zones, "Z1")} + 400m Z1${zp(zones, "Z1")}.`,
-    "Bloco 2 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
+    "Bloco 1 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
+    `Bloco 2 · Aquecimento: 1km Z1${zp(zones, "Z1")} + 400m Z1${zp(zones, "Z1")}.`,
     `Bloco 3 · Treino alvo: ${target}`,
     `Bloco 4 · Desaquecimento: 1km Z1${zp(zones, "Z1")}.`,
   ].join("\n");
@@ -788,10 +788,10 @@ export function generateCycle(input: {
       student.id, raceWeek, WEEKDAY_NAMES[raceWeekdayIndex],
       `Prova alvo: ${race.name}`, "prova",
       [
+        "Bloco 1 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
         race.distanceKm >= 21
-          ? `Bloco 1 · Aquecimento: 800m Z1${zp(z, "Z1")}, só para soltar as pernas.`
-          : `Bloco 1 · Aquecimento: 1km Z1${zp(z, "Z1")} + 400m Z1${zp(z, "Z1")}.`,
-        "Bloco 2 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
+          ? `Bloco 2 · Aquecimento: 800m Z1${zp(z, "Z1")}, só para soltar as pernas.`
+          : `Bloco 2 · Aquecimento: 1km Z1${zp(z, "Z1")} + 400m Z1${zp(z, "Z1")}.`,
         `Bloco 3 · Treino alvo: PROVA ${race.name} — ${formatDistanceKm(race.distanceKm)}km` +
           `${race.location ? ` em ${race.location}` : ""}` +
           `${race.goalTime ? `, tempo alvo ${race.goalTime}${goalPace ? ` (${goalPace})` : ""}` : ""}. ` +

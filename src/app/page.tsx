@@ -206,7 +206,7 @@ const statusLabel: Record<WorkoutStatus, string> = {
 
 /**
  * Descrição do treino linha a linha: treino forte vem em blocos
- * ("Bloco 1 · Aquecimento: ...") e cada bloco aparece separado, com o
+ * ("Bloco 1 · Educativos: ...") e cada bloco aparece separado, com o
  * nome em destaque. Descrição antiga em texto corrido continua igual.
  */
 function WorkoutDescription({ description }: { description: string }) {
@@ -5112,7 +5112,7 @@ export default function Home() {
                               })} />
                             </label>
                           </div>
-                          <label className="form">Descrição (treino forte vem em blocos: aquecimento, educativos, treino alvo e desaquecimento)
+                          <label className="form">Descrição (treino forte vem em blocos: educativos, aquecimento, treino alvo e desaquecimento)
                             <textarea rows={Math.max(4, workout.description.split("\n").length + 2)} value={workout.description} onChange={(e) => setDraft({
                               ...draft,
                               workouts: draft.workouts.map((item) => item.id === workout.id ? { ...item, description: e.target.value } : item),
@@ -5300,7 +5300,7 @@ export default function Home() {
                                         <input inputMode="decimal" value={workoutEditForm.distanceKm} onChange={(e) => setWorkoutEditForm({ ...workoutEditForm, distanceKm: e.target.value })} />
                                       </label>
                                     </div>
-                                    <label>Descrição (treino forte vem em blocos: aquecimento, educativos, treino alvo e desaquecimento)
+                                    <label>Descrição (treino forte vem em blocos: educativos, aquecimento, treino alvo e desaquecimento)
                                       <textarea
                                         rows={Math.max(4, workoutEditForm.description.split("\n").length + 2)}
                                         value={workoutEditForm.description}

@@ -1689,8 +1689,8 @@ export function generateGoalPlan(input: {
             raceInPeriod ? `Prova alvo: ${race!.name}` : `Treino alvo da meta: ${formatDistanceKm(goalKm)}km`,
             raceInPeriod ? "prova" : "simulado",
             [
-              `Bloco 1 · Aquecimento: 1km Z1${zp(z, "Z1")} + 400m Z1${zp(z, "Z1")}.`,
-              "Bloco 2 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
+              "Bloco 1 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
+              `Bloco 2 · Aquecimento: 1km Z1${zp(z, "Z1")} + 400m Z1${zp(z, "Z1")}.`,
               `Bloco 3 · Treino alvo: ${raceInPeriod ? `PROVA ${race!.name} — ` : ""}${formatDistanceKm(goalKm)}km` +
                 `${raceInPeriod && race!.location ? ` em ${race!.location}` : ""}` +
                 `${raceInPeriod && race!.goalTime ? `, tempo alvo ${race!.goalTime}${goalPace ? ` (${goalPace})` : ""}` : ""}. ` +
@@ -1798,10 +1798,10 @@ export function generateGoalPlan(input: {
         raceInPeriod ? `Prova alvo: ${race!.name}` : `Treino alvo da meta: ${formatDistanceKm(goalKm)}km`,
         raceInPeriod ? "prova" : "simulado",
         [
+          "Bloco 1 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
           goalKm >= 21
-            ? `Bloco 1 · Aquecimento: 800m Z1${zp(z, "Z1")}, só para soltar as pernas.`
-            : `Bloco 1 · Aquecimento: 1km Z1${zp(z, "Z1")} + 400m Z1${zp(z, "Z1")}.`,
-          "Bloco 2 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
+            ? `Bloco 2 · Aquecimento: 800m Z1${zp(z, "Z1")}, só para soltar as pernas.`
+            : `Bloco 2 · Aquecimento: 1km Z1${zp(z, "Z1")} + 400m Z1${zp(z, "Z1")}.`,
           `Bloco 3 · Treino alvo: ${raceInPeriod ? `PROVA ${race!.name} — ` : ""}${formatDistanceKm(goalKm)}km` +
             `${raceInPeriod && race!.location ? ` em ${race!.location}` : ""}` +
             `${raceInPeriod && race!.goalTime ? `, tempo alvo ${race!.goalTime}${goalPace ? ` (${goalPace})` : ""}` : ""}. ` +
@@ -1888,8 +1888,8 @@ export function generateGoalPlan(input: {
     const raceWorkout = goalWorkout(student.id, raceWeek, raceWeekday,
       `Prova alvo: ${race!.name}`, "prova",
       [
-        `Bloco 1 · Aquecimento: 800m Z1${zp(z, "Z1")}, só para soltar as pernas.`,
-        "Bloco 2 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
+        "Bloco 1 · Educativos: mobilidade + 3x100m acelerações progressivas, sem forçar.",
+        `Bloco 2 · Aquecimento: 800m Z1${zp(z, "Z1")}, só para soltar as pernas.`,
         `Bloco 3 · Treino alvo: PROVA ${race!.name} — ${formatDistanceKm(race!.distanceKm)}km` +
           `${race!.location ? ` em ${race!.location}` : ""}` +
           `${race!.goalTime ? `, tempo alvo ${race!.goalTime}${goalPace ? ` (${goalPace})` : ""}` : ""}. Largar controlado e fechar forte.`,

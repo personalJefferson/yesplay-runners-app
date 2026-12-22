@@ -114,7 +114,7 @@ describe("modelos de treino", () => {
     // aquecimento e trote de recuperação também levam o pace leve
     const forte = cycle3.workouts.find((w) => w.week === 2 && w.weekday === "Segunda")!;
     expect(forte.description).toContain("2' trote Z2 (5'30–5'05/km · 10,9–11,8 km/h)");
-    expect(forte.description).toContain("Bloco 1 · Aquecimento: 1km Z1 (6'15–5'35/km");
+    expect(forte.description).toContain("Bloco 2 · Aquecimento: 1km Z1 (6'15–5'35/km");
   });
 
   it("converte pace para velocidade invertendo a faixa", () => {
@@ -144,8 +144,8 @@ describe("modelos de treino", () => {
 
   it("treino forte vem em 4 blocos nos modelos de 3, 4 e 5 dias", () => {
     const blocos = [
-      "Bloco 1 · Aquecimento:",
-      "Bloco 2 · Educativos:",
+      "Bloco 1 · Educativos:",
+      "Bloco 2 · Aquecimento:",
       "Bloco 3 · Treino alvo:",
       "Bloco 4 · Desaquecimento:",
     ];
@@ -162,9 +162,9 @@ describe("modelos de treino", () => {
         expect(linhas).toHaveLength(4);
         blocos.forEach((bloco, i) => expect(linhas[i].startsWith(bloco)).toBe(true));
         // aquecimento e desaquecimento em Z1 com pace e velocidade
-        expect(linhas[0]).toContain("Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
-        expect(linhas[1]).toContain("educativos");
-        expect(linhas[1]).toContain("acelerações");
+        expect(linhas[0]).toContain("educativos");
+        expect(linhas[0]).toContain("acelerações");
+        expect(linhas[1]).toContain("Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
         expect(linhas[3]).toContain("1km Z1 (6'15–5'35/km · 9,6–10,7 km/h)");
       }
       // leve e longo não viram treino em blocos nem treino forte
@@ -317,8 +317,8 @@ describe("formato distância, zona, pace e velocidade (Jefferson, 2026-12-18)", 
     expect(longo.description).toMatch(/\d+(,\d+)?km Z2\/Z3 \(/);
     const forte = cycle.workouts.find((w) => w.week === 1 && w.weekday === "Segunda")!;
     expect(forte.description.split("\n")).toEqual([
-      "Bloco 1 · Aquecimento: 1km Z1 (6'15–5'35/km · 9,6–10,7 km/h) + 400m Z1 (6'15–5'35/km · 9,6–10,7 km/h).",
-      "Bloco 2 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
+      "Bloco 1 · Educativos: educativos técnicos + mobilidade + 3x200m acelerações.",
+      "Bloco 2 · Aquecimento: 1km Z1 (6'15–5'35/km · 9,6–10,7 km/h) + 400m Z1 (6'15–5'35/km · 9,6–10,7 km/h).",
       expect.stringContaining("Bloco 3 · Treino alvo: 5x1.000m Z4 (4'34–4'21/km · 13,1–13,8 km/h) com [2' trote Z1 (6'15–5'35/km · 9,6–10,7 km/h)]"),
       "Bloco 4 · Desaquecimento: 1km Z1 (6'15–5'35/km · 9,6–10,7 km/h).",
     ]);
@@ -343,7 +343,7 @@ describe("formato distância, zona, pace e velocidade (Jefferson, 2026-12-18)", 
     const cycle = generateCycle({ student: semZonas, weeks: 4 });
     expect(cycle.workouts.find((w) => w.weekday === "Quarta")!.description).toBe("7km Z2 + educativos técnicos.");
     const forte = cycle.workouts.find((w) => w.week === 1 && w.weekday === "Segunda")!;
-    expect(forte.description).toContain("Bloco 1 · Aquecimento: 1km Z1 + 400m Z1.");
+    expect(forte.description).toContain("Bloco 2 · Aquecimento: 1km Z1 + 400m Z1.");
     expect(forte.description).toContain("5x1.000m Z4 com [2' trote Z1].");
     expect(forte.description).not.toContain("(");
   });
