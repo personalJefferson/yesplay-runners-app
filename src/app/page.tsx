@@ -65,7 +65,7 @@ import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type Evo
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
 import { feedbackStudentWorkouts, studentWeekLabel, studentWeekWindow, todayInSaoPaulo, visibleStudentWorkouts } from "@/lib/studentWeek";
 import { feedbackFormFromWorkout, feedbackSuccessMessage, hasPostedFeedback, preservedFeedbackNumbers } from "@/lib/feedbackNotice";
-import { manualLinkCandidateIds, stravaMatchLabel } from "@/lib/strava";
+import { manualLinkCandidateIds, stravaDataLines, stravaMatchLabel } from "@/lib/strava";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -223,6 +223,24 @@ function WorkoutDescription({ description }: { description: string }) {
   );
 }
 
+
+/**
+ * Bloco "Dados do Strava" no treino sincronizado: o que foi feito lá
+ * (distância, tempo, pace médio, FC média, data/hora) ao lado do
+ * planejado, para Jefferson verificar planejado × feito num olhar.
+ * Só resumo, sem mapa; visitante demo nunca tem esse dado.
+ */
+function StravaDataBlock({ workout }: { workout: Workout }) {
+  if (!workout.strava) return null;
+  return (
+    <div style={{ margin: "8px 0", padding: "8px 10px", border: "1px solid var(--border)", borderRadius: 10 }}>
+      <p style={{ margin: "2px 0" }}><strong>🏃 Dados do Strava</strong></p>
+      {stravaDataLines(workout.distanceKm, workout.strava).map((line) => (
+        <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
+      ))}
+    </div>
+  );
+}
 
 /** Gráfico de linha simples (SVG), sem biblioteca: pontos + valores. */
 function EvolutionLineChart({ records, values, format, invert, color, ariaLabel }: {
@@ -2301,7 +2319,7 @@ export default function Home() {
     setBillingForm({ billingStartDate: billing.billingStartDate, dueDay: String(billing.dueDay) });
     const billingNow = billingCycleState(billing, todayInSaoPaulo(), false);
     const referenceMonth = billingNow.referenceMonth;
-    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult] = await Promise.all([
+    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult, stravaResult] = await Promise.all([
       supabase.from("payments").select("student_id, status").eq("reference_month", referenceMonth).in("student_id", studentIds),
       supabase
         .from("workouts")
@@ -2311,7 +2329,7 @@ export default function Home() {
         .order("week_number"),
       supabase
         .from("workout_feedback")
-        .select("workout_id, student_id, status, actual_km, avg_pace_seconds, effort, pain, comment, created_at")
+        .select("workout_id, student_id, status, actual_km, avg_pace_seconds, effort, pain, comment, created_at, duration_minutes, avg_heart_rate, source")
         .in("student_id", studentIds)
         .order("created_at", { ascending: false }),
       profileId
@@ -2329,12 +2347,23 @@ export default function Home() {
             .is("accepted_at", null)
             .gt("expires_at", new Date().toISOString())
             .order("created_at", { ascending: false }),
+      // Resumo do Strava para o treinador verificar (RLS: aluno vê o
+      // próprio, treinador o dos alunos dele; visitante não vê nada).
+      // Sem a tabela (SQL não executado), o erro é ignorado abaixo.
+      supabase
+        .from("strava_activities")
+        .select("workout_id, started_at, local_date, distance_km, moving_time_seconds, avg_pace_seconds, avg_heart_rate")
+        .in("student_id", studentIds)
+        .not("workout_id", "is", null),
     ]);
     const paymentByStudent = new Map((paymentRows || []).map((row) => [row.student_id, row.status]));
     const statusMap: Record<string, WorkoutStatus> = {
       pending: "pendente", done: "feito", adapted: "adaptado", missed: "nao-feito",
     };
     const feedbackByWorkout = new Map((feedbackRows || []).map((row) => [row.workout_id, row]));
+    const stravaByWorkout = new Map(
+      (stravaResult.error ? [] : stravaResult.data || []).map((row) => [row.workout_id, row]),
+    );
     const loadedWorkouts: Workout[] = (workoutRows || []).map((row) => {
       const fb = feedbackByWorkout.get(row.id);
       const paceSeconds = fb?.avg_pace_seconds ? Number(fb.avg_pace_seconds) : 0;
@@ -2356,6 +2385,30 @@ export default function Home() {
         actualPaceSeconds: paceSeconds || undefined,
         scheduledOn: row.scheduled_on || undefined,
         feedbackAt: fb?.created_at || undefined,
+        strava: (() => {
+          const activity = stravaByWorkout.get(row.id);
+          if (activity) {
+            return {
+              distanceKm: Number(activity.distance_km || 0),
+              movingTimeSeconds: Number(activity.moving_time_seconds || 0) || undefined,
+              avgPaceSeconds: activity.avg_pace_seconds ? Number(activity.avg_pace_seconds) : undefined,
+              avgHeartRate: activity.avg_heart_rate ? Number(activity.avg_heart_rate) : undefined,
+              startedAt: activity.started_at || undefined,
+              localDate: activity.local_date || undefined,
+            };
+          }
+          // Reserva: feedback nascido do Strava sem linha de atividade.
+          if (fb?.source === "strava" && fb.actual_km != null) {
+            return {
+              distanceKm: Number(fb.actual_km),
+              movingTimeSeconds: fb.duration_minutes ? Math.round(Number(fb.duration_minutes) * 60) : undefined,
+              avgPaceSeconds: paceSeconds || undefined,
+              avgHeartRate: fb.avg_heart_rate ? Number(fb.avg_heart_rate) : undefined,
+              localDate: row.scheduled_on || undefined,
+            };
+          }
+          return undefined;
+        })(),
         cycleId: row.cycle_id || undefined,
         cycleTitle: row.training_cycles?.title || undefined,
         cycleStartsOn: row.training_cycles?.starts_on || undefined,
@@ -5147,6 +5200,14 @@ export default function Home() {
                                   <>
                                     <h3>{workout.title} · {String(workout.distanceKm).replace(".", ",")} km</h3>
                                     <WorkoutDescription description={workout.description} />
+                                    <StravaDataBlock workout={workout} />
+                                    {(workout.effort || workout.pain) && (
+                                      <p className="muted">
+                                        {workout.effort ? `Esforço ${workout.effort}/10` : ""}
+                                        {workout.effort && workout.pain ? " · " : ""}
+                                        {workout.pain ? `Dor: ${workout.pain}` : ""}
+                                      </p>
+                                    )}
                                     {workout.feedback && <p className="muted">Feedback do aluno: {workout.feedback}</p>}
                                     <div className="actions" style={{ marginTop: 10 }}>
                                       <button className="btn small blue" onClick={() => startEditPublishedWorkout(workout)}>
@@ -5437,6 +5498,7 @@ export default function Home() {
                         <p className="workout-day">{workout.weekday}</p>
                         <h3>{workout.title} · {workout.distanceKm} km</h3>
                         <WorkoutDescription description={workout.description} />
+                        <StravaDataBlock workout={workout} />
                         {workout.feedback && <p className="muted">Seu feedback: {workout.feedback}</p>}
                         {hasPostedFeedback(workout) && (
                           <p className="muted"><strong>{workout.effort ? `Feedback postado ✓ · esforço ${workout.effort}/10` : "Treino registrado ✓ — falta completar esforço e dor"}</strong></p>

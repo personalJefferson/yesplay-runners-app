@@ -201,6 +201,92 @@ export function isStravaSetupMissing(error: { message?: string; code?: string } 
   );
 }
 
+/** Resumo do Strava como aparece para o treinador verificar o treino. */
+export interface StravaWorkoutData {
+  distanceKm: number;
+  movingTimeSeconds?: number;
+  avgPaceSeconds?: number;
+  avgHeartRate?: number;
+  /** Instante de início (ISO), quando guardado. */
+  startedAt?: string;
+  /** Data local (aaaa-mm-dd) em America/Sao_Paulo, quando guardada. */
+  localDate?: string;
+}
+
+function kmBR(km: number): string {
+  return `${String(Math.round(km * 100) / 100).replace(".", ",")} km`;
+}
+
+/** Tempo em movimento legível: "42min10s" ou "1h05min". */
+export function formatStravaDuration(seconds?: number): string {
+  if (!seconds || seconds <= 0) return "";
+  const total = Math.round(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  if (hours) return `${hours}h${String(minutes).padStart(2, "0")}min`;
+  return rest ? `${minutes}min${String(rest).padStart(2, "0")}s` : `${minutes}min`;
+}
+
+/** Pace médio legível: "5'12\"/km". */
+export function formatStravaPace(paceSeconds?: number): string {
+  if (!paceSeconds || paceSeconds <= 0) return "";
+  const total = Math.round(paceSeconds);
+  return `${Math.floor(total / 60)}'${String(total % 60).padStart(2, "0")}"/km`;
+}
+
+/** Data e hora da atividade em America/Sao_Paulo: "22/12 às 06:40". */
+export function formatStravaStartedAt(startedAt?: string, localDate?: string): string {
+  if (startedAt) {
+    const date = new Date(startedAt);
+    if (!Number.isNaN(date.getTime())) {
+      const day = new Intl.DateTimeFormat("pt-BR", {
+        timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit",
+      }).format(date);
+      const time = new Intl.DateTimeFormat("pt-BR", {
+        timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hour12: false,
+      }).format(date);
+      return `${day} às ${time}`;
+    }
+  }
+  const match = (localDate || "").slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return match ? `${match[3]}/${match[2]}` : "";
+}
+
+/**
+ * Linhas do bloco "Dados do Strava": planejado × feito num olhar, para
+ * Jefferson verificar como foi o treino. Feito bem abaixo do planejado
+ * aparece na comparação, mas o status continua feito (regra "sempre").
+ */
+export function stravaDataLines(plannedKm: number, data: StravaWorkoutData): string[] {
+  const doneParts = [kmBR(data.distanceKm)];
+  const duration = formatStravaDuration(data.movingTimeSeconds);
+  if (duration) doneParts.push(`em ${duration}`);
+  const pace = formatStravaPace(data.avgPaceSeconds);
+  if (pace) doneParts.push(`pace médio ${pace}`);
+  if (data.avgHeartRate) doneParts.push(`FC média ${Math.round(data.avgHeartRate)} bpm`);
+  const lines = [`Feito: ${doneParts.join(" · ")}`];
+  if (plannedKm > 0) {
+    const percent = Math.round((data.distanceKm / plannedKm) * 100);
+    lines.push(
+      `Planejado: ${kmBR(plannedKm)} — fez ${percent}% do planejado`,
+    );
+  }
+  const when = formatStravaStartedAt(data.startedAt, data.localDate);
+  if (when) lines.push(`Atividade em ${when}`);
+  return lines;
+}
+
+/** Resumo curto para o alerta do treinador, sem dado de saúde. */
+export function stravaAlertSummary(data: StravaWorkoutData): string {
+  const parts = [kmBR(data.distanceKm)];
+  const pace = formatStravaPace(data.avgPaceSeconds);
+  if (pace) parts.push(`pace médio ${pace}`);
+  const duration = formatStravaDuration(data.movingTimeSeconds);
+  if (duration) parts.push(`em ${duration}`);
+  return parts.join(" · ");
+}
+
 export function stravaScopeGranted(scope: string | null | undefined): boolean {
   return String(scope || "").split(/[,\s]+/).includes("activity:read_all");
 }

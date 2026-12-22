@@ -5,7 +5,12 @@ import {
   isSyncableSport,
   manualLinkCandidateIds,
   matchStravaActivity,
+  formatStravaDuration,
+  formatStravaPace,
+  formatStravaStartedAt,
   saoPauloDateOf,
+  stravaAlertSummary,
+  stravaDataLines,
   stravaMatchLabel,
   stravaScopeGranted,
   summarizeStravaActivity,
@@ -131,5 +136,42 @@ describe("resumo e filtros da atividade", () => {
     expect(isStravaSetupMissing({ message: "outro erro" })).toBe(false);
     expect(stravaScopeGranted("read,activity:read_all")).toBe(true);
     expect(stravaScopeGranted("read")).toBe(false);
+  });
+});
+
+describe("dados do Strava para o treinador verificar (planejado x feito)", () => {
+  const data = {
+    distanceKm: 8.5, movingTimeSeconds: 2530, avgPaceSeconds: 298,
+    avgHeartRate: 149, startedAt: "2026-12-22T09:40:00Z", localDate: "2026-12-22",
+  };
+
+  it("formata tempo, pace e data/hora em São Paulo", () => {
+    expect(formatStravaDuration(2530)).toBe("42min10s");
+    expect(formatStravaDuration(3900)).toBe("1h05min");
+    expect(formatStravaDuration(0)).toBe("");
+    expect(formatStravaPace(298)).toBe("4'58\"/km");
+    expect(formatStravaStartedAt(data.startedAt, data.localDate)).toBe("22/12 às 06:40");
+    expect(formatStravaStartedAt(undefined, "2026-12-22")).toBe("22/12");
+  });
+
+  it("mostra feito completo e comparação com o planejado", () => {
+    expect(stravaDataLines(10, data)).toEqual([
+      "Feito: 8,5 km · em 42min10s · pace médio 4'58\"/km · FC média 149 bpm",
+      "Planejado: 10 km — fez 85% do planejado",
+      "Atividade em 22/12 às 06:40",
+    ]);
+  });
+
+  it("feito bem abaixo do planejado aparece na comparação, sem virar adaptado", () => {
+    const lines = stravaDataLines(15, { distanceKm: 3, movingTimeSeconds: 1080 });
+    expect(lines[0]).toBe("Feito: 3 km · em 18min");
+    expect(lines[1]).toBe("Planejado: 15 km — fez 20% do planejado");
+    expect(lines.join(" ")).not.toContain("adaptado");
+  });
+
+  it("resumo do alerta não leva FC (dado de saúde)", () => {
+    const summary = stravaAlertSummary(data);
+    expect(summary).toBe("8,5 km · pace médio 4'58\"/km · em 42min10s");
+    expect(summary).not.toContain("bpm");
   });
 });

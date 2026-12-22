@@ -78,6 +78,8 @@ export interface Workout {
   scheduledOn?: string;
   /** Quando o aluno enviou o feedback (ISO), para ordenar a evolução. */
   feedbackAt?: string;
+  /** Resumo do Strava quando o treino veio sincronizado, para o treinador verificar. */
+  strava?: import("./strava").StravaWorkoutData;
   /** Ciclo publicado ao qual o treino pertence (training_cycles). */
   cycleId?: string;
   cycleTitle?: string;

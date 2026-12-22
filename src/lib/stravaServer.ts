@@ -8,6 +8,7 @@ import {
   isSyncableSport,
   matchStravaActivity,
   saoPauloDateOf,
+  stravaAlertSummary,
   stravaScopeGranted,
   summarizeStravaActivity,
   STRAVA_NOT_CONFIGURED_MESSAGE,
@@ -251,7 +252,7 @@ async function applyStravaMatch(
       coach_id: student.coachId,
       student_id: student.id,
       kind: "strava",
-      message: `🏃 Treino sincronizado do Strava: ${student.name} fez ${String(summary.distanceKm).replace(".", ",")} km e o treino do dia foi marcado como feito.`,
+      message: `🏃 Treino sincronizado do Strava: ${student.name} fez ${stravaAlertSummary(summary)} e o treino do dia foi marcado como feito. Confira os dados do Strava em Treinos do aluno.`,
       urgent: false,
       dedupe_key: `strava-${summary.stravaActivityId}`,
     });
@@ -259,7 +260,7 @@ async function applyStravaMatch(
   }
   const { data: feedback } = await admin
     .from("workout_feedback")
-    .select("id, actual_km, avg_pace_seconds, avg_heart_rate, strava_activity_id")
+    .select("id, actual_km, avg_pace_seconds, avg_heart_rate, strava_activity_id, duration_minutes")
     .eq("workout_id", workoutId).maybeSingle();
   if (!feedback) return;
   const fill: Record<string, unknown> = {};
@@ -269,6 +270,9 @@ async function applyStravaMatch(
   }
   if (feedback.avg_heart_rate == null && summary.avgHeartRate) {
     fill.avg_heart_rate = summary.avgHeartRate;
+  }
+  if (feedback.duration_minutes == null && summary.movingTimeSeconds) {
+    fill.duration_minutes = Math.round((summary.movingTimeSeconds / 60) * 100) / 100;
   }
   if (feedback.strava_activity_id == null) fill.strava_activity_id = summary.stravaActivityId;
   if (Object.keys(fill).length) {
