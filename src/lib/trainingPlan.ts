@@ -511,6 +511,14 @@ export interface CreationRequest {
   noPreviousBase: boolean;
   /** Foco citado no texto ("melhorar pace" / "evoluir na distância"). */
   focus?: GoalFocus;
+  /** "ajustando as zonas": recalcular zonas pela análise do mês. */
+  adjustZones: boolean;
+  /**
+   * Piso do treino leve citado ("os leves todos acima de 8km",
+   * "leve no mínimo 8 km", "distância menor 8 km"): nenhum leve
+   * gerado abaixo disso, salvo teto de segurança de iniciante.
+   */
+  easyMinKm?: number;
   /**
    * Desenho da semana citado dia a dia (ex.: segunda leve, terça
    * forte, quarta regenerativo, quinta folga, sábado longo, domingo
@@ -530,9 +538,18 @@ const WEEKDAY_SHORT: Record<string, string> = {
 };
 
 /** "seg leve, ter forte, qua regenerativo, qui folga, sex folga, sáb longo, dom folga" */
-export function weekDesignLabel(design: Partial<Record<string, WeekSessionKind>>): string {
+export function weekDesignLabel(
+  design: Partial<Record<string, WeekSessionKind>>,
+  easyMinKm?: number,
+): string {
   return WEEKDAY_NAMES
-    .map((weekday) => `${WEEKDAY_SHORT[weekday]} ${design[weekday] ?? "folga"}`)
+    .map((weekday) => {
+      const kind = design[weekday] ?? "folga";
+      const floor = kind === "leve" && easyMinKm
+        ? ` (mínimo ${String(easyMinKm).replace(".", ",")} km)`
+        : "";
+      return `${WEEKDAY_SHORT[weekday]} ${kind}${floor}`;
+    })
     .join(", ");
 }
 
@@ -573,10 +590,49 @@ export function parseCreationRequest(text: string): CreationRequest {
   const noPreviousBase = noBasePattern.test(normalized);
   if (noPreviousBase) rest = rest.replace(new RegExp(noBasePattern.source, "g"), " ");
 
+  // Piso do treino leve (2026-12-22): "os leves todos acima de 8km",
+  // "leve no mínimo 8 km", "distância menor 8 km". Vem antes do
+  // desenho da semana para o "leves" daqui não virar tipo de um dia.
+  let easyMinKm: number | undefined;
+  const kmAmount = String.raw`(\d+(?:[.,]\d+)?)\s*km\b`;
+  const easyFloorPatterns = [
+    new RegExp(String.raw`\b(?:os\s+)?leves?\s+(?:todos\s+)?(?:de\s+)?(?:acima\s+de|no\s+minimo|minimo\s+de|pelo\s+menos|a\s+partir\s+de)\s*${kmAmount}`),
+    new RegExp(String.raw`\bnenhum\s+leve\s+abaixo\s+de\s*${kmAmount}`),
+    new RegExp(String.raw`\b(?:distancia\s+menor|menor\s+distancia)\s*(?:de\s+|ser\s+|seja\s+|por\s+exemplo\s+|:\s*)*${kmAmount}`),
+    new RegExp(String.raw`\b(?:minimo|piso)\s+de\s*${kmAmount}\s+(?:nos?|para\s+os?)\s+leves?\b`),
+    new RegExp(String.raw`\bleve\s+minimo\s+de\s*${kmAmount}`),
+  ];
+  for (const pattern of easyFloorPatterns) {
+    const match = rest.match(pattern);
+    if (!match) continue;
+    const value = Number(match[1].replace(",", "."));
+    if (value >= 1 && value <= 30) {
+      easyMinKm = value;
+      rest = rest.replace(pattern, " ");
+    }
+    break;
+  }
+
+  // "progredindo do histórico de treino anterior" (2026-12-22) é base
+  // no que o aluno já fez, igual a "base na última planilha".
+  const historyPattern =
+    /(historico\s+(?:de\s+treino\s+)?anterior|historico\s+do\s+aluno|treino\s+anterior)/;
   const lastPlanPattern =
     /(tirando\s+base\s+na\s+ultima\s+planilha|base\s+na\s+ultima\s+planilha|ultima\s+planilha|planilha\s+anterior|planilha\s+passada|ultimo\s+ciclo|base\s+na\s+ultima)/;
-  const useLastPlan = !noPreviousBase && lastPlanPattern.test(rest);
-  if (useLastPlan) rest = rest.replace(new RegExp(lastPlanPattern.source, "g"), " ");
+  const useHistoryBase = !noPreviousBase && historyPattern.test(rest);
+  const useLastPlan = !noPreviousBase && (useHistoryBase || lastPlanPattern.test(rest));
+  if (useLastPlan) {
+    rest = rest
+      .replace(new RegExp(historyPattern.source, "g"), " ")
+      .replace(new RegExp(lastPlanPattern.source, "g"), " ");
+  }
+
+  // "ajustando as zonas de treino": zonas recalculadas pela análise
+  // do mês (o gerador já ajusta; aqui é reconhecer e mostrar).
+  const adjustZonesPattern =
+    /(ajustando\s+(?:as\s+)?zonas(?:\s+de\s+treino)?|ajustar\s+(?:as\s+)?zonas|zonas\s+ajustadas|recalculando\s+(?:as\s+)?zonas|recalcular\s+(?:as\s+)?zonas)/;
+  const adjustZones = !noPreviousBase && adjustZonesPattern.test(rest);
+  if (adjustZones) rest = rest.replace(new RegExp(adjustZonesPattern.source, "g"), " ");
 
   // Foco citado: "voltado a melhorar pace", "foco no pace" ou
   // "evoluir na distância". Vem antes da evolução para "melhorar
@@ -598,32 +654,85 @@ export function parseCreationRequest(text: string): CreationRequest {
   // regenerativos, quinta folga, sábado longo e domingo folga".
   // Aceita com/sem acento, "treino/de" entre o dia e o tipo e o tipo
   // antes do dia ("leve na segunda").
+  // Plurais valem (2026-12-22): "terças treino fortes", "quinta leves".
   const dayNames: Record<string, string> = {
-    segunda: "Segunda", seg: "Segunda",
-    terca: "Terça", ter: "Terça",
-    quarta: "Quarta", qua: "Quarta",
-    quinta: "Quinta", qui: "Quinta",
-    sexta: "Sexta", sex: "Sexta",
-    sabado: "Sábado", sab: "Sábado",
-    domingo: "Domingo", dom: "Domingo",
+    segundas: "Segunda", segunda: "Segunda", seg: "Segunda",
+    tercas: "Terça", terca: "Terça", ter: "Terça",
+    quartas: "Quarta", quarta: "Quarta", qua: "Quarta",
+    quintas: "Quinta", quinta: "Quinta", qui: "Quinta",
+    sextas: "Sexta", sexta: "Sexta", sex: "Sexta",
+    sabados: "Sábado", sabado: "Sábado", sab: "Sábado",
+    domingos: "Domingo", domingo: "Domingo", dom: "Domingo",
   };
   const kindNames: Record<string, WeekSessionKind> = {
-    leve: "leve", rodagem: "leve", forte: "forte",
-    regenerativo: "regenerativo", regenerativos: "regenerativo",
-    regenerativa: "regenerativo", regenerativas: "regenerativo",
-    ritmo: "ritmo", ritmado: "ritmo", ritmada: "ritmo",
-    intervalado: "intervalado", intervalados: "intervalado",
-    tiro: "tiro", tiros: "tiro", fartlek: "fartlek",
+    leves: "leve", leve: "leve", rodagens: "leve", rodagem: "leve",
+    fortes: "forte", forte: "forte",
+    regenerativos: "regenerativo", regenerativo: "regenerativo",
+    regenerativas: "regenerativo", regenerativa: "regenerativo",
+    ritmos: "ritmo", ritmo: "ritmo",
+    ritmados: "ritmo", ritmado: "ritmo", ritmadas: "ritmo", ritmada: "ritmo",
+    intervalados: "intervalado", intervalado: "intervalado",
+    tiros: "tiro", tiro: "tiro", fartleks: "fartlek", fartlek: "fartlek",
     educativos: "educativos", educativo: "educativos",
-    longo: "longo", longao: "longo", folga: "folga", descanso: "folga",
+    longos: "longo", longo: "longo", longoes: "longo", longao: "longo",
+    folgas: "folga", folga: "folga", descansos: "folga", descanso: "folga",
   };
   const dayAlt = Object.keys(dayNames).join("|");
   const kindAlt = Object.keys(kindNames).join("|");
   const design: Partial<Record<string, WeekSessionKind>> = {};
+  // Lista de dias sem tipo colado (2026-12-22): "mudando para terça
+  // quinta e sabado" — os dias citados são os dias de treino e o
+  // resto é folga; o tipo de cada um pode vir depois na frase
+  // ("terças treino fortes e quinta leves ao sabado logo") e manda
+  // sobre o padrão pela posição na lista.
+  const listedDays: string[] = [];
+  const dayListPattern = new RegExp(
+    String.raw`\b(?:mudando|mudar|passando|passar|trocando|trocar)\s+(?:os\s+dias\s+)?(?:para|pra)\s+` +
+    String.raw`|\bagora\s+(?:treina\s+)?(?:em|na|no|para|pra)\s+` +
+    String.raw`|\b(?:dias?\s+de\s+treino|treinos?)\s+(?:em|na|no|para|pra|:)\s+` +
+    String.raw`|\btreinar\s+(?:em|na|no)\s+` +
+    String.raw`|\btreinos?\s+(?=(?:${dayAlt})(?:-feira)?\b\s*(?:,|\be\b)\s*(?:${dayAlt})\b)`,
+    "g",
+  );
+  let listAnchor: RegExpExecArray | null;
+  while ((listAnchor = dayListPattern.exec(rest)) !== null) {
+    const tail = rest.slice(dayListPattern.lastIndex);
+    const listMatch = tail.match(new RegExp(
+      String.raw`^((?:${dayAlt})(?:-feira)?\b(?:\s*,\s*|\s+e\s+|\s+)(?:${dayAlt})(?:-feira)?\b` +
+      String.raw`(?:(?:\s*,\s*|\s+e\s+|\s+)(?:${dayAlt})(?:-feira)?\b)*)`,
+    ));
+    if (!listMatch) continue;
+    const dayMatches = [...listMatch[1].matchAll(new RegExp(String.raw`\b(${dayAlt})(?:-feira)?\b`, "g"))];
+    let days = dayMatches.map((match) => dayNames[match[1]]);
+    let consumed = listMatch[1].length;
+    // "...e sabado tercas treino fortes": a lista não pode engolir o
+    // dia que abre a cláusula seguinte com tipo. Se o último dia da
+    // lista vem seguido de tipo, ele volta para o texto e o tipo
+    // dele é lido na passada dia+tipo abaixo.
+    const afterList = tail.slice(consumed);
+    if (days.length >= 3 &&
+        new RegExp(String.raw`^\s*(?:treino\s+(?:de\s+)?)?(?:${kindAlt}|logo)\b`).test(afterList)) {
+      const last = dayMatches[dayMatches.length - 1];
+      consumed = last.index ?? consumed;
+      days = days.slice(0, -1);
+    }
+    if (days.length < 2) continue;
+    for (const day of days) if (!listedDays.includes(day)) listedDays.push(day);
+    rest = `${rest.slice(0, listAnchor.index)} ${rest.slice(dayListPattern.lastIndex + consumed)}`;
+    dayListPattern.lastIndex = 0;
+  }
   const dayFirst = new RegExp(
     `\\b(${dayAlt})(?:-feira)?\\b\\s*(?:de\\s+|treino\\s+de\\s+|treino\\s+|:\\s*)?(${kindAlt})\\b`, "g");
   rest = rest.replace(dayFirst, (_match, day: string, kind: string) => {
     design[dayNames[day]] = kindNames[kind];
+    return " ";
+  });
+  // "ao sabado logo" (2026-12-22): "logo" é o longo dele, mas só como
+  // tipo colado ao dia — "logo" em outro lugar da frase não vira treino.
+  const dayLogo = new RegExp(
+    `\\b(${dayAlt})(?:-feira)?\\b\\s*(?:de\\s+|treino\\s+de\\s+|treino\\s+|:\\s*)?logo\\b`, "g");
+  rest = rest.replace(dayLogo, (_match, day: string) => {
+    design[dayNames[day]] = "longo";
     return " ";
   });
   const kindFirst = new RegExp(
@@ -632,12 +741,30 @@ export function parseCreationRequest(text: string): CreationRequest {
     if (!design[dayNames[day]]) design[dayNames[day]] = kindNames[kind];
     return " ";
   });
+  const logoFirst = new RegExp(
+    `\\blogo\\b\\s+(?:na|no)\\s+(${dayAlt})(?:-feira)?\\b`, "g");
+  rest = rest.replace(logoFirst, (_match, day: string) => {
+    if (!design[dayNames[day]]) design[dayNames[day]] = "longo";
+    return " ";
+  });
+  // Dia da lista sem tipo citado depois: padrão do modelo pela
+  // posição (3 dias: forte, leve, longo; 4: leve, forte, ritmo, longo).
+  if (listedDays.length >= 2) {
+    const positional: WeekSessionKind[] =
+      listedDays.length === 2 ? ["forte", "longo"]
+      : listedDays.length === 3 ? ["forte", "leve", "longo"]
+      : listedDays.length === 4 ? ["leve", "forte", "ritmo", "longo"]
+      : ["leve", "forte", "leve", "ritmo", "longo", "leve", "folga"];
+    listedDays.forEach((day, index) => {
+      if (!design[day]) design[day] = positional[Math.min(index, positional.length - 1)];
+    });
+  }
   // Um dia solto ("sábado longo") não redesenha a semana inteira:
   // o desenho só manda com 2+ dias citados; aí o não citado é folga.
   const weekDesign = Object.keys(design).length >= 2 ? design : undefined;
 
   const evolutionPattern =
-    /(conforme\s+a\s+evolucao|evolucao\s+que\s+(ele|ela)\s+teve|melhorando|melhorar\s+conforme|progredir|progressao|evolucao)/;
+    /(conforme\s+a\s+evolucao|evolucao\s+que\s+(ele|ela)\s+teve|melhorando|melhorar\s+conforme|progredindo|progredir|progressao|evoluindo|evolucao)/;
   const useEvolution = !noPreviousBase && evolutionPattern.test(rest);
   if (useEvolution) rest = rest.replace(new RegExp(evolutionPattern.source, "g"), " ");
 
@@ -649,19 +776,29 @@ export function parseCreationRequest(text: string): CreationRequest {
     "na", "no", "em", "so", "conforme", "que", "ele", "ela", "teve", "aluno",
     "aluna", "dele", "dela", "com", "e", "por", "favor", "sendo", "voltado",
     "voltada", "anterior", "primeira", "primeiro", "sem", "foco", "pace",
+    "mudando", "mudar", "passando", "trocando", "historico", "ajustando",
+    "ajustar", "zonas", "zona", "todos", "todas", "acima", "minimo",
   ]);
   const leftover = rest
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((word) => word.length > 2 && !filler.has(word) && !/^\d+$/.test(word));
-  const recognized = Boolean(durationDays || useLastPlan || useEvolution || noPreviousBase || focus || weekDesign);
+  const recognized = Boolean(
+    durationDays || useLastPlan || useEvolution || noPreviousBase || focus || weekDesign || easyMinKm,
+  );
   const parts = [
     durationDays ? `${durationDays} dias de planilha` : null,
     noPreviousBase ? "primeira planilha sem base anterior" : null,
     focus === "pace" ? "foco melhorar o pace" : focus === "distancia" ? "foco evoluir na distância" : null,
-    weekDesign ? weekDesignLabel(weekDesign) : null,
-    useLastPlan ? "base na última planilha do aluno" : null,
+    useLastPlan
+      ? useHistoryBase ? "base no histórico anterior" : "base na última planilha do aluno"
+      : null,
     useEvolution ? "progressão conforme a evolução do último mês" : null,
+    adjustZones ? "zonas ajustadas" : null,
+    weekDesign ? weekDesignLabel(weekDesign, easyMinKm) : null,
+    !weekDesign && easyMinKm
+      ? `leve com mínimo de ${String(easyMinKm).replace(".", ",")} km`
+      : null,
   ].filter(Boolean);
   return {
     text: original,
@@ -671,6 +808,8 @@ export function parseCreationRequest(text: string): CreationRequest {
     useEvolution,
     noPreviousBase,
     focus,
+    adjustZones,
+    easyMinKm,
     weekDesign,
     recognized,
     hasUnrecognizedPart: leftover.length > 0,
@@ -1425,6 +1564,21 @@ export function generateGoalPlan(input: {
     caps.strongCapKm = Math.min(caps.strongCapKm, sessionCap);
     caps.easyCapKm = Math.min(caps.easyCapKm, sessionCap);
   }
+  // Piso do leve pedido por escrito ("leves todos acima de 8km",
+  // 2026-12-22): intermediário/avançado obedece mesmo acima do teto
+  // padrão da rodagem leve (7 km no intermediário), até o teto do
+  // longo. Iniciante e nunca correu: o teto de segurança manda e o
+  // resumo avisa o conflito em vez de obedecer cego.
+  const easyMinKm = request?.easyMinKm;
+  const easyFloorCeilingKm = neverRan
+    ? 3
+    : student.level === "iniciante"
+      ? caps.easyCapKm
+      : caps.longCapKm;
+  const effectiveEasyMinKm = easyMinKm
+    ? Math.min(easyMinKm, easyFloorCeilingKm)
+    : undefined;
+  const easyFloorHeldByCap = Boolean(easyMinKm && effectiveEasyMinKm && effectiveEasyMinKm < easyMinKm);
   const requestApp = input.creationRequest;
   const requestLastPlan = !noPreviousBase && requestApp?.request.useLastPlan ? requestApp.lastPlan ?? null : null;
   const requestProgression = !noPreviousBase && requestApp?.request.useEvolution ? requestApp.progression ?? null : null;
@@ -1631,11 +1785,19 @@ export function generateGoalPlan(input: {
         : rhythmRotation[(week - 1) % rhythmRotation.length];
     const lightKm = Math.min(weekPlan.recovery || weekPlan.taper ? 5 : 8, caps.easyCapKm);
 
-    const easy = (weekday: string, km: number, title = "Rodagem leve") =>
-      goalWorkout(student.id, week, weekday, title, "rodagem-leve",
-        `${formatKmBR(km)}km Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.` +
+    // Piso do leve do pedido escrito vale para todo leve, menos a
+    // ativação/polimento da semana final, que continua curta.
+    const flooredEasyKm = (km: number) =>
+      effectiveEasyMinKm && !finalWeek && !weekPlan.taper
+        ? Math.max(km, effectiveEasyMinKm)
+        : km;
+    const easy = (weekday: string, km: number, title = "Rodagem leve") => {
+      const easyKm = flooredEasyKm(km);
+      return goalWorkout(student.id, week, weekday, title, "rodagem-leve",
+        `${formatKmBR(easyKm)}km Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.` +
         (student.level === "iniciante" ? " Pode alternar trote e caminhada para completar sem forçar." : ""),
-        km, dateOf(weekday));
+        easyKm, dateOf(weekday));
+    };
     const strongDay = (weekday: string, km: number, session: { title: string; type: string; description: string }) =>
       goalWorkout(student.id, week, weekday, session.title, session.type, session.description, km, dateOf(weekday));
     const longDay = (weekday = "Sábado") =>
@@ -1839,9 +2001,7 @@ export function generateGoalPlan(input: {
         : strongDay("Terça", strongKm, strongFor(strongKm)));
       if (student.frequency === 5) {
         // Quarta extra do modelo de 5 dias: sempre leve em Z1/Z2.
-        workouts.push(goalWorkout(student.id, week, "Quarta", "Rodagem leve Z1/Z2", "rodagem-leve",
-          `${formatKmBR(share(advancedLong ? 0.14 : 0.2, caps.easyCapKm))}km Z1/Z2${zpRange(z, "Z1", "Z2")} + mobilidade.`,
-          share(advancedLong ? 0.14 : 0.2, caps.easyCapKm), dateOf("Quarta")));
+        workouts.push(easy("Quarta", share(advancedLong ? 0.14 : 0.2, caps.easyCapKm), "Rodagem leve Z1/Z2"));
       }
       const rhythmKm = share(student.frequency === 5 ? (advancedLong ? 0.36 : 0.34) : 0.42);
       workouts.push(strongDay("Quinta", rhythmKm, rhythm(rhythmKm)));
@@ -1968,9 +2128,18 @@ export function generateGoalPlan(input: {
     }
     if (req.weekDesign) {
       applied.push(
-        `desenho da semana do seu pedido: ${weekDesignLabel(req.weekDesign)} — ` +
+        `desenho da semana do seu pedido: ${weekDesignLabel(req.weekDesign, req.easyMinKm)} — ` +
         "só há treino nos dias citados, folga e dia não citado ficam sem treino",
       );
+    }
+    if (req.easyMinKm && effectiveEasyMinKm) {
+      applied.push(easyFloorHeldByCap
+        ? `⚠️ leve com mínimo de ${formatKmBR(req.easyMinKm)} km pedido, mas o teto de segurança ` +
+          `de nível ${student.level} com meta de ${formatDistanceKm(goalKm)} km segurou o leve em ` +
+          `${formatKmBR(effectiveEasyMinKm)} km — nenhum leve passa disso neste rascunho; ` +
+          "confira antes de aprovar"
+        : `treino leve com mínimo de ${formatKmBR(req.easyMinKm)} km, como pedido — ` +
+          `nenhum leve abaixo de ${formatKmBR(req.easyMinKm)} km`);
     }
     if (req.useLastPlan) {
       applied.push(requestLastPlan
@@ -2012,18 +2181,32 @@ export function generateGoalPlan(input: {
         : `meta de referência de ${formatDistanceKm(goalKm)} km inferida do patamar atual (nenhuma meta preenchida abaixo) ` +
           `segura os tetos em ${formatKmBR(caps.weeklyCapKm)} km/semana e longo máximo de ${formatKmBR(caps.longCapKm)} km`,
     );
+    // Zonas sempre visíveis no resumo (2026-12-22): antes → depois
+    // quando ajustou pelo mês anterior; mantidas com o motivo quando
+    // não ajustou. Ele pediu "ajustando as zonas" e precisa conferir.
     if (zoneAdjustment.changed) {
       const zoneChanges = ZONE_KEYS.map((key) => `${key} ${student.zones[key].pace} → ${zoneAdjustment.zones[key].pace}`).join("; ");
+      const monthBasis = analysis.sufficient
+        ? ` (análise do mês anterior: ${formatKmBR(analysis.current.totalKm)} km feitos, ` +
+          `adesão de ${analysis.current.adherencePercent ?? 0}%, média de ${formatKmBR(analysis.current.weeklyKm)} km/semana` +
+          `${analysis.current.avgPaceSeconds ? `, pace médio ${formatPace(analysis.current.avgPaceSeconds)}` : ""})`
+        : "";
       applied.push(
-        `zonas atualizadas pela melhora do último mês e já aplicadas nos treinos novos: ${zoneChanges}. ` +
-        "As zonas novas só são gravadas no cadastro ao aprovar e publicar",
+        `zonas do mês anterior → zonas novas deste ciclo: ${zoneChanges}${monthBasis}. ` +
+        "As zonas novas já valem nos treinos deste rascunho e só são gravadas no cadastro ao aprovar e publicar",
       );
+    } else if (req.noPreviousBase) {
+      applied.push(zoneAdjustment.label.replace(/\.$/, ""));
     } else {
-      applied.push(`zonas mantidas (${zoneAdjustment.label})`);
+      const reason = zoneAdjustment.label.replace(/^Zonas (?:cadastradas )?mantidas[:,]?\s*/i, "").replace(/\.$/, "");
+      applied.push(
+        `zonas do mês anterior mantidas neste ciclo` +
+        `${zoneAdjustment.previousZ5 ? ` (Z5 ${zoneAdjustment.previousZ5})` : ""}: ${reason}`,
+      );
     }
     if (req.hasUnrecognizedPart) {
       applied.push(
-        "⚠️ parte do pedido não foi reconhecida automaticamente (são aplicados duração, base/sem base anterior, foco, dias da semana com tipo e evolução); " +
+        "⚠️ parte do pedido não foi reconhecida automaticamente (são aplicados duração, base/sem base anterior, foco, dias da semana com tipo, leve mínimo em km, zonas e evolução); " +
         "o texto inteiro fica registrado aqui para você conferir e editar o rascunho",
       );
     }
@@ -2076,13 +2259,13 @@ export function generateGoalPlan(input: {
       `${zoneAdjustment.label} ` +
       (exactEnd
         ? `Meta de ${formatDistanceKm(goalKm)} km; esta planilha cobre ${totalWeeks} semana${totalWeeks === 1 ? "" : "s"} ` +
-          `(de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}), ${weekDesign ? `desenho da semana do pedido (${weekDesignLabel(weekDesign)})` : `modelo de ${student.frequency} dias/semana`}. Fases: ${phasesLine}. ` +
+          `(de ${formatRaceDate(exactStart)} a ${formatRaceDate(exactEnd)}), ${weekDesign ? `desenho da semana do pedido (${weekDesignLabel(weekDesign, easyMinKm)})` : `modelo de ${student.frequency} dias/semana`}. Fases: ${phasesLine}. ` +
           `Volume de ${formatKmBR(plan.baseWeeklyKm)} km/semana até ${formatKmBR(plan.peakWeeklyKm)} km/semana neste recorte` +
           `${noTaper ? ", sem polimento nem treino alvo forçado no fim do recorte" : ", com polimento e treino alvo da meta no fim"}; ` +
           `longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km. `
         : `Meta de ${formatDistanceKm(goalKm)} km em ${months} ${months === 1 ? "mês" : "meses"} ` +
           `(${totalWeeks} semanas, de ${formatRaceDate(monday)} a ${formatRaceDate(endISO)}), ` +
-          `${weekDesign ? `desenho da semana do pedido (${weekDesignLabel(weekDesign)})` : `modelo de ${student.frequency} dias/semana`}. Fases: ${phasesLine}. ` +
+          `${weekDesign ? `desenho da semana do pedido (${weekDesignLabel(weekDesign, easyMinKm)})` : `modelo de ${student.frequency} dias/semana`}. Fases: ${phasesLine}. ` +
           `Volume sobe de ${formatKmBR(plan.baseWeeklyKm)} km/semana até o pico de ${formatKmBR(plan.peakWeeklyKm)} km/semana, ` +
           `com semana regenerativa a cada 4ª semana (volume cai ~35%) e polimento no fim; longão de sábado com teto de ${formatKmBR(plan.longCapKm)} km ` +
           `e treino alvo de ${formatDistanceKm(goalKm)} km na última semana. `) +

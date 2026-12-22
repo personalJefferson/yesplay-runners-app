@@ -1066,6 +1066,122 @@ describe("pedido escrito na descrição da Criação de treinos (2026-12-18)", (
     expect(last.type).toBe("longo");
   });
 
+  it("frase exata de 2026-12-22: ter/qui/sáb, tipos no plural, logo=longo, leve mínimo 8 km", () => {
+    const texto = "crie um treino para 28 dias progredindo do histórico de treino anterior ajustando as zonas de treino mudando para terça quinta e sabado terças treino fortes e quinta leves ao sabado logo os leves todos acima de 8km";
+    const parsed = parseCreationRequest(texto);
+    expect(parsed.durationDays).toBe(28);
+    expect(parsed.useLastPlan).toBe(true);
+    expect(parsed.useEvolution).toBe(true);
+    expect(parsed.adjustZones).toBe(true);
+    expect(parsed.easyMinKm).toBe(8);
+    expect(parsed.weekDesign).toEqual({
+      "Terça": "forte", "Quinta": "leve", "Sábado": "longo",
+    });
+    expect(parsed.hasUnrecognizedPart).toBe(false);
+    expect(parsed.understoodLabel).toBe(
+      "Entendi: 28 dias de planilha · base no histórico anterior · " +
+      "progressão conforme a evolução do último mês · zonas ajustadas · " +
+      "seg folga, ter forte, qua folga, qui leve (mínimo 8 km), sex folga, sáb longo, dom folga.",
+    );
+    // Variações naturais do piso e da lista de dias.
+    expect(parseCreationRequest("28 dias, leve no mínimo 8 km").easyMinKm).toBe(8);
+    expect(parseCreationRequest("distância menor ser por exemplo 8 km").easyMinKm).toBe(8);
+    expect(parseCreationRequest("leves acima de 7,5km").easyMinKm).toBe(7.5);
+    expect(parseCreationRequest("nenhum leve abaixo de 6 km").easyMinKm).toBe(6);
+    expect(parseCreationRequest("mudando para terça, quinta e sábado").weekDesign)
+      .toEqual({ "Terça": "forte", "Quinta": "leve", "Sábado": "longo" });
+    // "logo" fora de dia não vira longo nem some do aviso.
+    const logoSolto = parseCreationRequest("28 dias, logo depois do feriado");
+    expect(logoSolto.weekDesign).toBeUndefined();
+    expect(logoSolto.hasUnrecognizedPart).toBe(true);
+  });
+
+  it("frase exata gera ter forte, qui leve ≥8 km e sáb longo, com zonas visíveis", () => {
+    const texto = "crie um treino para 28 dias progredindo do histórico de treino anterior ajustando as zonas de treino mudando para terça quinta e sabado terças treino fortes e quinta leves ao sabado logo os leves todos acima de 8km";
+    const zones = {
+      Z1: { pace: "7'00–6'30", use: "Aquecimento" },
+      Z2: { pace: "6'30–6'00", use: "Base" },
+      Z3: { pace: "6'00–5'40", use: "Moderado" },
+      Z4: { pace: "5'40–5'20", use: "Limiar" },
+      Z5: { pace: "5'20–5'00", use: "Velocidade" },
+    };
+    const student = { ...demoStudents[1], id: "aluno-1", frequency: 3 as const, level: "intermediário" as const, zones };
+    const analysis = goodAnalysis();
+    const draft = generateGoalPlan({
+      student, goalKm: 21, months: 1, startsOn: "2027-01-05",
+      endsOn: planEndFromDuration("2027-01-05", 28),
+      currentKm: 15, focus: "distancia", analysis,
+      creationRequest: {
+        request: parseCreationRequest(texto),
+        lastPlan: lastPlanStats(lastPlanWorkouts("aluno-1", [8, 7, 15]), "aluno-1"),
+        progression: progressionFromEvolution(analysis, student.level),
+        goalKmSource: "campo",
+      },
+    });
+    expect(draft.endsOn).toBe("2027-02-01");
+    // Só terça, quinta e sábado — nada nos dias antigos seg/qua.
+    expect([...new Set(draft.workouts.map((w) => w.weekday))].sort())
+      .toEqual(["Quinta", "Sábado", "Terça"]);
+    const week1 = draft.workouts.filter((w) => w.week === 1);
+    expect(week1.map((w) => [w.weekday, w.scheduledOn])).toEqual([
+      ["Terça", "2027-01-05"], ["Quinta", "2027-01-07"], ["Sábado", "2027-01-09"],
+    ]);
+    // Leve nunca abaixo de 8 km (veio 4 km antes da correção).
+    const leves = draft.workouts.filter((w) => w.weekday === "Quinta");
+    expect(leves.length).toBeGreaterThan(0);
+    expect(leves.every((w) => w.distanceKm >= 8)).toBe(true);
+    expect(leves[0].description).toMatch(/^8km Z1\/Z2 \(/);
+    // Forte na terça nos 4 blocos novos; longo no sábado.
+    const forte = week1.find((w) => w.weekday === "Terça")!;
+    expect(forte.description).toContain("Bloco 1 · Educativos");
+    expect(forte.description).toContain("Bloco 2 · Aquecimento");
+    expect(week1.find((w) => w.weekday === "Sábado")?.type).toBe("longo");
+    expect(draft.summary).toContain("ter forte, qua folga, qui leve (mínimo 8 km)");
+    expect(draft.summary).toContain("treino leve com mínimo de 8 km, como pedido");
+    expect(draft.summary).not.toContain("não foi reconhecida");
+    // Zonas ajustadas visíveis antes → depois no resumo.
+    expect(draft.summary).toContain("zonas do mês anterior → zonas novas deste ciclo: Z1 7'00–6'30 → 6'50–6'20");
+    expect(draft.summary).toContain("análise do mês anterior: 80 km feitos, adesão de 100%, média de 18,7 km/semana, pace médio 5'40/km");
+    expect(draft.summary).toContain("Z5 5'20–5'00 → 5'10–4'50");
+    expect(draft.adjustedZones?.Z5.pace).toBe("5'10–4'50");
+  });
+
+  it("sem evolução no mês, resumo diz zonas mantidas e por quê; piso de iniciante é segurado", () => {
+    const texto = "crie um treino para 28 dias progredindo do histórico de treino anterior ajustando as zonas de treino mudando para terça quinta e sabado terças treino fortes e quinta leves ao sabado logo os leves todos acima de 8km";
+    const student = { ...demoStudents[1], id: "aluno-1", frequency: 3 as const, level: "intermediário" as const };
+    const draft = generateGoalPlan({
+      student, goalKm: 21, months: 1, startsOn: "2027-01-05",
+      endsOn: planEndFromDuration("2027-01-05", 28),
+      currentKm: 15, focus: "distancia", analysis: emptyAnalysis(),
+      creationRequest: {
+        request: parseCreationRequest(texto),
+        lastPlan: lastPlanStats(lastPlanWorkouts("aluno-1", [8, 7, 15]), "aluno-1"),
+        progression: progressionFromEvolution(emptyAnalysis(), student.level),
+        goalKmSource: "campo",
+      },
+    });
+    expect(draft.summary).toContain(
+      "zonas do mês anterior mantidas neste ciclo (Z5 ≤4'20): ainda não há feedback suficiente do último mês para ajustar as zonas sem inventar evolução",
+    );
+    expect(draft.adjustedZones).toBeUndefined();
+    // Iniciante meta 5 km: piso de 8 km não passa do teto de segurança.
+    const beginner = { ...demoStudents[3], id: "aluno-1", frequency: 3 as const, level: "iniciante" as const };
+    const beginnerDraft = generateGoalPlan({
+      student: beginner, goalKm: 5, months: 1, startsOn: "2027-01-05",
+      endsOn: planEndFromDuration("2027-01-05", 28),
+      currentKm: 3, focus: "distancia", analysis: emptyAnalysis(),
+      creationRequest: {
+        request: parseCreationRequest(texto),
+        lastPlan: null,
+        progression: progressionFromEvolution(emptyAnalysis(), beginner.level),
+        goalKmSource: "campo",
+      },
+    });
+    expect(beginnerDraft.workouts.filter((w) => w.weekday === "Quinta")
+      .every((w) => w.distanceKm <= 5)).toBe(true);
+    expect(beginnerDraft.summary).toContain("leve com mínimo de 8 km pedido, mas o teto de segurança");
+  });
+
   it("sem descrição, o comportamento atual fica igual", () => {
     expect(parseCreationRequest("").recognized).toBe(false);
     const draft = generateGoalPlan({

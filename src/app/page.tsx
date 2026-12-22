@@ -4849,15 +4849,27 @@ export default function Home() {
                       )}
                       {creationRequest.useEvolution && selectedMonthAnalysis?.sufficient && (
                         <> Último mês: {formatKmBR(selectedMonthAnalysis.current.totalKm)} km feitos
-                        {selectedMonthAnalysis.current.adherencePercent !== null ? `, adesão de ${selectedMonthAnalysis.current.adherencePercent}%` : ""}
-                        {selectedZoneAdjustment?.changed ? `; zonas recalculadas Z5 ${selectedZoneAdjustment.previousZ5} → ${selectedZoneAdjustment.newZ5} (gravam no cadastro só ao publicar)` : ""}.</>
+                        {selectedMonthAnalysis.current.adherencePercent !== null ? `, adesão de ${selectedMonthAnalysis.current.adherencePercent}%` : ""}.</>
+                      )}
+                      {(creationRequest.adjustZones || creationRequest.useEvolution) &&
+                        !creationRequest.noPreviousBase && selectedZoneAdjustment && (
+                        selectedZoneAdjustment.changed
+                          ? <> Zonas do mês anterior → zonas novas deste ciclo: {["Z1", "Z2", "Z3", "Z4", "Z5"].map((key) =>
+                              `${key} ${selectedStudent.zones[key as keyof typeof selectedStudent.zones].pace} → ${selectedZoneAdjustment.zones[key as keyof typeof selectedZoneAdjustment.zones].pace}`,
+                            ).join("; ")} (gravam no cadastro só ao publicar).</>
+                          : <> {selectedZoneAdjustment.label}</>
+                      )}
+                      {creationRequest.easyMinKm && selectedCreationLevel === "iniciante" &&
+                        creationRequest.easyMinKm > 5 && (
+                        <> ⚠️ Leve com mínimo de {formatKmBR(creationRequest.easyMinKm)} km pedido, mas o teto
+                        de segurança de iniciante segura o leve em até 5 km neste rascunho.</>
                       )}
                       {goalKmText.trim() && (
                         <> Meta de {goalKmText.trim()} km escolhida abaixo manda no teto e na direção, junto da evolução.</>
                       )}
                       {creationRequest.hasUnrecognizedPart && (
                         <> ⚠️ Parte do texto não é aplicada automaticamente: são reconhecidos duração, base ou sem
-                        base anterior, foco, dias da semana com tipo e evolução. O restante fica registrado no
+                        base anterior, foco, dias da semana com tipo, leve mínimo em km, zonas e evolução. O restante fica registrado no
                         resumo do rascunho para você conferir e editar.</>
                       )}
                       {!creationRequest.recognized && (
