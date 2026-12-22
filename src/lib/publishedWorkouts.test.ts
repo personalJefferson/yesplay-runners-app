@@ -9,6 +9,7 @@ import {
   publishedWorkoutsForStudent,
   validatePublishedWorkoutEdit,
   weekdayNameForISODate,
+  workoutDayLabel,
 } from "./publishedWorkouts";
 
 function workout(partial: Partial<Workout>): Workout {
@@ -65,6 +66,31 @@ describe("treinos publicados do aluno", () => {
     expect(weekdayNameForISODate("2026-02-31")).toBeNull();
     expect(formatWorkoutDate("2026-12-19")).toBe("sábado, 19/12/2026");
     expect(formatWorkoutDate(undefined)).toBe("sem data marcada");
+  });
+});
+
+describe("cabeçalho do cartão: dia da semana com a data ao lado", () => {
+  it("mostra dia e data no ano corrente, sem ano", () => {
+    expect(workoutDayLabel({ weekday: "Quarta", scheduledOn: "2026-12-23" }, "2026-12-22")).toBe("Quarta · 23/12");
+    expect(workoutDayLabel({ weekday: "Sábado", scheduledOn: "2026-12-19" }, "2026-12-22")).toBe("Sábado · 19/12");
+  });
+
+  it("sem data gravada mostra só o dia, sem inventar data", () => {
+    expect(workoutDayLabel({ weekday: "Quarta", scheduledOn: undefined }, "2026-12-22")).toBe("Quarta");
+    expect(workoutDayLabel({ weekday: "Quarta", scheduledOn: "2026-02-31" }, "2026-12-22")).toBe("Quarta");
+  });
+
+  it("na virada do ano o ano aparece dos dois lados", () => {
+    // Semana de 28/12/2026 a 03/01/2027 vista ainda em dezembro.
+    expect(workoutDayLabel({ weekday: "Segunda", scheduledOn: "2026-12-28" }, "2026-12-28")).toBe("Segunda · 28/12");
+    expect(workoutDayLabel({ weekday: "Sexta", scheduledOn: "2027-01-01" }, "2026-12-28")).toBe("Sexta · 01/01/2027");
+    // E a mesma semana vista já em janeiro: dezembro ganha o ano.
+    expect(workoutDayLabel({ weekday: "Quinta", scheduledOn: "2026-12-31" }, "2027-01-02")).toBe("Quinta · 31/12/2026");
+    expect(workoutDayLabel({ weekday: "Sábado", scheduledOn: "2027-01-02" }, "2027-01-02")).toBe("Sábado · 02/01");
+  });
+
+  it("o dia do cabeçalho sai da data, mesmo se o dia gravado divergir", () => {
+    expect(workoutDayLabel({ weekday: "Segunda", scheduledOn: "2026-12-23" }, "2026-12-22")).toBe("Quarta · 23/12");
   });
 });
 

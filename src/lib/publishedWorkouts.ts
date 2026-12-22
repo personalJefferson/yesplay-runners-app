@@ -1,5 +1,6 @@
 import { parseDecimalInput, type Workout } from "./domain";
 import { formatDistanceKm, toISODate } from "./races";
+import { todayInSaoPaulo } from "./studentWeek";
 
 /**
  * Treinos já gerados/publicados, para o treinador rever e editar.
@@ -34,6 +35,28 @@ function parseISODate(iso: string): Date | null {
 export function weekdayNameForISODate(iso: string): string | null {
   const date = parseISODate(iso);
   return date ? WEEKDAY_NAMES[date.getUTCDay()] : null;
+}
+
+/**
+ * Cabeçalho do cartão de treino: "Quarta · 24/12" — dia da semana com a
+ * data ao lado (pedido de Jefferson em 2026-12-22, foto de Minha semana).
+ * O ano só aparece quando a data é de outro ano que o atual em
+ * America/Sao_Paulo (semana que cruza a virada do ano, ciclo futuro ou
+ * histórico antigo); no ano corrente, dia/mês basta e não polui o cartão.
+ * Treino sem data gravada (ciclo antigo) mostra só o dia da semana, sem
+ * data inventada. Com data válida, o dia sai da própria data, para o
+ * cabeçalho nunca mostrar um dia que não bate com a data ao lado.
+ */
+export function workoutDayLabel(
+  workout: Pick<Workout, "weekday" | "scheduledOn">,
+  todayISO: string = todayInSaoPaulo(),
+): string {
+  const iso = workout.scheduledOn;
+  if (!iso || !parseISODate(iso)) return workout.weekday;
+  const weekday = weekdayNameForISODate(iso) || workout.weekday;
+  const dayMonth = `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+  const year = iso.slice(0, 4) !== todayISO.slice(0, 4) ? `/${iso.slice(0, 4)}` : "";
+  return `${weekday} · ${dayMonth}${year}`;
 }
 
 /** "segunda, 14/12/2026" para mostrar a data do treino publicado. */

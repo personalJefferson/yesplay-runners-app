@@ -91,6 +91,7 @@ import {
   groupPublishedWorkouts,
   publishedWorkoutEditNoticeMessage,
   validatePublishedWorkoutEdit,
+  workoutDayLabel,
   type PublishedWorkoutEditInput,
   type PublishedWorkoutFilter,
 } from "@/lib/publishedWorkouts";
@@ -4448,7 +4449,7 @@ export default function Home() {
                       <div className="row" key={workout.id}>
                         <div style={{ flex: 1 }}>
                           <h3>{visitorDemo.students.find((student) => student.id === workout.studentId)?.name} — {workout.title}</h3>
-                          <p className="muted">{workout.weekday} · {workout.distanceKm} km</p>
+                          <p className="muted">{workoutDayLabel(workout)} · {workout.distanceKm} km</p>
                           <WorkoutDescription description={workout.description} />
                         </div>
                         <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
@@ -5136,7 +5137,7 @@ export default function Home() {
                     {weekWorkouts.map((workout) => (
                       <div className="row" key={workout.id}>
                         <div style={{ flex: 1 }}>
-                          <p className="workout-day">Semana {workout.week} · {workout.weekday}</p>
+                          <p className="workout-day">Semana {workout.week} · {workoutDayLabel(workout)}</p>
                           <div className="form">
                             <label>Título do treino
                               <input value={workout.title} onChange={(e) => setDraft({
@@ -5322,7 +5323,7 @@ export default function Home() {
                           {weekWorkouts.map((workout) => (
                             <div className="row" key={workout.id}>
                               <div style={{ flex: 1 }}>
-                                <p className="workout-day">Semana {workout.week} · {formatWorkoutDate(workout.scheduledOn)}</p>
+                                <p className="workout-day">Semana {workout.week} · {workoutDayLabel(workout)}</p>
                                 {editingWorkoutId === workout.id ? (
                                   <form
                                     className="form"
@@ -5677,7 +5678,7 @@ export default function Home() {
                   {studentWeekWorkouts.map((workout) => (
                     <div className="row" key={workout.id}>
                       <div>
-                        <p className="workout-day">{workout.weekday}</p>
+                        <p className="workout-day">{workoutDayLabel(workout)}</p>
                         <h3>{workout.title} · {workout.distanceKm} km</h3>
                         <WorkoutDescription description={workout.description} />
                         <StravaDataBlock workout={workout} />
@@ -5753,7 +5754,7 @@ export default function Home() {
                                       const workout = studentWeekWorkouts.find((item) => item.id === workoutId);
                                       return workout ? (
                                         <option key={workout.id} value={workout.id}>
-                                          {workout.weekday} — {workout.title} · {workout.distanceKm} km
+                                          {workoutDayLabel(workout)} — {workout.title} · {workout.distanceKm} km
                                         </option>
                                       ) : null;
                                     })}
@@ -5825,9 +5826,9 @@ export default function Home() {
                       <option value="">Próximo treino pendente</option>
                       {studentFeedbackWorkouts.map((workout) => (
                         <option key={workout.id} value={workout.id}>
-                          {workout.weekday}
+                          {workoutDayLabel(workout)}
                           {workout.scheduledOn && !studentWeekWorkouts.some((item) => item.id === workout.id)
-                            ? ` ${workout.scheduledOn.slice(8, 10)}/${workout.scheduledOn.slice(5, 7)} (ainda dá para registrar)`
+                            ? " (ainda dá para registrar)"
                             : ""} — {workout.title}
                           {workout.status !== "pendente" ? (workout.effort ? ` (${statusLabel[workout.status].toLowerCase()}, esforço ${workout.effort}/10)` : ` (${statusLabel[workout.status].toLowerCase()}, falta esforço)`) : ""}
                         </option>
