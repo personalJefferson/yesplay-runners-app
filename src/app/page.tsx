@@ -65,6 +65,7 @@ import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type Evo
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
 import { feedbackStudentWorkouts, studentWeekLabel, studentWeekWindow, todayInSaoPaulo, visibleStudentWorkouts } from "@/lib/studentWeek";
 import { feedbackFormFromWorkout, feedbackSuccessMessage, hasPostedFeedback, preservedFeedbackNumbers } from "@/lib/feedbackNotice";
+import { manualLinkCandidateIds, stravaMatchLabel } from "@/lib/strava";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -703,8 +704,9 @@ export default function Home() {
   const [stravaStatus, setStravaStatus] = useState<{
     configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
     lastSyncAt?: string | null;
-    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string }[];
+    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string }[];
   } | null>(null);
+  const [stravaLinkChoice, setStravaLinkChoice] = useState<Record<string, string>>({});
   const [stravaBusy, setStravaBusy] = useState(false);
   const [stravaNotice, setStravaNotice] = useState("");
   const stravaSyncedRef = useRef(false);
@@ -1225,6 +1227,30 @@ export default function Home() {
     } catch {
       // Sem rede agora: a próxima abertura confere de novo.
     }
+  }
+
+  // Atividade avulsa (sem treino na planilha naquele dia, ex.: correu
+  // em dia trocado): aluno vincula na mão a um treino pendente da
+  // semana e ele marca feito com o resumo do Strava.
+  async function linkStravaActivity(activityId: string, workoutId: string) {
+    if (!configured || !workoutId) return;
+    setStravaBusy(true);
+    try {
+      const response = await fetch("/api/strava/link", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ activityId, workoutId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (data.activities) setStravaStatus(data);
+      setStravaNotice(data.message || (response.ok
+        ? "🏃 Atividade vinculada ao treino da planilha."
+        : "Não deu para vincular agora. Tente de novo."));
+      if (response.ok) await loadStudentsFromSupabase();
+    } catch {
+      setStravaNotice("Não deu para vincular agora. Confira a internet e tente de novo.");
+    }
+    setStravaBusy(false);
   }
 
   async function connectStrava() {
@@ -5449,19 +5475,58 @@ export default function Home() {
                     </p>
                     {!!stravaStatus.activities.length && (
                       <div className="list" style={{ marginTop: 10 }}>
-                        {stravaStatus.activities.slice(0, 5).map((activity) => (
+                        {stravaStatus.activities.slice(0, 5).map((activity) => {
+                          const linkCandidates = activity.matchKind === "avulso"
+                            ? manualLinkCandidateIds(activity.localDate, studentWeekWorkouts.map((workout) => ({
+                              id: workout.id,
+                              scheduledOn: workout.scheduledOn,
+                              weekday: workout.weekday,
+                              plannedKm: workout.distanceKm,
+                              status: workout.status === "pendente" ? "pending" : workout.status,
+                              hasFeedback: hasPostedFeedback(workout),
+                            })))
+                            : [];
+                          const chosenWorkoutId = stravaLinkChoice[activity.id] || linkCandidates[0] || "";
+                          return (
                           <div className="row" key={activity.id}>
                             <div>
                               <h3>{activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
                               <p className="muted">
-                                {activity.matchKind === "feito" ? "Treino do dia marcado como feito ✓"
-                                  : activity.matchKind === "ja-registrado" ? "Treino do dia já estava registrado"
-                                  : "Atividade avulsa na evolução"}
+                                {stravaMatchLabel(activity.matchKind)}
                                 {activity.avgHeartRate ? ` · FC média ${Math.round(activity.avgHeartRate)} bpm` : ""}
                               </p>
+                              {activity.matchKind === "avulso" && !!linkCandidates.length && (
+                                <div className="actions" style={{ marginTop: 8, alignItems: "center" }}>
+                                  <select
+                                    aria-label="Treino da planilha para vincular"
+                                    value={chosenWorkoutId}
+                                    onChange={(e) => setStravaLinkChoice((current) => ({ ...current, [activity.id]: e.target.value }))}
+                                  >
+                                    {linkCandidates.map((workoutId) => {
+                                      const workout = studentWeekWorkouts.find((item) => item.id === workoutId);
+                                      return workout ? (
+                                        <option key={workout.id} value={workout.id}>
+                                          {workout.weekday} — {workout.title} · {workout.distanceKm} km
+                                        </option>
+                                      ) : null;
+                                    })}
+                                  </select>
+                                  <button type="button" className="btn small" disabled={stravaBusy || !chosenWorkoutId}
+                                    onClick={() => void linkStravaActivity(activity.id, chosenWorkoutId)}>
+                                    Vincular a este treino
+                                  </button>
+                                </div>
+                              )}
+                              {activity.matchKind === "avulso" && !linkCandidates.length && (
+                                <p className="muted" style={{ marginTop: 6 }}>
+                                  Se o treinador publicar treino nesse dia depois, toque em
+                                  <strong> Buscar últimos 7 dias</strong> que ela casa sozinha.
+                                </p>
+                              )}
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                     <div className="actions" style={{ marginTop: 12 }}>

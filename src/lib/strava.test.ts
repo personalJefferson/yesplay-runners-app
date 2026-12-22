@@ -3,10 +3,13 @@ import {
   isImportableDate,
   isStravaSetupMissing,
   isSyncableSport,
+  manualLinkCandidateIds,
   matchStravaActivity,
   saoPauloDateOf,
+  stravaMatchLabel,
   stravaScopeGranted,
   summarizeStravaActivity,
+  weekdayNameOfDate,
   type PlannedWorkoutRef,
 } from "./strava";
 
@@ -46,6 +49,45 @@ describe("casamento Strava x treino planejado (decisão de Jefferson: feito semp
   it("sem treino planejado no dia entra avulso, sem inventar feito", () => {
     expect(matchStravaActivity({ localDate: "2026-12-23" }, [planned()])).toEqual({ kind: "avulso" });
     expect(matchStravaActivity({ localDate: "2026-12-22" }, [])).toEqual({ kind: "avulso" });
+  });
+
+  it("reprocessa avulsa quando a planilha ganha o treino do dia (terça de Jefferson)", () => {
+    // 22/12/2026 é terça; sem treino de terça publicado, entra avulso.
+    expect(weekdayNameOfDate("2026-12-22")).toBe("Terça");
+    expect(matchStravaActivity({ localDate: "2026-12-22" }, [
+      planned({ id: "segunda", scheduledOn: "2026-12-21", hasFeedback: true, status: "done" }),
+      planned({ id: "quarta", scheduledOn: "2026-12-23" }),
+    ])).toEqual({ kind: "avulso" });
+    // Jefferson publica a planilha de 5 dias com terça: o recasamento
+    // (mesma função, planilha nova) marca feito sem duplicar.
+    expect(matchStravaActivity({ localDate: "2026-12-22" }, [
+      planned({ id: "segunda", scheduledOn: "2026-12-21", hasFeedback: true, status: "done" }),
+      planned({ id: "terca-forte", scheduledOn: "2026-12-22" }),
+      planned({ id: "quarta", scheduledOn: "2026-12-23" }),
+    ])).toEqual({ kind: "feito", workoutId: "terca-forte" });
+  });
+
+  it("ciclo antigo sem data: casa pelo dia da semana só se houver um candidato", () => {
+    expect(matchStravaActivity({ localDate: "2026-12-22" }, [
+      planned({ id: "terca-sem-data", scheduledOn: null, weekday: "Terça" }),
+    ])).toEqual({ kind: "feito", workoutId: "terca-sem-data" });
+    expect(matchStravaActivity({ localDate: "2026-12-22" }, [
+      planned({ id: "terca-semana-1", scheduledOn: null, weekday: "Terça" }),
+      planned({ id: "terca-semana-2", scheduledOn: null, weekday: "Terça" }),
+    ])).toEqual({ kind: "avulso" });
+  });
+
+  it("avulso tem aviso claro e vínculo manual só oferece pendente sem registro, perto primeiro", () => {
+    expect(stravaMatchLabel("avulso"))
+      .toBe("Sem treino na planilha nesse dia — entrou como avulso na evolução");
+    expect(stravaMatchLabel("feito")).toContain("marcado como feito");
+    const ids = manualLinkCandidateIds("2026-12-22", [
+      planned({ id: "sabado", scheduledOn: "2026-12-26" }),
+      planned({ id: "quarta", scheduledOn: "2026-12-23" }),
+      planned({ id: "segunda-feita", scheduledOn: "2026-12-21", hasFeedback: true, status: "done" }),
+      planned({ id: "quinta", scheduledOn: "2026-12-24" }),
+    ]);
+    expect(ids).toEqual(["quarta", "quinta", "sabado"]);
   });
 
   it("usa a data de São Paulo: treino da noite não cai no dia seguinte", () => {

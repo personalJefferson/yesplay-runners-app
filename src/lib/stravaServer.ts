@@ -195,65 +195,44 @@ export interface StravaImportOutcome {
   skipped: number;
 }
 
-async function importActivity(
+/** Treinos publicados do aluno que podem casar: os da data e os sem data (ciclo antigo). */
+async function plannedWorkoutsForMatch(
   admin: SupabaseClient,
-  student: StravaStudent,
-  connectedLocalDate: string,
-  summary: StravaActivitySummary,
-  backfillDays: number,
-): Promise<"feito" | "avulso" | "ja-registrado" | "ignorado"> {
-  if (!isSyncableSport(summary.sportType, student.level)) return "ignorado";
-  if (!isImportableDate(summary.localDate, connectedLocalDate, backfillDays)) return "ignorado";
-
-  const { data: existing } = await admin
-    .from("strava_activities").select("id, match_kind")
-    .eq("strava_activity_id", summary.stravaActivityId).maybeSingle();
-  if (existing) {
-    // Edição no Strava: atualiza o resumo sem mexer em esforço/dor.
-    await admin.from("strava_activities").update({
-      distance_km: summary.distanceKm, moving_time_seconds: summary.movingTimeSeconds,
-      avg_pace_seconds: summary.avgPaceSeconds ?? null,
-      avg_heart_rate: summary.avgHeartRate ?? null,
-      updated_at: new Date().toISOString(),
-    }).eq("id", existing.id);
-    return "ignorado";
-  }
-
+  studentId: string,
+  localDate: string,
+) {
   const { data: workoutRows } = await admin
     .from("workouts")
-    .select("id, scheduled_on, planned_km, status, training_cycles!inner(status)")
-    .eq("student_id", student.id)
-    .eq("scheduled_on", summary.localDate)
+    .select("id, scheduled_on, weekday, planned_km, status, training_cycles!inner(status)")
+    .eq("student_id", studentId)
+    .or(`scheduled_on.eq.${localDate},scheduled_on.is.null`)
     .eq("training_cycles.status", "published");
   const workoutIds = (workoutRows || []).map((row) => row.id);
   const { data: feedbackRows } = workoutIds.length
     ? await admin.from("workout_feedback").select("workout_id").in("workout_id", workoutIds)
     : { data: [] as { workout_id: string }[] };
   const withFeedback = new Set((feedbackRows || []).map((row) => row.workout_id));
-  const outcome = matchStravaActivity(summary, (workoutRows || []).map((row) => ({
-    id: row.id, scheduledOn: row.scheduled_on, plannedKm: Number(row.planned_km || 0),
+  return (workoutRows || []).map((row) => ({
+    id: row.id, scheduledOn: row.scheduled_on, weekday: row.weekday,
+    plannedKm: Number(row.planned_km || 0),
     status: row.status, hasFeedback: withFeedback.has(row.id),
-  })));
+  }));
+}
 
-  const workoutId = outcome.kind === "avulso" ? null : outcome.workoutId;
-  const { error: insertError } = await admin.from("strava_activities").insert({
-    student_id: student.id,
-    strava_activity_id: summary.stravaActivityId,
-    workout_id: workoutId,
-    sport_type: summary.sportType,
-    started_at: summary.startedAt,
-    local_date: summary.localDate,
-    distance_km: summary.distanceKm,
-    moving_time_seconds: summary.movingTimeSeconds,
-    avg_pace_seconds: summary.avgPaceSeconds ?? null,
-    avg_heart_rate: summary.avgHeartRate ?? null,
-    match_kind: outcome.kind,
-  });
-  if (insertError) return "ignorado"; // corrida de webhook + abertura: o outro já importou
-
-  if (outcome.kind === "feito" && workoutId) {
-    // Feito sempre (decisão de Jefferson). Feedback nasce com o resumo;
-    // esforço/dor/comentário o aluno completa depois no mesmo registro.
+/**
+ * Aplica o casamento: feito sempre (decisão de Jefferson), feedback
+ * nasce com o resumo e o aluno completa esforço/dor/comentário depois
+ * no mesmo registro. Já registrado: só completa campo vazio do
+ * feedback existente, sem sobrescrever o que o aluno escreveu.
+ */
+async function applyStravaMatch(
+  admin: SupabaseClient,
+  student: StravaStudent,
+  summary: StravaActivitySummary,
+  outcome: { kind: "feito" | "ja-registrado"; workoutId: string },
+) {
+  const { workoutId } = outcome;
+  if (outcome.kind === "feito") {
     await admin.from("workout_feedback").upsert({
       workout_id: workoutId,
       student_id: student.id,
@@ -276,6 +255,101 @@ async function importActivity(
       urgent: false,
       dedupe_key: `strava-${summary.stravaActivityId}`,
     });
+    return;
+  }
+  const { data: feedback } = await admin
+    .from("workout_feedback")
+    .select("id, actual_km, avg_pace_seconds, avg_heart_rate, strava_activity_id")
+    .eq("workout_id", workoutId).maybeSingle();
+  if (!feedback) return;
+  const fill: Record<string, unknown> = {};
+  if (feedback.actual_km == null) fill.actual_km = summary.distanceKm;
+  if (feedback.avg_pace_seconds == null && summary.avgPaceSeconds) {
+    fill.avg_pace_seconds = summary.avgPaceSeconds;
+  }
+  if (feedback.avg_heart_rate == null && summary.avgHeartRate) {
+    fill.avg_heart_rate = summary.avgHeartRate;
+  }
+  if (feedback.strava_activity_id == null) fill.strava_activity_id = summary.stravaActivityId;
+  if (Object.keys(fill).length) {
+    await admin.from("workout_feedback").update(fill).eq("id", feedback.id);
+  }
+}
+
+/**
+ * Recasa uma atividade que entrou avulsa: se a planilha publicada
+ * depois passou a ter treino naquele dia, marca feito agora, sem
+ * duplicar feedback nem apagar esforço/dor/comentário.
+ */
+async function rematchStandaloneActivity(
+  admin: SupabaseClient,
+  student: StravaStudent,
+  activityRowId: string,
+  summary: StravaActivitySummary,
+): Promise<"feito" | "ja-registrado" | null> {
+  const planned = await plannedWorkoutsForMatch(admin, student.id, summary.localDate);
+  const outcome = matchStravaActivity(summary, planned);
+  if (outcome.kind === "avulso") return null;
+  const { error } = await admin.from("strava_activities").update({
+    workout_id: outcome.workoutId, match_kind: outcome.kind,
+    updated_at: new Date().toISOString(),
+  }).eq("id", activityRowId).eq("match_kind", "avulso");
+  if (error) return null;
+  await applyStravaMatch(admin, student, summary, outcome);
+  return outcome.kind;
+}
+
+async function importActivity(
+  admin: SupabaseClient,
+  student: StravaStudent,
+  connectedLocalDate: string,
+  summary: StravaActivitySummary,
+  backfillDays: number,
+): Promise<"feito" | "avulso" | "ja-registrado" | "ignorado"> {
+  if (!isSyncableSport(summary.sportType, student.level)) return "ignorado";
+  if (!isImportableDate(summary.localDate, connectedLocalDate, backfillDays)) return "ignorado";
+
+  const { data: existing } = await admin
+    .from("strava_activities").select("id, match_kind")
+    .eq("strava_activity_id", summary.stravaActivityId).maybeSingle();
+  if (existing) {
+    // Edição no Strava: atualiza o resumo sem mexer em esforço/dor.
+    await admin.from("strava_activities").update({
+      distance_km: summary.distanceKm, moving_time_seconds: summary.movingTimeSeconds,
+      avg_pace_seconds: summary.avgPaceSeconds ?? null,
+      avg_heart_rate: summary.avgHeartRate ?? null,
+      updated_at: new Date().toISOString(),
+    }).eq("id", existing.id);
+    // Avulsa de antes: a planilha pode ter sido publicada depois
+    // (ex.: Jefferson põe os 5 dias com terça) — tenta casar de novo.
+    if (existing.match_kind === "avulso") {
+      const rematched = await rematchStandaloneActivity(admin, student, existing.id, summary);
+      if (rematched) return rematched;
+    }
+    return "ignorado";
+  }
+
+  const planned = await plannedWorkoutsForMatch(admin, student.id, summary.localDate);
+  const outcome = matchStravaActivity(summary, planned);
+
+  const workoutId = outcome.kind === "avulso" ? null : outcome.workoutId;
+  const { error: insertError } = await admin.from("strava_activities").insert({
+    student_id: student.id,
+    strava_activity_id: summary.stravaActivityId,
+    workout_id: workoutId,
+    sport_type: summary.sportType,
+    started_at: summary.startedAt,
+    local_date: summary.localDate,
+    distance_km: summary.distanceKm,
+    moving_time_seconds: summary.movingTimeSeconds,
+    avg_pace_seconds: summary.avgPaceSeconds ?? null,
+    avg_heart_rate: summary.avgHeartRate ?? null,
+    match_kind: outcome.kind,
+  });
+  if (insertError) return "ignorado"; // corrida de webhook + abertura: o outro já importou
+
+  if (outcome.kind !== "avulso") {
+    await applyStravaMatch(admin, student, summary, outcome);
   }
   return outcome.kind;
 }
@@ -312,9 +386,90 @@ export async function syncStudentActivities(
       if (result === "avulso") outcome.standalone += 1;
     }
   }
+  // Reprocessa avulsas guardadas que a busca não trouxe (fora da
+  // janela/página): planilha publicada depois recasa na abertura do
+  // app ou no "Buscar últimos 7 dias", marcando feito sem duplicar.
+  const { data: standaloneRows } = await admin
+    .from("strava_activities")
+    .select("id, strava_activity_id, sport_type, started_at, local_date, distance_km, moving_time_seconds, avg_pace_seconds, avg_heart_rate")
+    .eq("student_id", student.id)
+    .eq("match_kind", "avulso")
+    .order("local_date", { ascending: false })
+    .limit(30);
+  for (const row of standaloneRows || []) {
+    const summary: StravaActivitySummary = {
+      stravaActivityId: Number(row.strava_activity_id),
+      sportType: row.sport_type,
+      startedAt: row.started_at,
+      localDate: String(row.local_date).slice(0, 10),
+      distanceKm: Number(row.distance_km || 0),
+      movingTimeSeconds: Number(row.moving_time_seconds || 0),
+      elapsedTimeSeconds: Number(row.moving_time_seconds || 0),
+      avgPaceSeconds: row.avg_pace_seconds ?? undefined,
+      avgHeartRate: row.avg_heart_rate != null ? Number(row.avg_heart_rate) : undefined,
+    };
+    const rematched = await rematchStandaloneActivity(admin, student, row.id, summary);
+    if (rematched) {
+      outcome.imported += 1;
+      if (rematched === "feito") outcome.matched += 1;
+    }
+  }
   await admin.from("strava_connections")
     .update({ last_sync_at: new Date().toISOString() }).eq("id", connection.id);
   return { connected: true, ...outcome };
+}
+
+/**
+ * Vínculo manual: aluno correu em dia trocado e a atividade entrou
+ * avulsa; ele escolhe o treino da planilha e ela marca esse treino
+ * como feito com o resumo do Strava. Só treino publicado do próprio
+ * aluno, ainda sem registro — feedback existente nunca é sobrescrito.
+ */
+export async function linkStravaActivityToWorkout(
+  admin: SupabaseClient,
+  student: StravaStudent,
+  activityRowId: string,
+  workoutId: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const { data: activity } = await admin
+    .from("strava_activities")
+    .select("id, strava_activity_id, sport_type, started_at, local_date, distance_km, moving_time_seconds, avg_pace_seconds, avg_heart_rate, match_kind")
+    .eq("id", activityRowId)
+    .eq("student_id", student.id)
+    .maybeSingle();
+  if (!activity) return { ok: false, message: "Atividade do Strava não encontrada." };
+  if (activity.match_kind !== "avulso") {
+    return { ok: false, message: "Essa atividade já está vinculada a um treino da planilha." };
+  }
+  const { data: workout } = await admin
+    .from("workouts")
+    .select("id, training_cycles!inner(status)")
+    .eq("id", workoutId)
+    .eq("student_id", student.id)
+    .eq("training_cycles.status", "published")
+    .maybeSingle();
+  if (!workout) return { ok: false, message: "Treino da planilha não encontrado." };
+  const { data: feedback } = await admin
+    .from("workout_feedback").select("id").eq("workout_id", workoutId).maybeSingle();
+  if (feedback) {
+    return { ok: false, message: "Esse treino já tem registro. Escolha um treino ainda pendente para vincular." };
+  }
+  const { error } = await admin.from("strava_activities").update({
+    workout_id: workoutId, match_kind: "feito", updated_at: new Date().toISOString(),
+  }).eq("id", activity.id).eq("match_kind", "avulso");
+  if (error) return { ok: false, message: "Não deu para vincular agora. Tente de novo." };
+  await applyStravaMatch(admin, student, {
+    stravaActivityId: Number(activity.strava_activity_id),
+    sportType: activity.sport_type,
+    startedAt: activity.started_at,
+    localDate: String(activity.local_date).slice(0, 10),
+    distanceKm: Number(activity.distance_km || 0),
+    movingTimeSeconds: Number(activity.moving_time_seconds || 0),
+    elapsedTimeSeconds: Number(activity.moving_time_seconds || 0),
+    avgPaceSeconds: activity.avg_pace_seconds ?? undefined,
+    avgHeartRate: activity.avg_heart_rate != null ? Number(activity.avg_heart_rate) : undefined,
+  }, { kind: "feito", workoutId });
+  return { ok: true };
 }
 
 /** Atividade apagada no Strava: desfaz o que veio dela, sem apagar o que o aluno escreveu. */

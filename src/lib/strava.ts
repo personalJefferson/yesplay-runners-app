@@ -36,9 +36,21 @@ export interface StravaActivitySummary {
 export interface PlannedWorkoutRef {
   id: string;
   scheduledOn?: string | null;
+  /** Dia da semana como gravado no treino ("Segunda", "Terça", ...). */
+  weekday?: string | null;
   plannedKm: number;
   status: string;
   hasFeedback: boolean;
+}
+
+const WEEKDAY_NAMES = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+
+/** Nome do dia da semana de uma data aaaa-mm-dd ("Terça" para 2026-12-22). */
+export function weekdayNameOfDate(localDate: string): string {
+  const match = localDate.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return "";
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12));
+  return Number.isNaN(date.getTime()) ? "" : WEEKDAY_NAMES[date.getUTCDay()];
 }
 
 export type StravaMatchOutcome =
@@ -114,12 +126,59 @@ export function matchStravaActivity(
   activity: Pick<StravaActivitySummary, "localDate">,
   planned: PlannedWorkoutRef[],
 ): StravaMatchOutcome {
-  const sameDay = planned.filter((workout) => workout.scheduledOn === activity.localDate);
-  if (!sameDay.length) return { kind: "avulso" };
-  const pending = sameDay.find((workout) => !workout.hasFeedback && workout.status === "pending")
-    || sameDay.find((workout) => !workout.hasFeedback);
-  if (pending) return { kind: "feito", workoutId: pending.id };
-  return { kind: "ja-registrado", workoutId: sameDay[0].id };
+  const sameDay = planned.filter(
+    (workout) => workout.scheduledOn && workout.scheduledOn.slice(0, 10) === activity.localDate,
+  );
+  if (sameDay.length) {
+    const pending = sameDay.find((workout) => !workout.hasFeedback && workout.status === "pending")
+      || sameDay.find((workout) => !workout.hasFeedback);
+    if (pending) return { kind: "feito", workoutId: pending.id };
+    return { kind: "ja-registrado", workoutId: sameDay[0].id };
+  }
+  // Ciclo antigo sem data gravada: só casa pelo dia da semana quando há
+  // exatamente um treino pendente sem data naquele dia — com dois ou
+  // mais (semanas diferentes), adivinhar marcaria o treino errado como
+  // feito; aí fica avulso e o aluno vincula na mão.
+  const weekday = weekdayNameOfDate(activity.localDate);
+  const undated = planned.filter(
+    (workout) => !workout.scheduledOn && workout.weekday === weekday
+      && !workout.hasFeedback && workout.status === "pending",
+  );
+  if (weekday && undated.length === 1) return { kind: "feito", workoutId: undated[0].id };
+  return { kind: "avulso" };
+}
+
+/** Texto do cartão Strava para cada desfecho, em português claro. */
+export function stravaMatchLabel(matchKind: string): string {
+  if (matchKind === "feito") return "Treino do dia marcado como feito ✓";
+  if (matchKind === "ja-registrado") return "Treino do dia já estava registrado";
+  return "Sem treino na planilha nesse dia — entrou como avulso na evolução";
+}
+
+function daysBetween(a: string, b: string): number {
+  const parse = (iso: string) => {
+    const match = iso.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return match ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : NaN;
+  };
+  const diff = Math.abs(parse(a) - parse(b));
+  return Number.isNaN(diff) ? Number.MAX_SAFE_INTEGER : Math.round(diff / 86_400_000);
+}
+
+/**
+ * Treinos que o aluno pode escolher para vincular uma atividade avulsa
+ * na mão (correu em dia trocado): pendentes, sem feedback, os mais
+ * perto da data da atividade primeiro.
+ */
+export function manualLinkCandidateIds(
+  activityLocalDate: string,
+  planned: PlannedWorkoutRef[],
+): string[] {
+  return planned
+    .filter((workout) => !workout.hasFeedback && workout.status === "pending")
+    .sort((a, b) =>
+      daysBetween(a.scheduledOn || "", activityLocalDate)
+      - daysBetween(b.scheduledOn || "", activityLocalDate))
+    .map((workout) => workout.id);
 }
 
 /** Só entra atividade de hoje em diante da conexão (sem bagunçar o passado). */
