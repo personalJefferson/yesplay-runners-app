@@ -1,0 +1,602 @@
+import { createHmac, randomBytes, timingSafeEqual } from "crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { getSupabaseAdminClient, normalizeServerSecret } from "./supabase";
+import { todayInSaoPaulo } from "./studentWeek";
+import {
+  isImportableDate,
+  isStravaSetupMissing,
+  isSyncableSport,
+  matchStravaActivity,
+  saoPauloDateOf,
+  stravaScopeGranted,
+  summarizeStravaActivity,
+  STRAVA_NOT_CONFIGURED_MESSAGE,
+  STRAVA_SCOPE,
+  STRAVA_SETUP_MESSAGE,
+  type StravaActivitySummary,
+} from "./strava";
+
+/**
+ * Sincronização Strava no servidor (piloto Jefferson + 9 alunos).
+ *
+ * Tokens só aqui e no banco (strava_connections, sem leitura pelo
+ * navegador). O aluno autoriza uma vez (activity:read_all, incluindo
+ * atividades privadas); atividade nova chega pelo webhook do Strava e
+ * a abertura do app confere de novo como reserva. Casando com o
+ * treino planejado do dia marca FEITO sempre (decisão de Jefferson
+ * em 2026-12-22), sem duplicar feedback manual/arquivo e sem apagar
+ * esforço/dor/comentário do aluno. Só resumo: sem mapa, sem IA.
+ */
+
+const STRAVA_API = "https://www.strava.com/api/v3";
+const STRAVA_OAUTH = "https://www.strava.com/oauth";
+
+export interface StravaConfig {
+  clientId: string;
+  clientSecret: string;
+}
+
+export function stravaConfig(): StravaConfig | null {
+  const clientId = normalizeServerSecret(process.env.STRAVA_CLIENT_ID);
+  const clientSecret = normalizeServerSecret(process.env.STRAVA_CLIENT_SECRET);
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
+
+export function appOrigin(request: Request): string {
+  const configured = normalizeServerSecret(process.env.NEXT_PUBLIC_APP_URL);
+  if (configured) return configured.replace(/\/$/, "");
+  return new URL(request.url).origin;
+}
+
+// ---- Estado anti-CSRF do OAuth (assinado, sem tabela nova) ----
+
+export interface StravaOAuthState {
+  profileId: string;
+  nonce: string;
+  exp: number;
+}
+
+function signState(payload: string, secret: string): string {
+  return createHmac("sha256", secret).update(payload).digest("base64url");
+}
+
+export function createOAuthState(profileId: string, secret: string): { state: string; nonce: string } {
+  const nonce = randomBytes(16).toString("base64url");
+  const body: StravaOAuthState = { profileId, nonce, exp: Date.now() + 15 * 60 * 1000 };
+  const payload = Buffer.from(JSON.stringify(body)).toString("base64url");
+  return { state: `${payload}.${signState(payload, secret)}`, nonce };
+}
+
+export function verifyOAuthState(
+  state: string | null,
+  cookieNonce: string | null,
+  secret: string,
+): StravaOAuthState | null {
+  if (!state || !cookieNonce) return null;
+  const [payload, signature] = state.split(".");
+  if (!payload || !signature) return null;
+  const expected = signState(payload, secret);
+  const a = Buffer.from(signature);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const body = JSON.parse(Buffer.from(payload, "base64url").toString()) as StravaOAuthState;
+    if (!body.profileId || body.nonce !== cookieNonce || body.exp < Date.now()) return null;
+    return body;
+  } catch {
+    return null;
+  }
+}
+
+export function stravaAuthorizeUrl(origin: string, config: StravaConfig, state: string): string {
+  const params = new URLSearchParams({
+    client_id: config.clientId,
+    redirect_uri: `${origin}/api/strava/callback`,
+    response_type: "code",
+    approval_prompt: "auto",
+    scope: STRAVA_SCOPE,
+    state,
+  });
+  return `${STRAVA_OAUTH}/authorize?${params}`;
+}
+
+// ---- Aluno dono da conexão ----
+
+export interface StravaStudent {
+  id: string;
+  profileId: string;
+  coachId: string;
+  name: string;
+  level: string;
+  pausedAt?: string | null;
+}
+
+export async function studentForProfile(
+  admin: SupabaseClient,
+  profileId: string,
+): Promise<{ student?: StravaStudent; setupMissing?: boolean }> {
+  const { data, error } = await admin
+    .from("students")
+    .select("id, profile_id, coach_id, full_name, level, paused_at, active")
+    .eq("profile_id", profileId)
+    .eq("active", true)
+    .maybeSingle();
+  if (error) return { setupMissing: isStravaSetupMissing(error) };
+  if (!data) return {};
+  return {
+    student: {
+      id: data.id, profileId: data.profile_id, coachId: data.coach_id,
+      name: data.full_name, level: data.level || "", pausedAt: data.paused_at,
+    },
+  };
+}
+
+interface ConnectionRow {
+  id: string;
+  student_id: string;
+  profile_id: string;
+  coach_id: string;
+  strava_athlete_id: number;
+  access_token: string;
+  refresh_token: string;
+  expires_at: string;
+  scope: string;
+  connected_at: string;
+  last_sync_at: string | null;
+}
+
+async function connectionForStudent(admin: SupabaseClient, studentId: string) {
+  const { data, error } = await admin
+    .from("strava_connections").select("*").eq("student_id", studentId).maybeSingle();
+  return { connection: (data as ConnectionRow | null) || null, error };
+}
+
+async function stravaFetch(
+  config: StravaConfig,
+  admin: SupabaseClient,
+  connection: ConnectionRow,
+  path: string,
+  fetchFn: typeof fetch,
+): Promise<Response> {
+  let token = connection.access_token;
+  if (new Date(connection.expires_at).getTime() < Date.now() + 60_000) {
+    const refreshed = await fetchFn(`${STRAVA_OAUTH}/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_id: config.clientId, client_secret: config.clientSecret,
+        grant_type: "refresh_token", refresh_token: connection.refresh_token,
+      }),
+    });
+    if (!refreshed.ok) throw new Error("strava-refresh-falhou");
+    const data = await refreshed.json() as {
+      access_token: string; refresh_token: string; expires_at: number;
+    };
+    token = data.access_token;
+    connection.access_token = data.access_token;
+    connection.refresh_token = data.refresh_token;
+    connection.expires_at = new Date(data.expires_at * 1000).toISOString();
+    await admin.from("strava_connections").update({
+      access_token: data.access_token, refresh_token: data.refresh_token,
+      expires_at: connection.expires_at, updated_at: new Date().toISOString(),
+    }).eq("id", connection.id);
+  }
+  return fetchFn(`${STRAVA_API}${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+// ---- Importação e casamento ----
+
+export interface StravaImportOutcome {
+  imported: number;
+  matched: number;
+  standalone: number;
+  skipped: number;
+}
+
+async function importActivity(
+  admin: SupabaseClient,
+  student: StravaStudent,
+  connectedLocalDate: string,
+  summary: StravaActivitySummary,
+  backfillDays: number,
+): Promise<"feito" | "avulso" | "ja-registrado" | "ignorado"> {
+  if (!isSyncableSport(summary.sportType, student.level)) return "ignorado";
+  if (!isImportableDate(summary.localDate, connectedLocalDate, backfillDays)) return "ignorado";
+
+  const { data: existing } = await admin
+    .from("strava_activities").select("id, match_kind")
+    .eq("strava_activity_id", summary.stravaActivityId).maybeSingle();
+  if (existing) {
+    // Edição no Strava: atualiza o resumo sem mexer em esforço/dor.
+    await admin.from("strava_activities").update({
+      distance_km: summary.distanceKm, moving_time_seconds: summary.movingTimeSeconds,
+      avg_pace_seconds: summary.avgPaceSeconds ?? null,
+      avg_heart_rate: summary.avgHeartRate ?? null,
+      updated_at: new Date().toISOString(),
+    }).eq("id", existing.id);
+    return "ignorado";
+  }
+
+  const { data: workoutRows } = await admin
+    .from("workouts")
+    .select("id, scheduled_on, planned_km, status, training_cycles!inner(status)")
+    .eq("student_id", student.id)
+    .eq("scheduled_on", summary.localDate)
+    .eq("training_cycles.status", "published");
+  const workoutIds = (workoutRows || []).map((row) => row.id);
+  const { data: feedbackRows } = workoutIds.length
+    ? await admin.from("workout_feedback").select("workout_id").in("workout_id", workoutIds)
+    : { data: [] as { workout_id: string }[] };
+  const withFeedback = new Set((feedbackRows || []).map((row) => row.workout_id));
+  const outcome = matchStravaActivity(summary, (workoutRows || []).map((row) => ({
+    id: row.id, scheduledOn: row.scheduled_on, plannedKm: Number(row.planned_km || 0),
+    status: row.status, hasFeedback: withFeedback.has(row.id),
+  })));
+
+  const workoutId = outcome.kind === "avulso" ? null : outcome.workoutId;
+  const { error: insertError } = await admin.from("strava_activities").insert({
+    student_id: student.id,
+    strava_activity_id: summary.stravaActivityId,
+    workout_id: workoutId,
+    sport_type: summary.sportType,
+    started_at: summary.startedAt,
+    local_date: summary.localDate,
+    distance_km: summary.distanceKm,
+    moving_time_seconds: summary.movingTimeSeconds,
+    avg_pace_seconds: summary.avgPaceSeconds ?? null,
+    avg_heart_rate: summary.avgHeartRate ?? null,
+    match_kind: outcome.kind,
+  });
+  if (insertError) return "ignorado"; // corrida de webhook + abertura: o outro já importou
+
+  if (outcome.kind === "feito" && workoutId) {
+    // Feito sempre (decisão de Jefferson). Feedback nasce com o resumo;
+    // esforço/dor/comentário o aluno completa depois no mesmo registro.
+    await admin.from("workout_feedback").upsert({
+      workout_id: workoutId,
+      student_id: student.id,
+      status: "done",
+      actual_km: summary.distanceKm,
+      duration_minutes: Math.round((summary.movingTimeSeconds / 60) * 100) / 100,
+      avg_pace_seconds: summary.avgPaceSeconds ?? null,
+      avg_heart_rate: summary.avgHeartRate ?? null,
+      source: "strava",
+      strava_activity_id: summary.stravaActivityId,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "workout_id", ignoreDuplicates: true });
+    await admin.from("workouts").update({ status: "done", updated_at: new Date().toISOString() })
+      .eq("id", workoutId);
+    await admin.from("coach_notifications").insert({
+      coach_id: student.coachId,
+      student_id: student.id,
+      kind: "strava",
+      message: `🏃 Treino sincronizado do Strava: ${student.name} fez ${String(summary.distanceKm).replace(".", ",")} km e o treino do dia foi marcado como feito.`,
+      urgent: false,
+      dedupe_key: `strava-${summary.stravaActivityId}`,
+    });
+  }
+  return outcome.kind;
+}
+
+export async function syncStudentActivities(
+  admin: SupabaseClient,
+  config: StravaConfig,
+  student: StravaStudent,
+  options: { backfillDays?: number; fetchFn?: typeof fetch } = {},
+): Promise<StravaImportOutcome & { connected: boolean }> {
+  const fetchFn = options.fetchFn || fetch;
+  const { connection } = await connectionForStudent(admin, student.id);
+  if (!connection) return { connected: false, imported: 0, matched: 0, standalone: 0, skipped: 0 };
+  const connectedLocalDate = saoPauloDateOf(connection.connected_at);
+  const backfillDays = options.backfillDays || 0;
+  const after = Math.floor(
+    new Date(`${connectedLocalDate}T00:00:00-03:00`).getTime() / 1000,
+  ) - backfillDays * 86400;
+  const response = await stravaFetch(
+    config, admin, connection,
+    `/athlete/activities?after=${after}&per_page=50`, fetchFn,
+  );
+  if (!response.ok) throw new Error(`strava-atividades-${response.status}`);
+  const activities = (await response.json()) as unknown[];
+  const outcome: StravaImportOutcome = { imported: 0, matched: 0, standalone: 0, skipped: 0 };
+  for (const raw of activities) {
+    const summary = summarizeStravaActivity(raw as never);
+    if (!summary) { outcome.skipped += 1; continue; }
+    const result = await importActivity(admin, student, connectedLocalDate, summary, backfillDays);
+    if (result === "ignorado") outcome.skipped += 1;
+    else {
+      outcome.imported += 1;
+      if (result === "feito") outcome.matched += 1;
+      if (result === "avulso") outcome.standalone += 1;
+    }
+  }
+  await admin.from("strava_connections")
+    .update({ last_sync_at: new Date().toISOString() }).eq("id", connection.id);
+  return { connected: true, ...outcome };
+}
+
+/** Atividade apagada no Strava: desfaz o que veio dela, sem apagar o que o aluno escreveu. */
+export async function removeStravaActivity(admin: SupabaseClient, stravaActivityId: number) {
+  const { data: activity } = await admin
+    .from("strava_activities").select("id, workout_id, match_kind")
+    .eq("strava_activity_id", stravaActivityId).maybeSingle();
+  if (!activity) return;
+  if (activity.workout_id) {
+    const { data: feedback } = await admin
+      .from("workout_feedback")
+      .select("id, effort, pain, comment, source")
+      .eq("workout_id", activity.workout_id).maybeSingle();
+    const studentWrote = Boolean(feedback && (feedback.effort || feedback.pain || feedback.comment));
+    if (feedback?.source === "strava" && !studentWrote) {
+      await admin.from("workout_feedback").delete().eq("id", feedback.id);
+      await admin.from("workouts").update({ status: "pending", updated_at: new Date().toISOString() })
+        .eq("id", activity.workout_id);
+    } else if (feedback) {
+      // Aluno já completou esforço/dor: o registro dele fica, só solta o vínculo.
+      await admin.from("workout_feedback")
+        .update({ strava_activity_id: null }).eq("id", feedback.id);
+    }
+  }
+  await admin.from("strava_activities").delete().eq("id", activity.id);
+}
+
+// ---- Webhook (aviso automático do Strava) ----
+
+async function webhookVerifyToken(admin: SupabaseClient, config: StravaConfig): Promise<string> {
+  const { data } = await admin
+    .from("strava_webhook_config").select("verify_token").eq("id", 1).maybeSingle();
+  if (data?.verify_token) return data.verify_token;
+  // Derivado do segredo do app: Jefferson não precisa guardar outro.
+  const token = createHmac("sha256", config.clientSecret)
+    .update("yesplay-strava-webhook").digest("hex");
+  await admin.from("strava_webhook_config")
+    .upsert({ id: 1, verify_token: token }, { onConflict: "id" });
+  return token;
+}
+
+/** Cria a subscription do webhook uma vez; falha aqui não trava a conexão. */
+export async function ensureStravaWebhook(
+  admin: SupabaseClient,
+  config: StravaConfig,
+  origin: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  try {
+    const { data } = await admin
+      .from("strava_webhook_config").select("subscription_id").eq("id", 1).maybeSingle();
+    if (data?.subscription_id) return true;
+    const verifyToken = await webhookVerifyToken(admin, config);
+    const response = await fetchFn(`${STRAVA_API}/push_subscriptions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_id: Number(config.clientId) || config.clientId,
+        client_secret: config.clientSecret,
+        callback_url: `${origin}/api/strava/webhook`,
+        verify_token: verifyToken,
+      }),
+    });
+    if (!response.ok) return false;
+    const created = await response.json() as { id?: number };
+    if (!created.id) return false;
+    await admin.from("strava_webhook_config")
+      .update({ subscription_id: created.id, updated_at: new Date().toISOString() })
+      .eq("id", 1);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyStravaWebhook(
+  admin: SupabaseClient,
+  config: StravaConfig,
+  mode: string | null,
+  token: string | null,
+  challenge: string | null,
+): Promise<string | null> {
+  if (mode !== "subscribe" || !challenge) return null;
+  const expected = await webhookVerifyToken(admin, config);
+  return token === expected ? challenge : null;
+}
+
+export interface StravaWebhookEvent {
+  object_type?: string;
+  object_id?: number;
+  aspect_type?: string;
+  owner_id?: number;
+  updates?: { authorized?: string };
+}
+
+export async function handleStravaWebhookEvent(
+  admin: SupabaseClient,
+  config: StravaConfig,
+  origin: string,
+  event: StravaWebhookEvent,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  if (event.object_type === "athlete" && event.updates?.authorized === "false") {
+    // Aluno desconectou no Strava: apaga tokens e resumos vindos de lá.
+    const { data: connection } = await admin
+      .from("strava_connections").select("student_id")
+      .eq("strava_athlete_id", event.owner_id).maybeSingle();
+    if (connection) {
+      await admin.from("strava_activities").delete().eq("student_id", connection.student_id);
+      await admin.from("strava_connections").delete().eq("student_id", connection.student_id);
+    }
+    return;
+  }
+  if (event.object_type !== "activity" || !event.object_id) return;
+  if (event.aspect_type === "delete") {
+    await removeStravaActivity(admin, event.object_id);
+    return;
+  }
+  const { data: connection } = await admin
+    .from("strava_connections").select("*")
+    .eq("strava_athlete_id", event.owner_id).maybeSingle();
+  if (!connection) return;
+  const { data: studentRow } = await admin
+    .from("students").select("id, profile_id, coach_id, full_name, level, paused_at")
+    .eq("id", connection.student_id).maybeSingle();
+  if (!studentRow) return;
+  const student: StravaStudent = {
+    id: studentRow.id, profileId: studentRow.profile_id, coachId: studentRow.coach_id,
+    name: studentRow.full_name, level: studentRow.level || "", pausedAt: studentRow.paused_at,
+  };
+  const response = await stravaFetch(
+    config, admin, connection as ConnectionRow, `/activities/${event.object_id}`, fetchFn,
+  );
+  if (!response.ok) return;
+  const summary = summarizeStravaActivity(await response.json() as never);
+  if (!summary) return;
+  await importActivity(
+    admin, student, saoPauloDateOf(connection.connected_at), summary, 0,
+  );
+  void origin;
+}
+
+// ---- Conexão / desconexão / estado para a tela ----
+
+export async function completeStravaConnection(
+  admin: SupabaseClient,
+  config: StravaConfig,
+  origin: string,
+  profileId: string,
+  code: string,
+  scope: string | null,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ ok: true; studentName: string } | { ok: false; message: string }> {
+  if (!stravaScopeGranted(scope)) {
+    return {
+      ok: false,
+      message: "Faltou autorizar a leitura das atividades (incluindo as privadas) na tela do Strava. Toque em Conectar Strava de novo e deixe a permissão marcada.",
+    };
+  }
+  const { student, setupMissing } = await studentForProfile(admin, profileId);
+  if (setupMissing) return { ok: false, message: STRAVA_SETUP_MESSAGE };
+  if (!student) return { ok: false, message: "Cadastro de aluno não encontrado para este login." };
+
+  const response = await fetchFn(`${STRAVA_OAUTH}/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_id: config.clientId, client_secret: config.clientSecret,
+      code, grant_type: "authorization_code",
+    }),
+  });
+  if (!response.ok) {
+    return { ok: false, message: "O Strava não aceitou a conexão. Toque em Conectar Strava e tente de novo." };
+  }
+  const data = await response.json() as {
+    access_token: string; refresh_token: string; expires_at: number;
+    athlete?: { id: number };
+  };
+  if (!data.athlete?.id) return { ok: false, message: "O Strava não devolveu a conta do atleta." };
+
+  const { data: other } = await admin
+    .from("strava_connections").select("student_id")
+    .eq("strava_athlete_id", data.athlete.id).maybeSingle();
+  if (other && other.student_id !== student.id) {
+    return { ok: false, message: "Esta conta do Strava já está conectada a outro aluno do app." };
+  }
+
+  const { error } = await admin.from("strava_connections").upsert({
+    student_id: student.id,
+    profile_id: student.profileId,
+    coach_id: student.coachId,
+    strava_athlete_id: data.athlete.id,
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+    expires_at: new Date(data.expires_at * 1000).toISOString(),
+    scope: scope || STRAVA_SCOPE,
+    connected_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "student_id" });
+  if (error) {
+    return { ok: false, message: isStravaSetupMissing(error) ? STRAVA_SETUP_MESSAGE : "Não deu para guardar a conexão. Tente de novo." };
+  }
+  await ensureStravaWebhook(admin, config, origin, fetchFn);
+  // Primeira conferência já na conexão (só de hoje em diante).
+  try {
+    await syncStudentActivities(admin, config, student, { fetchFn });
+  } catch {
+    // A abertura do app confere de novo; conectar não pode falhar por isso.
+  }
+  return { ok: true, studentName: student.name };
+}
+
+export async function disconnectStrava(
+  admin: SupabaseClient,
+  config: StravaConfig,
+  studentId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const { connection } = await connectionForStudent(admin, studentId);
+  if (connection) {
+    try {
+      await fetchFn(`${STRAVA_OAUTH}/deauthorize`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${connection.access_token}` },
+      });
+    } catch {
+      // Revogar no Strava é o ideal; apagar aqui vale de qualquer jeito.
+    }
+    void config;
+  }
+  await admin.from("strava_connections").delete().eq("student_id", studentId);
+}
+
+export interface StravaStatus {
+  configured: boolean;
+  setupMissing?: boolean;
+  message?: string;
+  connected: boolean;
+  connectedAt?: string;
+  lastSyncAt?: string | null;
+  activities: {
+    id: string;
+    localDate: string;
+    sportType: string;
+    distanceKm: number;
+    avgPaceSeconds?: number;
+    avgHeartRate?: number;
+    matchKind: string;
+    workoutId?: string;
+  }[];
+}
+
+export async function stravaStatusForStudent(
+  admin: SupabaseClient | null,
+  studentId: string,
+): Promise<StravaStatus> {
+  if (!admin || !stravaConfig()) {
+    return { configured: false, connected: false, activities: [], message: STRAVA_NOT_CONFIGURED_MESSAGE };
+  }
+  const { connection, error } = await connectionForStudent(admin, studentId);
+  if (error && isStravaSetupMissing(error)) {
+    return { configured: false, setupMissing: true, connected: false, activities: [], message: STRAVA_SETUP_MESSAGE };
+  }
+  const { data: rows } = await admin
+    .from("strava_activities")
+    .select("id, local_date, sport_type, distance_km, avg_pace_seconds, avg_heart_rate, match_kind, workout_id")
+    .eq("student_id", studentId)
+    .order("local_date", { ascending: false })
+    .limit(30);
+  return {
+    configured: true,
+    connected: Boolean(connection),
+    connectedAt: connection?.connected_at,
+    lastSyncAt: connection?.last_sync_at,
+    activities: (rows || []).map((row) => ({
+      id: row.id, localDate: row.local_date, sportType: row.sport_type,
+      distanceKm: Number(row.distance_km || 0),
+      avgPaceSeconds: row.avg_pace_seconds ?? undefined,
+      avgHeartRate: row.avg_heart_rate != null ? Number(row.avg_heart_rate) : undefined,
+      matchKind: row.match_kind, workoutId: row.workout_id || undefined,
+    })),
+  };
+}
+
+export { getSupabaseAdminClient, todayInSaoPaulo };

@@ -4,7 +4,6 @@ import Image from "next/image";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   adherence,
-  adherenceCounts,
   calculateBmi,
   calculateZonesFromZ5,
   completedWorkoutsLabel,
@@ -700,6 +699,15 @@ export default function Home() {
   const [healthForm, setHealthForm] = useState(emptyHealthForm);
   const [birthdaySetupMessage, setBirthdaySetupMessage] = useState("");
   const birthdayEnsuredRef = useRef("");
+  // Sincronização Strava (piloto): estado vindo do servidor, sem token aqui.
+  const [stravaStatus, setStravaStatus] = useState<{
+    configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
+    lastSyncAt?: string | null;
+    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string }[];
+  } | null>(null);
+  const [stravaBusy, setStravaBusy] = useState(false);
+  const [stravaNotice, setStravaNotice] = useState("");
+  const stravaSyncedRef = useRef(false);
   const [zoneCalcMessage, setZoneCalcMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
@@ -1187,6 +1195,95 @@ export default function Home() {
       setPushBusy(false);
     }
   }
+
+  // ---- Sincronização Strava (piloto) ----
+  // Aluno conecta uma vez; treino feito entra sozinho e, casando com o
+  // planejado do dia, marca feito sempre. Aqui só chamamos o servidor:
+  // token nunca passa pelo navegador.
+  async function syncStrava(backfillDays = 0) {
+    if (!configured) return;
+    try {
+      const response = await fetch("/api/strava/sync", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ backfillDays }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        setStravaStatus(data);
+        if (data.imported > 0) {
+          setStravaNotice(
+            data.matched > 0
+              ? `🏃 ${data.matched} treino(s) do Strava sincronizado(s) e marcado(s) como feito. Complete esforço e dor em Como foi o treino?`
+              : "🏃 Atividade do Strava sincronizada e guardada na sua evolução.",
+          );
+          await loadStudentsFromSupabase();
+        } else if (data.message) {
+          setStravaNotice(data.message);
+        }
+      }
+    } catch {
+      // Sem rede agora: a próxima abertura confere de novo.
+    }
+  }
+
+  async function connectStrava() {
+    setStravaBusy(true);
+    setStravaNotice("");
+    try {
+      const response = await fetch("/api/strava/connect", {
+        method: "POST", headers: await authHeaders(), body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.url) {
+        window.location.href = data.url;
+        return;
+      }
+      setStravaNotice(data.message || "Não deu para começar a conexão com o Strava. Tente de novo.");
+      if (data.setupMissing) setStravaStatus({ configured: false, setupMissing: true, connected: false, activities: [], message: data.message });
+    } catch {
+      setStravaNotice("Não deu para começar a conexão com o Strava. Confira a internet e tente de novo.");
+    }
+    setStravaBusy(false);
+  }
+
+  async function disconnectStrava() {
+    setStravaBusy(true);
+    try {
+      const response = await fetch("/api/strava/disconnect", {
+        method: "POST", headers: await authHeaders(), body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        setStravaStatus((current) => current ? { ...current, connected: false } : current);
+        setStravaNotice(data.message || "Strava desconectado.");
+      } else {
+        setStravaNotice(data.message || "Não deu para desconectar agora. Tente de novo.");
+      }
+    } catch {
+      setStravaNotice("Não deu para desconectar agora. Tente de novo.");
+    }
+    setStravaBusy(false);
+  }
+
+  // Volta do Strava (?strava=conectado/erro) e conferência ao abrir o
+  // app como reserva do aviso automático.
+  useEffect(() => {
+    if (!configured || role !== "student" || stravaSyncedRef.current) return;
+    stravaSyncedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("strava");
+    if (result === "conectado") {
+      setStravaNotice("✅ Strava conectado! Seus treinos feitos entram sozinhos no app a partir de hoje.");
+      setView("semana");
+    } else if (result === "erro") {
+      setStravaNotice(params.get("stravaMensagem") || "A conexão com o Strava não foi concluída.");
+      setView("semana");
+    }
+    if (result) window.history.replaceState(null, "", window.location.pathname);
+    void syncStrava();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role]);
 
   // Ao entrar (treinador/aluno), confere o estado do botão e sincroniza
   // a assinatura se a permissão já estiver concedida neste aparelho.
@@ -2287,9 +2384,9 @@ export default function Home() {
           Z3: { pace: "—", use: "Moderado" }, Z4: { pace: "—", use: "Limiar" }, Z5: { pace: "—", use: "Velocidade" },
         },
         targets: Array.isArray(row.targets) ? row.targets : [],
-        // Adesão/ranking só com treino que já chegou na data (ou já
-        // registrado): o futuro do mês publicado não derruba o percentual.
-        ...adherenceCounts(own, todayInSaoPaulo()),
+        planned: own.length,
+        completed: own.filter((workout) => workout.status === "feito").length,
+        adapted: own.filter((workout) => workout.status === "adaptado").length,
         streak: (() => {
           let streak = 0;
           for (const fb of (feedbackRows || []).filter((item) => item.student_id === row.id)) {
@@ -3059,7 +3156,7 @@ export default function Home() {
     setStudents((current) => current.map((student) => student.id === selectedStudent.id
       ? {
           ...student,
-          planned: student.planned + adherenceCounts(published.workouts, todayInSaoPaulo()).planned,
+          planned: student.planned + published.workouts.length,
           ...(zonesToSave ? { zones: zonesToSave } : {}),
         }
       : student));
@@ -3934,7 +4031,7 @@ export default function Home() {
                       <div className="row" key={alert.id}>
                         <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p></div>
                         {alert.isNew && <span className="pill pago">novo</span>}
-                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind === "aniversario" ? "aniversário" : alert.kind}</span>
+                      <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind === "aniversario" ? "aniversário" : alert.kind}</span>
                       </div>
                     ))}
                     {!alerts.length && <p className="muted">Nenhum alerta no momento.</p>}
@@ -4058,7 +4155,7 @@ export default function Home() {
                         {visitorDemo.alerts.map((alert) => (
                           <div className="row" key={alert.id}>
                             <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p></div>
-                                <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
+                            <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind}</span>
                           </div>
                         ))}
                       </div>
@@ -4851,7 +4948,7 @@ export default function Home() {
                     { id: "todos", label: `Todos (${own.length})` },
                     { id: "feitos", label: `Só feitos (${count("feito")})` },
                     { id: "adaptados", label: `Adaptados (${count("adaptado")})` },
-                    { id: "nao-feitos", label: `Não feitos (${filterPublishedWorkouts(own, "nao-feitos", todayISO).length})` },
+                    { id: "nao-feitos", label: `Não feitos (${filterPublishedWorkouts(own, "nao-feitos").length})` },
                   ];
                   return (
                     <div className="actions" style={{ marginTop: 12 }} role="group" aria-label="Filtrar treinos do aluno">
@@ -4916,7 +5013,7 @@ export default function Home() {
               </article>
               {selectedStudent && (() => {
                 const allGroups = groupPublishedWorkouts(workouts, selectedStudent.id);
-                const groups = groupPublishedWorkouts(workouts, selectedStudent.id, workoutFilter, todayISO);
+                const groups = groupPublishedWorkouts(workouts, selectedStudent.id, workoutFilter);
                 if (!allGroups.length) {
                   return (
                     <article className="card">
@@ -4937,7 +5034,7 @@ export default function Home() {
                     ? "Nenhum treino feito ainda"
                     : workoutFilter === "adaptados"
                       ? "Nenhum treino adaptado ainda"
-                      : "Nenhum treino não feito ainda";
+                      : "Nenhum treino não feito ou sem registro";
                   return (
                     <article className="card">
                       <h3>{emptyLabel}</h3>
@@ -5121,7 +5218,7 @@ export default function Home() {
                     <div><h3>{alert.studentName}</h3><p className="muted">{alert.message}</p><p className="muted">{alert.when}</p></div>
                     <div className="actions">
                       {alert.isNew && <span className="pill pago">novo</span>}
-                        <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
+                      <span className={`pill ${alert.urgent ? "bloqueado" : "pendente"}`}>{alert.kind === "novo-aluno" ? "novo aluno" : alert.kind}</span>
                       <button className="btn small danger" disabled={deleteBusy} onClick={() => void deleteAlert(alert)}>Excluir</button>
                     </div>
                   </div>
@@ -5316,6 +5413,65 @@ export default function Home() {
                   )}
                 </div>
               </article>
+              <article className="card" id="strava-sync">
+                <h2>🏃 Strava</h2>
+                {stravaNotice && <p className="notice success" role="status" style={{ marginBottom: 12 }}>{stravaNotice}</p>}
+                {stravaStatus?.setupMissing || stravaStatus?.configured === false ? (
+                  <p className="muted">{stravaStatus.message || "A sincronização com o Strava ainda não foi ativada. Registre o treino como antes."}</p>
+                ) : stravaStatus?.connected ? (
+                  <>
+                    <p className="muted">
+                      <strong>Strava conectado ✓</strong> Seus treinos feitos entram sozinhos no app
+                      e, casando com o treino do dia, já marcam como feito. Depois é só completar
+                      esforço e dor em <strong>Como foi o treino?</strong>
+                    </p>
+                    {!!stravaStatus.activities.length && (
+                      <div className="list" style={{ marginTop: 10 }}>
+                        {stravaStatus.activities.slice(0, 5).map((activity) => (
+                          <div className="row" key={activity.id}>
+                            <div>
+                              <h3>{activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                              <p className="muted">
+                                {activity.matchKind === "feito" ? "Treino do dia marcado como feito ✓"
+                                  : activity.matchKind === "ja-registrado" ? "Treino do dia já estava registrado"
+                                  : "Atividade avulsa na evolução"}
+                                {activity.avgHeartRate ? ` · FC média ${Math.round(activity.avgHeartRate)} bpm` : ""}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="actions" style={{ marginTop: 12 }}>
+                      <button type="button" className="btn small" disabled={stravaBusy}
+                        onClick={() => { setStravaBusy(true); void syncStrava(7).finally(() => setStravaBusy(false)); }}>
+                        Buscar últimos 7 dias
+                      </button>
+                      <button type="button" className="btn small" disabled={stravaBusy} onClick={() => void disconnectStrava()}>
+                        Desconectar Strava
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="muted">
+                      Conecte uma vez e o treino feito entra sozinho no app, sem exportar arquivo —
+                      inclusive quem tem Garmin ou Zepp mandando para o Strava. Só o resumo entra
+                      (distância, tempo, pace e FC), sem mapa. Seu treinador vê o resumo dos seus
+                      treinos; nenhum outro aluno vê.
+                    </p>
+                    <div className="actions" style={{ marginTop: 12 }}>
+                      <button type="button" className="btn primary" disabled={stravaBusy} onClick={() => void connectStrava()}>
+                        {stravaBusy ? "Abrindo o Strava..." : "Conectar Strava"}
+                      </button>
+                    </div>
+                    <p className="muted" style={{ marginTop: 8 }}>
+                      Na tela do Strava, deixe marcada a permissão de ler suas atividades
+                      (incluindo as privadas). <a href="/privacidade">Como usamos esses dados</a>
+                    </p>
+                  </>
+                )}
+              </article>
               <article className="card" id="como-foi-treino">
                 <h2>Como foi o treino?</h2>
                 {feedbackSuccess && (
@@ -5394,6 +5550,22 @@ export default function Home() {
                 )}
               </article>
               <EvolutionCharts student={currentStudent} workouts={workouts} />
+              {!!stravaStatus?.activities.some((activity) => activity.matchKind === "avulso") && (
+                <article className="card">
+                  <h3>🏃 Atividades avulsas do Strava</h3>
+                  <p className="muted">Corridas fora dos dias de treino planejado: ficam na sua evolução, sem mexer no ranking.</p>
+                  <div className="list">
+                    {stravaStatus.activities.filter((activity) => activity.matchKind === "avulso").map((activity) => (
+                      <div className="row" key={activity.id}>
+                        <div>
+                          <h3>{activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                          {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              )}
             </section>
           )}
 
@@ -5470,7 +5642,7 @@ export default function Home() {
           {view === "ranking" && role !== "blocked" && role !== "paused" && (
             <section className="card" aria-labelledby="titulo-ranking">
               <h2 id="titulo-ranking">Ranking YesPlay Runners</h2>
-              <p className="muted">Todos juntos, por treinos feitos. Só treino marcado como feito conta; adaptado não conta. Sequência desempata.</p>
+              <p className="muted">Todos juntos, por quantidade de treinos feitos. Só treino marcado como feito conta; adaptado não conta. Sequência desempata.</p>
               <div className="list">
                 {ranking.map((student) => (
                   <div className="row" key={student.id}>

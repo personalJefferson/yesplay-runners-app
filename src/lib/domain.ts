@@ -246,18 +246,6 @@ export function billingState(date: Date, paid: boolean): {
   return { status: "pendente", blocked: false, action, label: `Vence dia ${DUE_DAY}` };
 }
 
-/** Contagens da adesão/ranking a partir dos treinos publicados. */
-export function adherenceCounts(
-  workouts: Pick<Workout, "status" | "scheduledOn">[],
-  // Mantido na assinatura para a tela informar a data de referência.
-  _todayISO?: string,
-): Pick<Student, "planned" | "completed" | "adapted"> {
-  return {
-    planned: workouts.length,
-    completed: workouts.filter((workout) => workout.status === "feito").length,
-    adapted: workouts.filter((workout) => workout.status === "adaptado").length,
-  };
-}
 export function adherence(student: Pick<Student, "planned" | "completed" | "adapted">): number {
   if (student.planned <= 0) return 0;
   return Math.min(100, Math.round(((student.completed + student.adapted * 0.5) / student.planned) * 100));
