@@ -65,6 +65,7 @@ import {
   withoutStudentWorkoutAlerts,
 } from "@/lib/deletion";
 import { cyclePublishFailureMessage, cycleWeeksForDatabase, isCycleWeeksConstraintError, legacyCycleWeeks } from "@/lib/cyclePublish";
+import { fetchAllPages } from "@/lib/pagedQuery";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type EvolutionPeriod, type EvolutionRecord } from "@/lib/evolution";
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
@@ -91,7 +92,6 @@ import {
   groupPublishedWorkouts,
   publishedWorkoutEditNoticeMessage,
   validatePublishedWorkoutEdit,
-  workoutDayLabel,
   type PublishedWorkoutEditInput,
   type PublishedWorkoutFilter,
 } from "@/lib/publishedWorkouts";
@@ -2437,17 +2437,26 @@ export default function Home() {
     const referenceMonth = billingNow.referenceMonth;
     const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult, stravaResult] = await Promise.all([
       supabase.from("payments").select("student_id, status").eq("reference_month", referenceMonth).in("student_id", studentIds),
-      supabase
+      // Paginado: sem range o Supabase corta em 1.000 linhas e, com
+      // dezembro + janeiro publicados, planilha inteira sumia da tela
+      // (ex.: a de janeiro fora do seletor de origem da cópia).
+      // Ordenação estável terminando no id para paginar sem repetir.
+      fetchAllPages((from, to) => supabase
         .from("workouts")
         .select("*, training_cycles!inner(status, title, starts_on)")
         .in("student_id", studentIds)
         .eq("training_cycles.status", "published")
-        .order("week_number"),
-      supabase
+        .order("week_number")
+        .order("scheduled_on", { ascending: true, nullsFirst: true })
+        .order("id")
+        .range(from, to)),
+      fetchAllPages((from, to) => supabase
         .from("workout_feedback")
         .select("workout_id, student_id, status, actual_km, avg_pace_seconds, effort, pain, comment, created_at, duration_minutes, avg_heart_rate, source")
         .in("student_id", studentIds)
-        .order("created_at", { ascending: false }),
+        .order("created_at", { ascending: false })
+        .order("workout_id")
+        .range(from, to)),
       profileId
         ? Promise.resolve({ data: [] as never[], error: null })
         : supabase
@@ -4449,7 +4458,7 @@ export default function Home() {
                       <div className="row" key={workout.id}>
                         <div style={{ flex: 1 }}>
                           <h3>{visitorDemo.students.find((student) => student.id === workout.studentId)?.name} — {workout.title}</h3>
-                          <p className="muted">{workoutDayLabel(workout)} · {workout.distanceKm} km</p>
+                          <p className="muted">{workout.weekday} · {workout.distanceKm} km</p>
                           <WorkoutDescription description={workout.description} />
                         </div>
                         <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
@@ -5137,7 +5146,7 @@ export default function Home() {
                     {weekWorkouts.map((workout) => (
                       <div className="row" key={workout.id}>
                         <div style={{ flex: 1 }}>
-                          <p className="workout-day">Semana {workout.week} · {workoutDayLabel(workout)}</p>
+                          <p className="workout-day">Semana {workout.week} · {workout.weekday}</p>
                           <div className="form">
                             <label>Título do treino
                               <input value={workout.title} onChange={(e) => setDraft({
@@ -5323,7 +5332,7 @@ export default function Home() {
                           {weekWorkouts.map((workout) => (
                             <div className="row" key={workout.id}>
                               <div style={{ flex: 1 }}>
-                                <p className="workout-day">Semana {workout.week} · {workoutDayLabel(workout)}</p>
+                                <p className="workout-day">Semana {workout.week} · {formatWorkoutDate(workout.scheduledOn)}</p>
                                 {editingWorkoutId === workout.id ? (
                                   <form
                                     className="form"
@@ -5678,7 +5687,7 @@ export default function Home() {
                   {studentWeekWorkouts.map((workout) => (
                     <div className="row" key={workout.id}>
                       <div>
-                        <p className="workout-day">{workoutDayLabel(workout)}</p>
+                        <p className="workout-day">{workout.weekday}</p>
                         <h3>{workout.title} · {workout.distanceKm} km</h3>
                         <WorkoutDescription description={workout.description} />
                         <StravaDataBlock workout={workout} />
@@ -5754,7 +5763,7 @@ export default function Home() {
                                       const workout = studentWeekWorkouts.find((item) => item.id === workoutId);
                                       return workout ? (
                                         <option key={workout.id} value={workout.id}>
-                                          {workoutDayLabel(workout)} — {workout.title} · {workout.distanceKm} km
+                                          {workout.weekday} — {workout.title} · {workout.distanceKm} km
                                         </option>
                                       ) : null;
                                     })}
@@ -5826,9 +5835,9 @@ export default function Home() {
                       <option value="">Próximo treino pendente</option>
                       {studentFeedbackWorkouts.map((workout) => (
                         <option key={workout.id} value={workout.id}>
-                          {workoutDayLabel(workout)}
+                          {workout.weekday}
                           {workout.scheduledOn && !studentWeekWorkouts.some((item) => item.id === workout.id)
-                            ? " (ainda dá para registrar)"
+                            ? ` ${workout.scheduledOn.slice(8, 10)}/${workout.scheduledOn.slice(5, 7)} (ainda dá para registrar)`
                             : ""} — {workout.title}
                           {workout.status !== "pendente" ? (workout.effort ? ` (${statusLabel[workout.status].toLowerCase()}, esforço ${workout.effort}/10)` : ` (${statusLabel[workout.status].toLowerCase()}, falta esforço)`) : ""}
                         </option>

@@ -1320,6 +1320,37 @@ describe("copiar treino de outro aluno (2026-12-18)", () => {
     expect(options[0].biggestKm).toBe(15);
   });
 
+  it("planilha futura de janeiro aparece na origem e copia com estrutura igual (2026-12-22)", () => {
+    // Dezembro acaba dia 30 e a de janeiro já foi criada para começar
+    // dia 04/01: as duas têm que estar no seletor, janeiro primeiro.
+    const january = sourceWorkouts.map((w, i) => ({
+      ...w, id: `jan-${i}`, cycleId: "ciclo-janeiro", cycleTitle: "Ciclo de janeiro",
+      cycleStartsOn: "2027-01-04", status: "pendente" as const,
+      scheduledOn: ["2027-01-04", "2027-01-06", "2027-01-09"][i],
+      feedback: undefined, actualKm: undefined, effort: undefined,
+    }));
+    const options = studentPlanOptions([...sourceWorkouts, ...january], "origem");
+    expect(options.map((plan) => plan.id)).toEqual(["ciclo-janeiro", "ciclo-a"]);
+    expect(options[0].startsOn).toBe("2027-01-04");
+
+    // Copiar da futura para destino começando também em janeiro:
+    // estrutura idêntica, datas do destino, só zona/pace/velocidade mudam.
+    const target = {
+      ...demoStudents[2], id: "destino", name: "Aluna Destino", level: "avançado" as const,
+      zones: zonesFor("6'40–6'10", "6'10–5'50", "5'50–5'35", "5'35–5'15", "5'15–4'55"),
+    };
+    const draft = copyPlanToStudent({
+      sourceStudent, targetStudent: target,
+      sourceWorkouts: options[0].workouts, startsOn: "2027-01-04", currentKm: 15,
+    });
+    expect(draft.status).toBe("rascunho");
+    expect(draft.workouts.map((w) => [w.title, w.distanceKm, w.weekday])).toEqual(
+      january.map((w) => [w.title, w.distanceKm, w.weekday]),
+    );
+    expect(draft.workouts.map((w) => w.scheduledOn)).toEqual(["2027-01-04", "2027-01-06", "2027-01-09"]);
+    expect(draft.workouts[0].description).toContain("6x1.000m Z4 (5'35–5'15/km");
+  });
+
   it("ordem na tela: descrição logo abaixo do Foco, campos atuais abaixo na mesma ordem", async () => {
     const { readFileSync } = await import("node:fs");
     const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
