@@ -258,6 +258,11 @@ export function adherenceCounts(
     adapted: workouts.filter((workout) => workout.status === "adaptado").length,
   };
 }
+export function adherence(student: Pick<Student, "planned" | "completed" | "adapted">): number {
+  if (student.planned <= 0) return 0;
+  return Math.min(100, Math.round(((student.completed + student.adapted * 0.5) / student.planned) * 100));
+}
+
 /** Rótulo do ranking: só treino marcado como feito conta, sem percentual. */
 export function completedWorkoutsLabel(completedWorkouts: number): string {
   return completedWorkouts === 1 ? "1 treino feito" : `${completedWorkouts} treinos feitos`;
