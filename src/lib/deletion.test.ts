@@ -16,6 +16,11 @@ import {
   withoutStudentAlerts,
   withoutActivePlan,
   withoutStudentWorkoutAlerts,
+  isDeleteSingleWorkoutFunctionMissing,
+  singleWorkoutDeletionConfirmation,
+  withoutWorkout,
+  workoutDeletionNoticeMessage,
+  workoutHasRecord,
 } from "./deletion";
 
 describe("normalização de nome", () => {
@@ -214,5 +219,58 @@ describe("excluir só a planilha ativa, mantendo o histórico", () => {
     expect(isDeleteActivePlanFunctionMissing({ code: "PGRST202", message: "Could not find the function public.delete_student_active_plan in the schema cache" })).toBe(true);
     expect(isDeleteActivePlanFunctionMissing({ code: "42501", message: "permission denied" })).toBe(false);
     expect(isDeleteActivePlanFunctionMissing(null)).toBe(false);
+  });
+});
+
+describe("excluir um treino só", () => {
+  const base = {
+    id: "w1", studentId: "aluno-1", title: "Ritmo", weekday: "Quinta",
+    scheduledOn: "2026-12-24", status: "pendente",
+  };
+
+  it("confirmação de treino pendente mostra dia, data e título, sem registro", () => {
+    const text = singleWorkoutDeletionConfirmation("Ana", base);
+    expect(text).toContain("Excluir o treino de quinta, 24/12/2026 (Ritmo) de Ana?");
+    expect(text).toContain("Apaga só esse dia; o resto da planilha continua.");
+    expect(text).toContain("ainda não tem registro");
+    expect(workoutHasRecord(base)).toBe(false);
+  });
+
+  it("confirmação com registro avisa que sai da evolução e do ranking", () => {
+    const done = { ...base, status: "feito", feedbackAt: "2026-12-24T10:00:00Z" };
+    const text = singleWorkoutDeletionConfirmation("Ana", done);
+    expect(text).toContain("já está registrado como feito");
+    expect(text).toContain("sai da evolução e do ranking desse dia");
+    expect(workoutHasRecord(done)).toBe(true);
+    const adapted = { ...base, status: "adaptado" };
+    expect(singleWorkoutDeletionConfirmation("Ana", adapted)).toContain("registrado como adaptado");
+    const missed = { ...base, status: "nao-feito" };
+    expect(singleWorkoutDeletionConfirmation("Ana", missed)).toContain("registrado como não feito");
+  });
+
+  it("registro vindo do Strava é citado e não recasa sozinho", () => {
+    const strava = { ...base, status: "feito", strava: { distanceKm: 8 } };
+    const text = singleWorkoutDeletionConfirmation("Ana", strava);
+    expect(text).toContain("inclusive o que veio do Strava");
+    expect(text).toContain("não marca outro treino sozinha");
+  });
+
+  it("avisa o aluno só de hoje em diante (ou sem data); passado não avisa", () => {
+    expect(workoutDeletionNoticeMessage(base, "2026-12-22"))
+      .toBe("Tirei o treino de 24/12 (Ritmo) da tua planilha. Confere em Minha semana como ficou a semana.");
+    expect(workoutDeletionNoticeMessage(base, "2026-12-24")).not.toBeNull();
+    expect(workoutDeletionNoticeMessage(base, "2026-12-25")).toBeNull();
+    expect(workoutDeletionNoticeMessage({ title: "Ritmo" }, "2026-12-22")).toContain("Tirei o treino (Ritmo)");
+  });
+
+  it("remove só o treino escolhido da lista", () => {
+    const list = [{ id: "w1" }, { id: "w2" }, { id: "w3" }];
+    expect(withoutWorkout(list, "w2").map((w) => w.id)).toEqual(["w1", "w3"]);
+  });
+
+  it("reconhece a função delete_student_workout ainda não criada", () => {
+    expect(isDeleteSingleWorkoutFunctionMissing({ code: "PGRST202", message: "Could not find the function public.delete_student_workout in the schema cache" })).toBe(true);
+    expect(isDeleteSingleWorkoutFunctionMissing({ code: "42501", message: "permission denied" })).toBe(false);
+    expect(isDeleteSingleWorkoutFunctionMissing(null)).toBe(false);
   });
 });

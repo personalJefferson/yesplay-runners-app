@@ -249,3 +249,82 @@ export function isDeleteActivePlanFunctionMissing(
 export function deletePasswordMatches(typed: string): boolean {
   return String(typed ?? "").trim().toLowerCase() === "yesplay";
 }
+
+/**
+ * Excluir um treino só (pedido de Jefferson em 2026-12-22): aluno de
+ * 4 dias que vai fazer 3 — ele apaga o dia que sobra sem apagar a
+ * planilha inteira. Só o treinador dono, na função do banco
+ * delete_student_workout (migration 0026); aluno e professor
+ * visitante nunca. Sem senha curta: a confirmação mostra o treino e
+ * o que sai junto.
+ */
+export interface SingleWorkoutLike extends ActivePlanWorkoutLike {
+  title: string;
+  weekday: string;
+  /** Resumo do Strava presente = registro veio sincronizado. */
+  strava?: unknown;
+}
+
+/** Treino já tem registro do aluno (feito/adaptado/não feito ou feedback). */
+export function workoutHasRecord(workout: SingleWorkoutLike): boolean {
+  return workout.status !== "pendente" || hasRegisteredFeedback(workout) || !!workout.strava;
+}
+
+const STATUS_LABELS: Record<string, string> = {
+  feito: "feito",
+  adaptado: "adaptado",
+  "nao-feito": "não feito",
+  pendente: "pendente",
+};
+
+/** Texto exato da confirmação antes de excluir um treino só. */
+export function singleWorkoutDeletionConfirmation(
+  studentName: string,
+  workout: SingleWorkoutLike,
+): string {
+  const when = workout.scheduledOn
+    ? `${workout.weekday.toLowerCase()}, ${formatISODateBR(workout.scheduledOn)}`
+    : workout.weekday.toLowerCase();
+  const base = `Excluir o treino de ${when} (${workout.title}) de ${studentName}? Apaga só esse dia; o resto da planilha continua.`;
+  if (!workoutHasRecord(workout)) {
+    return `${base} Esse treino ainda não tem registro do aluno.`;
+  }
+  const status = STATUS_LABELS[workout.status] || workout.status;
+  const strava = workout.strava ? " (inclusive o que veio do Strava)" : "";
+  return (
+    `${base} Atenção: esse treino já está registrado como ${status}${strava} — ` +
+    `o registro dele sai junto, e portanto sai da evolução e do ranking desse dia. ` +
+    `A atividade do Strava, se houver, fica guardada mas não marca outro treino sozinha.`
+  );
+}
+
+/**
+ * Aviso ao aluno em Mensagens ao excluir um treino: só de hoje em
+ * diante (ou sem data), para ele não sair para correr um treino que
+ * não existe mais. Treino passado excluído não avisa.
+ */
+export function workoutDeletionNoticeMessage(
+  workout: Pick<SingleWorkoutLike, "title" | "scheduledOn">,
+  todayISO: string,
+): string | null {
+  if (workout.scheduledOn && workout.scheduledOn < todayISO) return null;
+  const when = workout.scheduledOn
+    ? ` de ${workout.scheduledOn.slice(8, 10)}/${workout.scheduledOn.slice(5, 7)}`
+    : "";
+  return `Tirei o treino${when} (${workout.title.trim()}) da tua planilha. Confere em Minha semana como ficou a semana.`;
+}
+
+/** Lista sem o treino excluído (estado local após excluir). */
+export function withoutWorkout<T extends { id: string }>(workouts: T[], workoutId: string): T[] {
+  return workouts.filter((workout) => workout.id !== workoutId);
+}
+
+/**
+ * A função delete_student_workout só existe depois que o treinador
+ * executa o SQL yesplay-excluir-um-treino.sql (migration 0026).
+ */
+export function isDeleteSingleWorkoutFunctionMissing(
+  error: { code?: string; message?: string } | null | undefined,
+): boolean {
+  return isRpcFunctionMissing(error, "delete_student_workout");
+}

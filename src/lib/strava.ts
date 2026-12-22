@@ -228,6 +228,9 @@ export function matchStravaActivity(
 export function stravaMatchLabel(matchKind: string): string {
   if (matchKind === "feito") return "Treino do dia marcado como feito ✓";
   if (matchKind === "ja-registrado") return "Treino do dia já estava registrado";
+  // Treinador excluiu o treino da planilha: a atividade fica guardada,
+  // mas não recasa nem marca outro treino sozinha.
+  if (matchKind === "excluido") return "Treino excluído pelo treinador — atividade guardada, sem marcar outro treino";
   return "Sem treino na planilha nesse dia — entrou como avulso na evolução";
 }
 

@@ -523,7 +523,9 @@ export async function linkStravaActivityToWorkout(
     .eq("student_id", student.id)
     .maybeSingle();
   if (!activity) return { ok: false, message: "Atividade do Strava não encontrada." };
-  if (activity.match_kind !== "avulso") {
+  // Avulsa ou de treino excluído pelo treinador: só volta a marcar um
+  // treino se o aluno vincular na mão aqui — nunca sozinha.
+  if (activity.match_kind !== "avulso" && activity.match_kind !== "excluido") {
     return { ok: false, message: "Essa atividade já está vinculada a um treino da planilha." };
   }
   const { data: workout } = await admin
@@ -541,7 +543,7 @@ export async function linkStravaActivityToWorkout(
   }
   const { error } = await admin.from("strava_activities").update({
     workout_id: workoutId, match_kind: "feito", updated_at: new Date().toISOString(),
-  }).eq("id", activity.id).eq("match_kind", "avulso");
+  }).eq("id", activity.id).in("match_kind", ["avulso", "excluido"]);
   if (error) return { ok: false, message: "Não deu para vincular agora. Tente de novo." };
   await applyStravaMatch(admin, student, {
     stravaActivityId: Number(activity.strava_activity_id),

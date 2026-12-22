@@ -94,6 +94,7 @@ describe("casamento Strava x treino planejado (decisão de Jefferson: feito semp
     expect(stravaMatchLabel("avulso"))
       .toBe("Sem treino na planilha nesse dia — entrou como avulso na evolução");
     expect(stravaMatchLabel("feito")).toContain("marcado como feito");
+    expect(stravaMatchLabel("excluido")).toContain("Treino excluído pelo treinador");
     const ids = manualLinkCandidateIds("2026-12-22", [
       planned({ id: "sabado", scheduledOn: "2026-12-26" }),
       planned({ id: "quarta", scheduledOn: "2026-12-23" }),

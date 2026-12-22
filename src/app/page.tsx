@@ -55,6 +55,10 @@ import {
   isDeleteStudentFunctionMissing,
   isDeleteActivePlanFunctionMissing,
   isDeleteStudentWorkoutsFunctionMissing,
+  isDeleteSingleWorkoutFunctionMissing,
+  singleWorkoutDeletionConfirmation,
+  withoutWorkout,
+  workoutDeletionNoticeMessage,
   withoutStudent,
   withoutStudentAlerts,
   withoutActivePlan,
@@ -793,6 +797,9 @@ export default function Home() {
   const [deleteActivePlanOpen, setDeleteActivePlanOpen] = useState(false);
   const [deleteActivePlanBusy, setDeleteActivePlanBusy] = useState(false);
   const [deleteActivePlanDone, setDeleteActivePlanDone] = useState<{ studentId: string; count: number } | null>(null);
+  // Excluir um treino só (o dia que sobra na semana do aluno).
+  const [deleteWorkoutTargetId, setDeleteWorkoutTargetId] = useState<string | null>(null);
+  const [deleteWorkoutBusy, setDeleteWorkoutBusy] = useState(false);
   // Cobrança da mensalidade: ativa a partir da data configurada (padrão
   // janeiro de 2027) e vencimento no dia configurado (padrão 10). Antes do
   // início, ninguém é cobrado nem bloqueado por mensalidade.
@@ -1879,6 +1886,89 @@ export default function Home() {
       setError(caught instanceof Error ? caught.message : "Não consegui excluir a planilha ativa. Nada foi apagado.");
     } finally {
       setDeleteActivePlanBusy(false);
+    }
+  }
+
+  // Excluir um treino só: confirmação mostrando o treino e, se já
+  // tiver registro, avisando que ele sai junto da evolução/ranking.
+  // Treino de hoje em diante avisa o aluno em Mensagens (mesmo padrão
+  // do treino atualizado); passado não avisa.
+  async function deleteSingleWorkout(workout: Workout) {
+    const student = selectedStudent;
+    if (!student || deleteWorkoutBusy) return;
+    setDeleteWorkoutBusy(true);
+    setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+        const { error: deleteError } = await supabase.rpc("delete_student_workout", { p_workout_id: workout.id });
+        if (deleteError) {
+          if (isDeleteSingleWorkoutFunctionMissing(deleteError)) {
+            throw new Error("Excluir um treino ainda não ativado. Execute uma vez o SQL yesplay-excluir-um-treino.sql no editor SQL do Supabase e tente de novo. Nada foi apagado.");
+          }
+          throw new Error(`Não consegui excluir o treino: ${deleteError.message}. Nada foi apagado.`);
+        }
+      }
+      const noticeMessage = workoutDeletionNoticeMessage(workout, todayISO);
+      let studentNotified = false;
+      let notifyFailed = false;
+      if (noticeMessage) {
+        if (!configured) {
+          setMessages((current) => [...current, {
+            id: `msg-${Date.now()}`, studentId: workout.studentId, senderRole: "coach" as const,
+            body: noticeMessage, createdAt: new Date().toISOString(), readAt: null,
+          }]);
+          studentNotified = true;
+        } else {
+          try {
+            const supabase = getSupabaseBrowserClient();
+            if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+            let profileId = myProfileId;
+            if (!profileId) {
+              const { data: auth } = await supabase.auth.getUser();
+              profileId = auth.user?.id || "";
+            }
+            if (!profileId) throw new Error("Não consegui identificar seu login.");
+            const { data, error: insertError } = await supabase.from("messages").insert({
+              student_id: workout.studentId,
+              coach_id: profileId,
+              sender_role: "coach",
+              sender_profile_id: profileId,
+              body: noticeMessage,
+            }).select("id, student_id, sender_role, body, created_at, read_at").single();
+            if (insertError || !data) {
+              if (isMessagesTableMissing(insertError)) setMessagesAvailable(false);
+              throw new Error(insertError?.message || "erro desconhecido ao avisar o aluno");
+            }
+            setMessagesAvailable(true);
+            setMessages((current) => [...current.filter((message) => message.id !== data.id), {
+              id: data.id, studentId: data.student_id, senderRole: data.sender_role,
+              body: data.body, createdAt: data.created_at, readAt: data.read_at,
+            }]);
+            void notifyPush("treino-atualizado", data.id);
+            studentNotified = true;
+          } catch {
+            notifyFailed = true;
+          }
+        }
+      }
+      setWorkouts((current) => withoutWorkout(current, workout.id));
+      setAlerts((current) => current.filter((alert) => alert.id !== `feedback-${workout.id}`));
+      if (editingWorkoutId === workout.id) setEditingWorkoutId(null);
+      setDeleteWorkoutTargetId(null);
+      setNotice(
+        `Treino excluído: ${workout.title} (${formatWorkoutDate(workout.scheduledOn)}) de ${student.name}. O resto da planilha continua.` +
+        (studentNotified
+          ? " Avisei o aluno em Mensagens: aparece como não lida para ele no app."
+          : notifyFailed
+            ? " Não deu para avisar o aluno em Mensagens — vale mandar um recado para ele conferir Minha semana."
+            : ""),
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui excluir o treino. Nada foi apagado.");
+    } finally {
+      setDeleteWorkoutBusy(false);
     }
   }
 
@@ -5249,7 +5339,23 @@ export default function Home() {
                                       <button className="btn small blue" onClick={() => startEditPublishedWorkout(workout)}>
                                         Editar este treino
                                       </button>
+                                      <button className="btn small danger" disabled={deleteWorkoutBusy} onClick={() => { setDeleteWorkoutTargetId(workout.id); setError(""); }}>
+                                        Excluir este treino
+                                      </button>
                                     </div>
+                                    {deleteWorkoutTargetId === workout.id && (
+                                      <div className="notice error" role="alert" style={{ marginTop: 10 }}>
+                                        <p>{singleWorkoutDeletionConfirmation(selectedStudent.name, workout)}</p>
+                                        <div className="actions" style={{ marginTop: 10 }}>
+                                          <button className="btn danger" disabled={deleteWorkoutBusy} onClick={() => void deleteSingleWorkout(workout)}>
+                                            {deleteWorkoutBusy ? "Excluindo..." : "Confirmar, excluir este treino"}
+                                          </button>
+                                          <button className="btn" disabled={deleteWorkoutBusy} onClick={() => setDeleteWorkoutTargetId(null)}>
+                                            Cancelar, não excluir
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
                                   </>
                                 )}
                               </div>
@@ -5577,7 +5683,7 @@ export default function Home() {
                     {!!stravaStatus.activities.length && (
                       <div className="list" style={{ marginTop: 10 }}>
                         {stravaStatus.activities.slice(0, 5).map((activity) => {
-                          const linkCandidates = activity.matchKind === "avulso"
+                          const linkCandidates = activity.matchKind === "avulso" || activity.matchKind === "excluido"
                             ? manualLinkCandidateIds(activity.localDate, studentWeekWorkouts.map((workout) => ({
                               id: workout.id,
                               scheduledOn: workout.scheduledOn,
@@ -5596,7 +5702,7 @@ export default function Home() {
                                 {stravaMatchLabel(activity.matchKind)}
                                 {activity.avgHeartRate ? ` · FC média ${Math.round(activity.avgHeartRate)} bpm` : ""}
                               </p>
-                              {activity.matchKind === "avulso" && !!linkCandidates.length && (
+                              {(activity.matchKind === "avulso" || activity.matchKind === "excluido") && !!linkCandidates.length && (
                                 <div className="actions" style={{ marginTop: 8, alignItems: "center" }}>
                                   <select
                                     aria-label="Treino da planilha para vincular"
