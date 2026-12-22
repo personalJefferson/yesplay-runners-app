@@ -64,6 +64,7 @@ import {
   withoutActivePlan,
   withoutStudentWorkoutAlerts,
 } from "@/lib/deletion";
+import { cyclePublishFailureMessage, cycleWeeksForDatabase, isCycleWeeksConstraintError, legacyCycleWeeks } from "@/lib/cyclePublish";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type EvolutionPeriod, type EvolutionRecord } from "@/lib/evolution";
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
@@ -3355,8 +3356,69 @@ export default function Home() {
     // Zonas ajustadas pela análise do mês só entram no cadastro agora,
     // na publicação aprovada; rascunho descartado não altera nada.
     const zonesToSave = zonesToSaveOnPublish(published);
-    // Ciclos anteriores continuam na tela do treinador (Treinos do aluno);
-    // publicar um ciclo novo não apaga o que já estava gerado.
+    setError("");
+
+    let insertedRows: { id: string; week_number: number; weekday: string; scheduled_on: string | null; title: string }[] = [];
+    let savedCycleId: string | null = null;
+    let weeksCappedNotice = "";
+    if (configured) {
+      // Salva primeiro, anuncia depois: se o banco recusar, nada de
+      // "Ciclo publicado" — o rascunho fica na tela para tentar de novo.
+      const supabase = getSupabaseBrowserClient();
+      const { data: auth } = await supabase!.auth.getUser();
+      if (!auth.user) {
+        setError(cyclePublishFailureMessage(selectedStudent.name));
+        return;
+      }
+      const insertCycle = (weeks: number) => supabase!.from("training_cycles").insert({
+        student_id: selectedStudent.id, coach_id: auth.user!.id,
+        title: cycleTitle, goal: selectedStudent.goal,
+        weeks, starts_on: cycleStartsOn,
+        status: "published", source: published.source,
+        summary: published.summary, approved_at: new Date().toISOString(),
+      }).select("id").single();
+      let { data: cycle, error: cycleError } = await insertCycle(cycleWeeksForDatabase(published.weeks));
+      if ((cycleError || !cycle) && isCycleWeeksConstraintError(cycleError?.message)) {
+        // Banco ainda com a faixa antiga (1..12 semanas): tenta de novo
+        // com o teto antigo no metadado weeks para não perder a
+        // publicação; título/resumo guardam o período real e nenhum
+        // treino se perde. O SQL yesplay-ciclo-semanas.sql alarga a faixa.
+        ({ data: cycle, error: cycleError } = await insertCycle(legacyCycleWeeks(published.weeks)));
+        if (!cycleError && cycle) {
+          weeksCappedNotice = " Obs.: o banco ainda limita o registro do ciclo a 12 semanas; os treinos salvaram todos, mas execute o SQL yesplay-ciclo-semanas.sql quando puder para o período longo ficar registrado certo.";
+        }
+      }
+      if (cycleError || !cycle) {
+        setError(cyclePublishFailureMessage(selectedStudent.name));
+        return;
+      }
+      savedCycleId = cycle.id;
+      const { data: inserted, error: workoutsError } = await supabase!.from("workouts").insert(
+        published.workouts.map((workout) => ({
+          cycle_id: cycle.id, student_id: selectedStudent.id, week_number: workout.week,
+          weekday: workout.weekday, title: workout.title, workout_type: workout.type,
+          description: workout.description, planned_km: workout.distanceKm,
+          scheduled_on: workout.scheduledOn || null,
+        })),
+      ).select("id, week_number, weekday, scheduled_on, title");
+      if (workoutsError) {
+        // Desfaz o ciclo vazio para não deixar publicação fantasma.
+        await supabase!.from("training_cycles").delete().eq("id", cycle.id);
+        setError(cyclePublishFailureMessage(selectedStudent.name));
+        return;
+      }
+      insertedRows = inserted ?? [];
+      if (zonesToSave) {
+        const { error: zonesError } = await supabase!.from("students")
+          .update({ zones: zonesToSave }).eq("id", selectedStudent.id);
+        if (zonesError) {
+          setError(`Ciclo publicado, mas as zonas novas não salvaram no cadastro: ${zonesError.message}`);
+        }
+      }
+    }
+
+    // Só agora, com tudo salvo (ou em modo demonstração), a tela mostra
+    // publicado e o rascunho sai.
     setWorkouts((current) => [...current, ...localPublished]);
     setStudents((current) => current.map((student) => student.id === selectedStudent.id
       ? {
@@ -3368,58 +3430,24 @@ export default function Home() {
     setDraft(null);
     setNotice(
       `Ciclo publicado para ${selectedStudent.name}. O aluno vê a semana atual em Minha semana; você revê e edita em Treinos do aluno.` +
-      (zonesToSave ? ` Zonas novas gravadas no cadastro: Z5 ${zonesToSave.Z5.pace}.` : ""),
+      (zonesToSave ? ` Zonas novas gravadas no cadastro: Z5 ${zonesToSave.Z5.pace}.` : "") +
+      weeksCappedNotice,
     );
-    if (configured) {
-      const supabase = getSupabaseBrowserClient();
-      const { data: auth } = await supabase!.auth.getUser();
-      if (auth.user) {
-        const { data: cycle, error: cycleError } = await supabase!.from("training_cycles").insert({
-          student_id: selectedStudent.id, coach_id: auth.user.id,
-          title: cycleTitle, goal: selectedStudent.goal,
-          weeks: published.weeks, starts_on: cycleStartsOn,
-          status: "published", source: published.source,
-          summary: published.summary, approved_at: new Date().toISOString(),
-        }).select("id").single();
-        if (cycleError || !cycle) {
-          setError(`Publicado na tela, mas não salvou no Supabase: ${cycleError?.message || "erro desconhecido"}`);
-        } else {
-          const { data: inserted, error: workoutsError } = await supabase!.from("workouts").insert(
-            published.workouts.map((workout) => ({
-              cycle_id: cycle.id, student_id: selectedStudent.id, week_number: workout.week,
-              weekday: workout.weekday, title: workout.title, workout_type: workout.type,
-              description: workout.description, planned_km: workout.distanceKm,
-              scheduled_on: workout.scheduledOn || null,
-            })),
-          ).select("id, week_number, weekday, scheduled_on, title");
-          if (workoutsError) {
-            setError(`Ciclo salvo, mas treinos não salvaram: ${workoutsError.message}`);
-          }
-          if (!workoutsError && zonesToSave) {
-            const { error: zonesError } = await supabase!.from("students")
-              .update({ zones: zonesToSave }).eq("id", selectedStudent.id);
-            if (zonesError) {
-              setError(`Ciclo publicado, mas as zonas novas não salvaram no cadastro: ${zonesError.message}`);
-            }
-          }
-          if (!workoutsError && inserted?.length) {
-            // Troca os ids locais pelos ids reais do banco, para o treinador
-            // já conseguir editar o treino publicado sem recarregar a página.
-            const rows = [...inserted];
-            const idByLocalId = new Map<string, string>();
-            for (const workout of localPublished) {
-              const index = rows.findIndex((row) =>
-                row.week_number === workout.week && row.weekday === workout.weekday
-                && (row.scheduled_on || undefined) === workout.scheduledOn && row.title === workout.title);
-              const row = index >= 0 ? rows.splice(index, 1)[0] : rows.shift();
-              if (row) idByLocalId.set(workout.id, row.id);
-            }
-            setWorkouts((current) => current.map((workout) => idByLocalId.has(workout.id)
-              ? { ...workout, id: idByLocalId.get(workout.id)!, cycleId: cycle.id }
-              : workout));
-          }
-        }
+    if (savedCycleId && insertedRows.length) {
+      // Troca os ids locais pelos ids reais do banco, para o treinador
+      // já conseguir editar o treino publicado sem recarregar a página.
+      const rows = [...insertedRows];
+      const idByLocalId = new Map<string, string>();
+      for (const workout of localPublished) {
+        const index = rows.findIndex((row) =>
+          row.week_number === workout.week && row.weekday === workout.weekday
+          && (row.scheduled_on || undefined) === workout.scheduledOn && row.title === workout.title);
+        const row = index >= 0 ? rows.splice(index, 1)[0] : rows.shift();
+        if (row) idByLocalId.set(workout.id, row.id);
       }
+      setWorkouts((current) => current.map((workout) => idByLocalId.has(workout.id)
+        ? { ...workout, id: idByLocalId.get(workout.id)!, cycleId: savedCycleId! }
+        : workout));
     }
   }
 
