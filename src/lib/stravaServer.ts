@@ -5,16 +5,20 @@ import { todayInSaoPaulo } from "./studentWeek";
 import {
   isImportableDate,
   isStravaSetupMissing,
+  isStravaSplitsSetupMissing,
   isSyncableSport,
   matchStravaActivity,
   saoPauloDateOf,
   stravaAlertSummary,
   stravaScopeGranted,
   summarizeStravaActivity,
+  summarizeStravaSplits,
   STRAVA_NOT_CONFIGURED_MESSAGE,
   STRAVA_SCOPE,
   STRAVA_SETUP_MESSAGE,
+  STRAVA_SPLITS_SETUP_MESSAGE,
   type StravaActivitySummary,
+  type StravaSplit,
 } from "./strava";
 
 /**
@@ -303,27 +307,90 @@ async function rematchStandaloneActivity(
   return outcome.kind;
 }
 
+interface StravaDetailContext {
+  config: StravaConfig;
+  connection: ConnectionRow;
+  fetchFn: typeof fetch;
+}
+
+/**
+ * Parciais por km do detalhe da atividade. Busca uma vez por
+ * atividade nova (ou sem parciais guardadas, no "Buscar últimos 7
+ * dias") e guarda — nunca a cada abertura, para respeitar o limite
+ * de chamadas da API. Falha aqui não trava a importação.
+ */
+async function fetchActivitySplits(
+  admin: SupabaseClient,
+  detail: StravaDetailContext,
+  stravaActivityId: number,
+): Promise<StravaSplit[] | undefined> {
+  try {
+    const response = await stravaFetch(
+      detail.config, admin, detail.connection,
+      `/activities/${stravaActivityId}`, detail.fetchFn,
+    );
+    if (!response.ok) return undefined;
+    const raw = await response.json() as { splits_metric?: never[] };
+    return summarizeStravaSplits(raw.splits_metric);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Atualiza a atividade; sem a coluna das parciais (SQL não executado), grava o resto. */
+async function updateActivityRow(
+  admin: SupabaseClient,
+  id: string,
+  patch: Record<string, unknown>,
+) {
+  const { error } = await admin.from("strava_activities").update(patch).eq("id", id);
+  if (error && isStravaSplitsSetupMissing(error) && "splits" in patch) {
+    const { splits: _splits, ...rest } = patch;
+    await admin.from("strava_activities").update(rest).eq("id", id);
+  }
+}
+
 async function importActivity(
   admin: SupabaseClient,
   student: StravaStudent,
   connectedLocalDate: string,
   summary: StravaActivitySummary,
   backfillDays: number,
+  detail?: StravaDetailContext,
 ): Promise<"feito" | "avulso" | "ja-registrado" | "ignorado"> {
   if (!isSyncableSport(summary.sportType, student.level)) return "ignorado";
   if (!isImportableDate(summary.localDate, connectedLocalDate, backfillDays)) return "ignorado";
 
-  const { data: existing } = await admin
-    .from("strava_activities").select("id, match_kind")
+  let splitsColumnMissing = false;
+  let { data: existing, error: existingError } = await admin
+    .from("strava_activities").select("id, match_kind, splits")
     .eq("strava_activity_id", summary.stravaActivityId).maybeSingle();
+  if (existingError && isStravaSplitsSetupMissing(existingError)) {
+    splitsColumnMissing = true;
+    ({ data: existing } = await admin
+      .from("strava_activities").select("id, match_kind")
+      .eq("strava_activity_id", summary.stravaActivityId).maybeSingle());
+  }
+  // Parciais: o webhook já traz no detalhe; na lista, busca o detalhe
+  // uma vez para atividade nova ou ainda sem parciais guardadas
+  // (só no "Buscar últimos 7 dias", para não refazer a cada abertura
+  // enquanto a coluna não existe ou a atividade não tem parciais —
+  // lista vazia guardada também conta como já buscado).
+  let splits = summary.splits;
+  const storedSplits = (existing as { splits?: unknown } | null)?.splits;
+  if (splits === undefined && detail && !splitsColumnMissing
+    && (!existing || (storedSplits == null && backfillDays > 0))) {
+    splits = await fetchActivitySplits(admin, detail, summary.stravaActivityId);
+  }
   if (existing) {
     // Edição no Strava: atualiza o resumo sem mexer em esforço/dor.
-    await admin.from("strava_activities").update({
+    await updateActivityRow(admin, existing.id, {
       distance_km: summary.distanceKm, moving_time_seconds: summary.movingTimeSeconds,
       avg_pace_seconds: summary.avgPaceSeconds ?? null,
       avg_heart_rate: summary.avgHeartRate ?? null,
+      ...(splits !== undefined ? { splits } : {}),
       updated_at: new Date().toISOString(),
-    }).eq("id", existing.id);
+    });
     // Avulsa de antes: a planilha pode ter sido publicada depois
     // (ex.: Jefferson põe os 5 dias com terça) — tenta casar de novo.
     if (existing.match_kind === "avulso") {
@@ -337,7 +404,7 @@ async function importActivity(
   const outcome = matchStravaActivity(summary, planned);
 
   const workoutId = outcome.kind === "avulso" ? null : outcome.workoutId;
-  const { error: insertError } = await admin.from("strava_activities").insert({
+  const insertRow: Record<string, unknown> = {
     student_id: student.id,
     strava_activity_id: summary.stravaActivityId,
     workout_id: workoutId,
@@ -349,7 +416,14 @@ async function importActivity(
     avg_pace_seconds: summary.avgPaceSeconds ?? null,
     avg_heart_rate: summary.avgHeartRate ?? null,
     match_kind: outcome.kind,
-  });
+    ...(splits !== undefined ? { splits } : {}),
+  };
+  let { error: insertError } = await admin.from("strava_activities").insert(insertRow);
+  if (insertError && isStravaSplitsSetupMissing(insertError) && "splits" in insertRow) {
+    // Coluna das parciais ainda não criada: importa sem elas.
+    const { splits: _splits, ...rest } = insertRow;
+    ({ error: insertError } = await admin.from("strava_activities").insert(rest));
+  }
   if (insertError) return "ignorado"; // corrida de webhook + abertura: o outro já importou
 
   if (outcome.kind !== "avulso") {
@@ -382,7 +456,10 @@ export async function syncStudentActivities(
   for (const raw of activities) {
     const summary = summarizeStravaActivity(raw as never);
     if (!summary) { outcome.skipped += 1; continue; }
-    const result = await importActivity(admin, student, connectedLocalDate, summary, backfillDays);
+    const result = await importActivity(
+      admin, student, connectedLocalDate, summary, backfillDays,
+      { config, connection, fetchFn },
+    );
     if (result === "ignorado") outcome.skipped += 1;
     else {
       outcome.imported += 1;
@@ -612,6 +689,7 @@ export async function handleStravaWebhookEvent(
   if (!summary) return;
   await importActivity(
     admin, student, saoPauloDateOf(connection.connected_at), summary, 0,
+    { config, connection: connection as ConnectionRow, fetchFn },
   );
   void origin;
 }
@@ -737,14 +815,28 @@ export async function stravaStatusForStudent(
   if (error && isStravaSetupMissing(error)) {
     return { configured: false, setupMissing: true, connected: false, activities: [], message: STRAVA_SETUP_MESSAGE };
   }
-  const { data: rows } = await admin
+  const withSplits = await admin
     .from("strava_activities")
-    .select("id, local_date, sport_type, distance_km, avg_pace_seconds, avg_heart_rate, match_kind, workout_id")
+    .select("id, local_date, sport_type, distance_km, avg_pace_seconds, avg_heart_rate, match_kind, workout_id, splits")
     .eq("student_id", studentId)
     .order("local_date", { ascending: false })
     .limit(30);
+  // Sem a coluna das parciais (SQL não executado): sincronização segue
+  // normal e a tela avisa em português o que falta ativar.
+  const splitsSetupMissing = Boolean(
+    withSplits.error && isStravaSplitsSetupMissing(withSplits.error),
+  );
+  const rows = splitsSetupMissing
+    ? (await admin
+      .from("strava_activities")
+      .select("id, local_date, sport_type, distance_km, avg_pace_seconds, avg_heart_rate, match_kind, workout_id")
+      .eq("student_id", studentId)
+      .order("local_date", { ascending: false })
+      .limit(30)).data
+    : withSplits.data;
   return {
     configured: true,
+    ...(splitsSetupMissing ? { message: STRAVA_SPLITS_SETUP_MESSAGE } : {}),
     connected: Boolean(connection),
     connectedAt: connection?.connected_at,
     lastSyncAt: connection?.last_sync_at,

@@ -65,7 +65,7 @@ import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type Evo
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
 import { feedbackStudentWorkouts, studentWeekLabel, studentWeekWindow, todayInSaoPaulo, visibleStudentWorkouts } from "@/lib/studentWeek";
 import { feedbackFormFromWorkout, feedbackSuccessMessage, hasPostedFeedback, preservedFeedbackNumbers } from "@/lib/feedbackNotice";
-import { manualLinkCandidateIds, stravaDataLines, stravaMatchLabel } from "@/lib/strava";
+import { manualLinkCandidateIds, parseStoredStravaSplits, stravaDataLines, stravaMatchLabel, stravaSplitRows } from "@/lib/strava";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -232,12 +232,36 @@ function WorkoutDescription({ description }: { description: string }) {
  */
 function StravaDataBlock({ workout }: { workout: Workout }) {
   if (!workout.strava) return null;
+  const splitRows = stravaSplitRows(workout.strava.splits);
   return (
     <div style={{ margin: "8px 0", padding: "8px 10px", border: "1px solid var(--border)", borderRadius: 10 }}>
       <p style={{ margin: "2px 0" }}><strong>🏃 Dados do Strava</strong></p>
       {stravaDataLines(workout.distanceKm, workout.strava).map((line) => (
         <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
       ))}
+      {!!splitRows.length && (
+        <div style={{ marginTop: 8 }}>
+          <p style={{ margin: "2px 0 6px" }}><strong>Parciais por km</strong></p>
+          {splitRows.map((row, index) => (
+            <div key={index} style={{
+              display: "grid", gridTemplateColumns: "30px 1fr auto", alignItems: "center",
+              gap: 8, margin: "3px 0", fontSize: 13,
+            }}>
+              <span className="muted" style={{ textAlign: "right" }}>{row.label}</span>
+              <span style={{ display: "block", height: 10 }}>
+                <span style={{
+                  display: "block", height: "100%", width: `${row.widthPercent}%`,
+                  minWidth: 14, borderRadius: 999, background: "#fc4c02",
+                }} />
+              </span>
+              <span style={{ whiteSpace: "nowrap" }}>
+                {row.paceLabel}
+                {row.avgHeartRate ? <span className="muted"> · {row.avgHeartRate} bpm</span> : null}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -2349,12 +2373,21 @@ export default function Home() {
             .order("created_at", { ascending: false }),
       // Resumo do Strava para o treinador verificar (RLS: aluno vê o
       // próprio, treinador o dos alunos dele; visitante não vê nada).
-      // Sem a tabela (SQL não executado), o erro é ignorado abaixo.
-      supabase
-        .from("strava_activities")
-        .select("workout_id, started_at, local_date, distance_km, moving_time_seconds, avg_pace_seconds, avg_heart_rate")
-        .in("student_id", studentIds)
-        .not("workout_id", "is", null),
+      // Sem a tabela/coluna das parciais (SQL não executado), busca sem
+      // as parciais e o resto segue normal.
+      (async () => {
+        const withSplits = await supabase
+          .from("strava_activities")
+          .select("workout_id, started_at, local_date, distance_km, moving_time_seconds, avg_pace_seconds, avg_heart_rate, splits")
+          .in("student_id", studentIds)
+          .not("workout_id", "is", null);
+        if (!withSplits.error) return withSplits;
+        return supabase
+          .from("strava_activities")
+          .select("workout_id, started_at, local_date, distance_km, moving_time_seconds, avg_pace_seconds, avg_heart_rate")
+          .in("student_id", studentIds)
+          .not("workout_id", "is", null);
+      })(),
     ]);
     const paymentByStudent = new Map((paymentRows || []).map((row) => [row.student_id, row.status]));
     const statusMap: Record<string, WorkoutStatus> = {
@@ -2395,6 +2428,9 @@ export default function Home() {
               avgHeartRate: activity.avg_heart_rate ? Number(activity.avg_heart_rate) : undefined,
               startedAt: activity.started_at || undefined,
               localDate: activity.local_date || undefined,
+              splits: parseStoredStravaSplits(
+                (activity as { splits?: unknown }).splits,
+              ),
             };
           }
           // Reserva: feedback nascido do Strava sem linha de atividade.
@@ -5535,6 +5571,9 @@ export default function Home() {
                       e, casando com o treino do dia, já marcam como feito. Depois é só completar
                       esforço e dor em <strong>Como foi o treino?</strong>
                     </p>
+                    {stravaStatus.message && (
+                      <p className="muted" style={{ marginTop: 6 }}>{stravaStatus.message}</p>
+                    )}
                     {!!stravaStatus.activities.length && (
                       <div className="list" style={{ marginTop: 10 }}>
                         {stravaStatus.activities.slice(0, 5).map((activity) => {

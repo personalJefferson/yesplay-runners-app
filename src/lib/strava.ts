@@ -18,6 +18,19 @@ export const STRAVA_SETUP_MESSAGE =
   "A sincronização com o Strava ainda não foi ativada no banco. Jefferson precisa executar o arquivo yesplay-strava.sql no Supabase; até lá, registre o treino como antes.";
 export const STRAVA_NOT_CONFIGURED_MESSAGE =
   "A sincronização com o Strava ainda não foi configurada no servidor (faltam as chaves do Strava na Cloudflare).";
+export const STRAVA_SPLITS_SETUP_MESSAGE =
+  "As parciais por km ainda não foram ativadas no banco. Jefferson precisa executar o arquivo yesplay-strava-parciais.sql no Supabase; a sincronização segue normal sem elas.";
+
+/** Parcial de 1 km da atividade (splits_metric do Strava), só o resumo. */
+export interface StravaSplit {
+  /** Número do km (1, 2, 3...); o último pode ser fração. */
+  km: number;
+  /** Distância do parcial em km (1, ou a fração final, ex. 0,4). */
+  distanceKm: number;
+  paceSeconds: number;
+  movingTimeSeconds: number;
+  avgHeartRate?: number;
+}
 
 export interface StravaActivitySummary {
   stravaActivityId: number;
@@ -31,6 +44,8 @@ export interface StravaActivitySummary {
   elapsedTimeSeconds: number;
   avgPaceSeconds?: number;
   avgHeartRate?: number;
+  /** Parciais por km, quando o detalhe da atividade foi buscado. */
+  splits?: StravaSplit[];
 }
 
 export interface PlannedWorkoutRef {
@@ -77,6 +92,15 @@ export function saoPauloDateOf(instantISO: string): string {
   }).format(date);
 }
 
+interface StravaApiSplit {
+  split?: number;
+  distance?: number;
+  moving_time?: number;
+  elapsed_time?: number;
+  average_speed?: number;
+  average_heartrate?: number;
+}
+
 interface StravaApiActivity {
   id?: number;
   sport_type?: string;
@@ -88,6 +112,55 @@ interface StravaApiActivity {
   elapsed_time?: number;
   average_speed?: number;
   average_heartrate?: number;
+  splits_metric?: StravaApiSplit[];
+}
+
+/**
+ * Parciais por km do detalhe da atividade (splits_metric): só número
+ * do km, distância do parcial, pace/tempo e FC média do parcial.
+ * Sem mapa/trajeto. Atividade sem parciais (esteira/manual) devolve
+ * lista vazia — a tela simplesmente não mostra o bloco.
+ */
+export function summarizeStravaSplits(raw: StravaApiSplit[] | undefined): StravaSplit[] {
+  if (!Array.isArray(raw)) return [];
+  const splits: StravaSplit[] = [];
+  raw.forEach((item, index) => {
+    const distanceKm = Math.round((Number(item.distance || 0) / 1000) * 100) / 100;
+    const moving = Math.round(Number(item.moving_time || item.elapsed_time || 0));
+    const speed = Number(item.average_speed || 0);
+    const pace = speed > 0 ? Math.round(1000 / speed)
+      : distanceKm > 0 && moving > 0 ? Math.round(moving / distanceKm) : 0;
+    if (distanceKm <= 0 || pace < 60 || pace > 3600) return;
+    splits.push({
+      km: Number(item.split) > 0 ? Number(item.split) : index + 1,
+      distanceKm,
+      paceSeconds: pace,
+      movingTimeSeconds: moving,
+      avgHeartRate: item.average_heartrate
+        ? Math.round(Number(item.average_heartrate)) : undefined,
+    });
+  });
+  return splits;
+}
+
+/** Parciais guardadas no banco (jsonb), validadas para a tela. */
+export function parseStoredStravaSplits(value: unknown): StravaSplit[] {
+  if (!Array.isArray(value)) return [];
+  const splits: StravaSplit[] = [];
+  for (const item of value as Record<string, unknown>[]) {
+    const km = Number(item?.km);
+    const distanceKm = Number(item?.distanceKm);
+    const paceSeconds = Number(item?.paceSeconds);
+    if (!(km > 0) || !(distanceKm > 0) || !(paceSeconds >= 60 && paceSeconds <= 3600)) continue;
+    splits.push({
+      km,
+      distanceKm,
+      paceSeconds: Math.round(paceSeconds),
+      movingTimeSeconds: Math.round(Number(item.movingTimeSeconds || 0)),
+      avgHeartRate: item.avgHeartRate ? Math.round(Number(item.avgHeartRate)) : undefined,
+    });
+  }
+  return splits.sort((a, b) => a.km - b.km);
 }
 
 /** Resumo da atividade da API do Strava, sem mapa nem dado bruto. */
@@ -111,6 +184,9 @@ export function summarizeStravaActivity(raw: StravaApiActivity): StravaActivityS
     elapsedTimeSeconds: Math.round(Number(raw.elapsed_time || moving)),
     avgPaceSeconds: pace && pace >= 60 && pace <= 3600 ? pace : undefined,
     avgHeartRate: raw.average_heartrate ? Math.round(Number(raw.average_heartrate)) : undefined,
+    // O detalhe da atividade (webhook) já traz as parciais; a lista
+    // de atividades não — aí o servidor busca o detalhe uma vez.
+    splits: raw.splits_metric ? summarizeStravaSplits(raw.splits_metric) : undefined,
   };
 }
 
@@ -211,6 +287,54 @@ export interface StravaWorkoutData {
   startedAt?: string;
   /** Data local (aaaa-mm-dd) em America/Sao_Paulo, quando guardada. */
   localDate?: string;
+  /** Parciais por km, quando guardadas. */
+  splits?: StravaSplit[];
+}
+
+/** Linha das parciais por km pronta para a tela (barrinha estilo Strava). */
+export interface StravaSplitRow {
+  /** "1", "2", ..., ou a fração final "0,4". */
+  label: string;
+  /** Pace do parcial: "6'45\"/km". */
+  paceLabel: string;
+  /** Largura da barra em %: parcial mais rápida = barra maior. */
+  widthPercent: number;
+  avgHeartRate?: number;
+}
+
+/**
+ * Barrinhas das parciais como na foto do Strava: km à esquerda (o
+ * último parcial mostra a fração, ex. 0,4), pace à direita e barra
+ * maior quanto mais rápido o parcial. A escala abre o contraste
+ * (mais lenta ~25%, mais rápida 100%) para a progressão aparecer.
+ */
+export function stravaSplitRows(splits: StravaSplit[] | undefined): StravaSplitRow[] {
+  const valid = (splits || []).filter((split) => split.paceSeconds > 0 && split.distanceKm > 0);
+  if (!valid.length) return [];
+  const paces = valid.map((split) => split.paceSeconds);
+  const fastest = Math.min(...paces);
+  const slowest = Math.max(...paces);
+  return valid.map((split) => ({
+    label: split.distanceKm >= 0.95
+      ? String(split.km)
+      : String(Math.round(split.distanceKm * 10) / 10).replace(".", ","),
+    paceLabel: formatStravaPace(split.paceSeconds),
+    widthPercent: slowest === fastest
+      ? 100
+      : Math.round(25 + (75 * (slowest - split.paceSeconds)) / (slowest - fastest)),
+    avgHeartRate: split.avgHeartRate,
+  }));
+}
+
+/** Erro de coluna das parciais ainda não criada no banco (SQL não executado). */
+export function isStravaSplitsSetupMissing(
+  error: { message?: string; code?: string } | null | undefined,
+): boolean {
+  const message = String(error?.message || "").toLowerCase();
+  return message.includes("splits") && (
+    message.includes("does not exist") || message.includes("schema cache")
+    || message.includes("could not find")
+  );
 }
 
 function kmBR(km: number): string {

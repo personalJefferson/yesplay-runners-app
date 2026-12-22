@@ -2,18 +2,22 @@ import { describe, expect, it } from "vitest";
 import {
   isImportableDate,
   isStravaSetupMissing,
+  isStravaSplitsSetupMissing,
   isSyncableSport,
   manualLinkCandidateIds,
   matchStravaActivity,
   formatStravaDuration,
   formatStravaPace,
   formatStravaStartedAt,
+  parseStoredStravaSplits,
   saoPauloDateOf,
   stravaAlertSummary,
   stravaDataLines,
   stravaMatchLabel,
   stravaScopeGranted,
+  stravaSplitRows,
   summarizeStravaActivity,
+  summarizeStravaSplits,
   weekdayNameOfDate,
   type PlannedWorkoutRef,
 } from "./strava";
@@ -173,5 +177,76 @@ describe("dados do Strava para o treinador verificar (planejado x feito)", () =>
     const summary = stravaAlertSummary(data);
     expect(summary).toBe("8,5 km · pace médio 4'58\"/km · em 42min10s");
     expect(summary).not.toContain("bpm");
+  });
+});
+
+describe("parciais por km do Strava (foto de Jefferson: progressivo 8,4 km)", () => {
+  // Paces da foto: 6:45, 6:45, 6:37, 6:32, 6:29, 6:15, 6:08, 6:01 e 0,4 a 5:47.
+  const paces = [405, 405, 397, 392, 389, 375, 368, 361, 347];
+  const rawSplits = paces.map((pace, index) => ({
+    split: index + 1,
+    distance: index === 8 ? 400 : 1000,
+    moving_time: Math.round(pace * (index === 8 ? 0.4 : 1)),
+    average_speed: 1000 / pace,
+    average_heartrate: 140 + index,
+  }));
+
+  it("guarda só o resumo de cada parcial, com a fração final", () => {
+    const splits = summarizeStravaSplits(rawSplits);
+    expect(splits).toHaveLength(9);
+    expect(splits[0]).toEqual({
+      km: 1, distanceKm: 1, paceSeconds: 405, movingTimeSeconds: 405, avgHeartRate: 140,
+    });
+    expect(splits[8].distanceKm).toBe(0.4);
+    expect(splits[8].paceSeconds).toBe(347);
+    // Detalhe da atividade (webhook) já traz as parciais no resumo.
+    const activity = summarizeStravaActivity({
+      id: 9, sport_type: "Run", start_date: "2026-12-22T09:40:00Z",
+      distance: 8400, moving_time: 3260, splits_metric: rawSplits,
+    } as never)!;
+    expect(activity.splits).toHaveLength(9);
+    // Lista de atividades não traz: fica indefinido para buscar o detalhe.
+    const listed = summarizeStravaActivity({
+      id: 9, sport_type: "Run", start_date: "2026-12-22T09:40:00Z",
+      distance: 8400, moving_time: 3260,
+    })!;
+    expect(listed.splits).toBeUndefined();
+  });
+
+  it("barrinhas: km à esquerda, fração no último, mais rápida = barra maior", () => {
+    const rows = stravaSplitRows(summarizeStravaSplits(rawSplits));
+    expect(rows.map((row) => row.label)).toEqual(
+      ["1", "2", "3", "4", "5", "6", "7", "8", "0,4"],
+    );
+    expect(rows[0].paceLabel).toBe("6'45\"/km");
+    expect(rows[8].paceLabel).toBe("5'47\"/km");
+    expect(rows[0].widthPercent).toBe(25); // mais lenta
+    expect(rows[8].widthPercent).toBe(100); // mais rápida
+    for (let i = 1; i < rows.length; i += 1) {
+      expect(rows[i].widthPercent).toBeGreaterThanOrEqual(rows[i - 1].widthPercent);
+    }
+    expect(rows[0].avgHeartRate).toBe(140);
+  });
+
+  it("sem parciais (esteira/manual) não mostra bloco nem quebra", () => {
+    expect(summarizeStravaSplits(undefined)).toEqual([]);
+    expect(stravaSplitRows([])).toEqual([]);
+    expect(stravaSplitRows(undefined)).toEqual([]);
+    expect(parseStoredStravaSplits(null)).toEqual([]);
+    expect(parseStoredStravaSplits([{ km: 1, distanceKm: 1, paceSeconds: 10 }])).toEqual([]);
+  });
+
+  it("parciais guardadas no banco voltam validadas e ordenadas", () => {
+    const stored = summarizeStravaSplits(rawSplits).reverse();
+    const parsed = parseStoredStravaSplits(JSON.parse(JSON.stringify(stored)));
+    expect(parsed.map((split) => split.km)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(parsed[8].distanceKm).toBe(0.4);
+  });
+
+  it("reconhece a coluna das parciais ainda não criada", () => {
+    expect(isStravaSplitsSetupMissing({
+      message: "Could not find the 'splits' column of 'strava_activities' in the schema cache",
+    })).toBe(true);
+    expect(isStravaSplitsSetupMissing({ message: "permission denied" })).toBe(false);
   });
 });
