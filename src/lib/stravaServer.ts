@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { dispatchStravaConnectedPush } from "./pushServer";
 import { getSupabaseAdminClient, normalizeServerSecret } from "./supabase";
 import { todayInSaoPaulo } from "./studentWeek";
 import {
@@ -9,7 +10,10 @@ import {
   isSyncableSport,
   matchStravaActivity,
   saoPauloDateOf,
+  shouldNotifyStravaConnection,
   stravaAlertSummary,
+  stravaConnectedAlertMessage,
+  stravaConnectedDedupeKey,
   stravaScopeGranted,
   summarizeStravaActivity,
   summarizeStravaSplits,
@@ -696,6 +700,55 @@ export async function handleStravaWebhookEvent(
 
 // ---- Conexão / desconexão / estado para a tela ----
 
+/**
+ * Avisa o treinador que um aluno conectou o Strava, com a contagem
+ * real de atletas conectados, para ele acompanhar o piloto de 10 e
+ * saber quando pedir a revisão ao Strava. Alerta em Alertas + push;
+ * falha aqui nunca desfaz a conexão. Professor visitante nunca chega
+ * aqui: só aluno com cadastro conecta, e o aviso vai para o treinador
+ * dono do aluno.
+ */
+async function notifyCoachStravaConnected(
+  admin: SupabaseClient,
+  student: StravaStudent,
+  connectedAt: string,
+): Promise<void> {
+  try {
+    const { count } = await admin
+      .from("strava_connections")
+      .select("student_id", { count: "exact", head: true })
+      .eq("coach_id", student.coachId);
+    const connectedCount = count && count > 0 ? count : 1;
+    const dedupeKey = stravaConnectedDedupeKey(student.id, connectedAt);
+    const { data: notification, error } = await admin
+      .from("coach_notifications")
+      .insert({
+        coach_id: student.coachId,
+        student_id: student.id,
+        kind: "strava",
+        message: stravaConnectedAlertMessage(student.name, connectedCount),
+        urgent: false,
+        dedupe_key: dedupeKey,
+      })
+      .select("id")
+      .maybeSingle();
+    // Mesma conexão já avisada (dedupe_key único): não duplica nem empurra de novo.
+    if (error || !notification) return;
+    await dispatchStravaConnectedPush(
+      {
+        coachId: student.coachId,
+        studentName: student.name,
+        connectedCount,
+        notificationId: notification.id,
+        dedupeKey,
+      },
+      admin,
+    );
+  } catch {
+    // Aviso é acompanhamento do piloto; conectar não pode falhar por isso.
+  }
+}
+
 export async function completeStravaConnection(
   admin: SupabaseClient,
   config: StravaConfig,
@@ -739,6 +792,12 @@ export async function completeStravaConnection(
     return { ok: false, message: "Esta conta do Strava já está conectada a outro aluno do app." };
   }
 
+  // Quem já estava conectado e autoriza de novo não é atleta novo no
+  // piloto: não avisa. Desconectou (a conexão é apagada) e conectou de
+  // novo, avisa outra vez.
+  const { connection: existingConnection } = await connectionForStudent(admin, student.id);
+  const isNewConnection = shouldNotifyStravaConnection(existingConnection);
+  const connectedAt = new Date().toISOString();
   const { error } = await admin.from("strava_connections").upsert({
     student_id: student.id,
     profile_id: student.profileId,
@@ -748,11 +807,14 @@ export async function completeStravaConnection(
     refresh_token: data.refresh_token,
     expires_at: new Date(data.expires_at * 1000).toISOString(),
     scope: scope || STRAVA_SCOPE,
-    connected_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+    connected_at: connectedAt,
+    updated_at: connectedAt,
   }, { onConflict: "student_id" });
   if (error) {
     return { ok: false, message: isStravaSetupMissing(error) ? STRAVA_SETUP_MESSAGE : "Não deu para guardar a conexão. Tente de novo." };
+  }
+  if (isNewConnection) {
+    await notifyCoachStravaConnected(admin, student, connectedAt);
   }
   await ensureStravaWebhook(admin, config, origin, fetchFn);
   // Primeira conferência já na conexão (só de hoje em diante).

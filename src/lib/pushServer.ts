@@ -7,6 +7,7 @@ import {
   isPushTableMissing,
   newStudentPushPayload,
   paymentNoticePushPayload,
+  stravaConnectedPushPayload,
   studentMessagePushPayload,
   workoutUpdatedPushPayload,
   type PushPayload,
@@ -38,7 +39,8 @@ export type PushDispatchType =
   | "treino-atualizado"
   | "pagamento"
   | "novo-aluno"
-  | "aniversario";
+  | "aniversario"
+  | "strava-conectado";
 
 export interface PushDispatchEvent {
   type: PushDispatchType;
@@ -596,6 +598,54 @@ export async function dispatchBirthdayPush(
         payload: birthdayPushPayload({
           studentName: input.studentName,
           age: input.age,
+          notificationId: input.notificationId,
+        }),
+      },
+      fetchFn,
+    );
+  } catch {
+    return { status: 200, configured: true, sent: 0, recipients: 0, skipped: "falha-envio" };
+  }
+}
+
+/**
+ * Push de aluno que conectou o Strava: só para o treinador, uma vez
+ * por conexão nova (a chave é a mesma do alerta em Alertas). Chamado
+ * pelo callback do Strava depois que o alerta foi criado no banco.
+ * Nunca lança: se o push falhar, o alerta continua valendo.
+ */
+export async function dispatchStravaConnectedPush(
+  input: {
+    coachId: string;
+    studentName: string;
+    connectedCount: number;
+    notificationId: string;
+    dedupeKey: string;
+  },
+  admin: SupabaseClient | null = getSupabaseAdminClient(),
+  fetchFn: typeof fetch = fetch,
+): Promise<PushOutcome> {
+  try {
+    const state = await pushConfigState(admin);
+    if (!state.configured || !admin) {
+      return {
+        status: 200,
+        configured: false,
+        sent: 0,
+        recipients: 0,
+        skipped: state.configured ? "segredo" : state.reason,
+        message: state.configured ? SECRET_MESSAGE : state.message,
+      };
+    }
+    return sendClaimedPush(
+      admin,
+      "strava-conectado",
+      {
+        eventKey: input.dedupeKey,
+        recipientProfileIds: [input.coachId],
+        payload: stravaConnectedPushPayload({
+          studentName: input.studentName,
+          connectedCount: input.connectedCount,
           notificationId: input.notificationId,
         }),
       },

@@ -9,6 +9,7 @@ import {
   paymentNoticePushPayload,
   pushButtonState,
   pushViewFromUrl,
+  stravaConnectedPushPayload,
   studentMessagePushPayload,
   vapidPublicKeyToBytes,
   workoutUpdatedPushPayload,
@@ -69,6 +70,16 @@ describe("avisos push por evento", () => {
     expect(payload.body).toBe("Ana Paula faz 36 anos hoje.");
     expect(payload.url).toBe("/?view=alertas");
     expect(payload.tag).toBe("aniversario-n3");
+  });
+
+  it("aluno conectou o Strava avisa o treinador com a contagem do piloto", () => {
+    const payload = stravaConnectedPushPayload({
+      studentName: "Ana Paula", connectedCount: 4, notificationId: "n4",
+    });
+    expect(payload.title).toBe("🏃 Strava conectado");
+    expect(payload.body).toBe("Ana Paula conectou o Strava. Agora são 4 de 10 atletas conectados.");
+    expect(payload.url).toBe("/?view=alertas");
+    expect(payload.tag).toBe("strava-conectado-n4");
   });
 
   it("já paguei e novo aluno abrem Alertas sem dado sensível", () => {

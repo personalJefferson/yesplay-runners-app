@@ -411,6 +411,45 @@ export function stravaAlertSummary(data: StravaWorkoutData): string {
   return parts.join(" · ");
 }
 
+/** Capacidade do piloto no Strava (Jefferson + 9 alunos) até a revisão. */
+export const STRAVA_PILOT_CAPACITY = 10;
+
+/**
+ * Contagem de atletas conectados para o aviso ao treinador acompanhar
+ * o piloto. Passando da capacidade do piloto (revisão aprovada), mostra
+ * só o total, sem o "/10" que viraria mentira.
+ */
+export function stravaConnectedCountLabel(connectedCount: number): string {
+  const count = Math.max(1, Math.round(connectedCount) || 1);
+  return count <= STRAVA_PILOT_CAPACITY
+    ? `${count} de ${STRAVA_PILOT_CAPACITY} atletas conectados`
+    : `${count} atletas conectados`;
+}
+
+/** Alerta em Alertas quando um aluno conecta o Strava. */
+export function stravaConnectedAlertMessage(studentName: string, connectedCount: number): string {
+  return `🏃 ${studentName} conectou o Strava. Agora são ${stravaConnectedCountLabel(connectedCount)}.`;
+}
+
+/**
+ * Chave anti-duplicação do aviso de conexão: uma por conexão nova.
+ * Desconectou e conectou de novo é outra conexão (outro instante) e
+ * avisa de novo; a mesma conexão repetida não gera dois avisos.
+ */
+export function stravaConnectedDedupeKey(studentId: string, connectedAt: string): string {
+  return `strava-conectado-${studentId}-${connectedAt}`;
+}
+
+/**
+ * Só avisa quando nasce uma conexão nova. Quem já estava conectado e
+ * autoriza de novo (ou só renova o token) não é atleta novo no piloto
+ * e não gera aviso; desconectar apaga a conexão, então reconectar
+ * depois volta a avisar.
+ */
+export function shouldNotifyStravaConnection(existingConnection: unknown): boolean {
+  return !existingConnection;
+}
+
 export function stravaScopeGranted(scope: string | null | undefined): boolean {
   return String(scope || "").split(/[,\s]+/).includes("activity:read_all");
 }

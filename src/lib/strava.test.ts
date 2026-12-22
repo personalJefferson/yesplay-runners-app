@@ -11,7 +11,11 @@ import {
   formatStravaStartedAt,
   parseStoredStravaSplits,
   saoPauloDateOf,
+  shouldNotifyStravaConnection,
   stravaAlertSummary,
+  stravaConnectedAlertMessage,
+  stravaConnectedCountLabel,
+  stravaConnectedDedupeKey,
   stravaDataLines,
   stravaMatchLabel,
   stravaScopeGranted,
@@ -248,5 +252,36 @@ describe("parciais por km do Strava (foto de Jefferson: progressivo 8,4 km)", ()
       message: "Could not find the 'splits' column of 'strava_activities' in the schema cache",
     })).toBe(true);
     expect(isStravaSplitsSetupMissing({ message: "permission denied" })).toBe(false);
+  });
+});
+
+describe("aviso ao treinador quando o aluno conecta o Strava (piloto de 10)", () => {
+  it("conta os atletas conectados dentro da capacidade do piloto", () => {
+    expect(stravaConnectedCountLabel(1)).toBe("1 de 10 atletas conectados");
+    expect(stravaConnectedCountLabel(4)).toBe("4 de 10 atletas conectados");
+    expect(stravaConnectedCountLabel(10)).toBe("10 de 10 atletas conectados");
+  });
+
+  it("passando de 10 (revisão aprovada), mostra só o total, sem /10 enganoso", () => {
+    expect(stravaConnectedCountLabel(11)).toBe("11 atletas conectados");
+    expect(stravaConnectedCountLabel(50)).toBe("50 atletas conectados");
+  });
+
+  it("mensagem do alerta leva nome e contagem", () => {
+    expect(stravaConnectedAlertMessage("Ana Paula", 4))
+      .toBe("🏃 Ana Paula conectou o Strava. Agora são 4 de 10 atletas conectados.");
+  });
+
+  it("só conexão nova avisa: já conectado autorizando de novo, não", () => {
+    expect(shouldNotifyStravaConnection(null)).toBe(true);
+    expect(shouldNotifyStravaConnection(undefined)).toBe(true);
+    expect(shouldNotifyStravaConnection({ student_id: "s1" })).toBe(false);
+  });
+
+  it("chave anti-duplicação é uma por conexão; reconectar gera outra", () => {
+    const first = stravaConnectedDedupeKey("s1", "2026-12-22T16:00:00.000Z");
+    expect(first).toBe(stravaConnectedDedupeKey("s1", "2026-12-22T16:00:00.000Z"));
+    expect(first).not.toBe(stravaConnectedDedupeKey("s1", "2026-12-23T16:00:00.000Z"));
+    expect(first).not.toBe(stravaConnectedDedupeKey("s2", "2026-12-22T16:00:00.000Z"));
   });
 });

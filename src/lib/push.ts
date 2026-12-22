@@ -1,3 +1,5 @@
+import { stravaConnectedCountLabel } from "./strava";
+
 /**
  * Notificações push (Web Push) da YesPlay Runners — lógica pura,
  * compartilhada entre a tela (botão de ativar) e o servidor (montagem
@@ -17,7 +19,8 @@ export type PushEventKind =
   | "treino-atualizado"
   | "pagamento"
   | "novo-aluno"
-  | "aniversario";
+  | "aniversario"
+  | "strava-conectado";
 
 export interface PushPayload {
   title: string;
@@ -140,6 +143,21 @@ export function birthdayPushPayload(input: {
     url: "/?view=alertas",
     view: "alertas",
     tag: `aniversario-${input.notificationId}`,
+  };
+}
+
+/** Aluno conectou o Strava → aviso para o treinador acompanhar o piloto. */
+export function stravaConnectedPushPayload(input: {
+  studentName: string;
+  connectedCount: number;
+  notificationId: string;
+}): PushPayload {
+  return {
+    title: "🏃 Strava conectado",
+    body: `${input.studentName} conectou o Strava. Agora são ${stravaConnectedCountLabel(input.connectedCount)}.`,
+    url: "/?view=alertas",
+    view: "alertas",
+    tag: `strava-conectado-${input.notificationId}`,
   };
 }
 
