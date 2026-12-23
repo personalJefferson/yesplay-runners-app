@@ -11,9 +11,10 @@
  *   ninguém é bloqueado por mensalidade (bloqueio manual continua valendo).
  * - dueDay: dia do vencimento de cada mês (padrão 10, aceita 1–28).
  *
- * Régua a partir do vencimento: lembrete 5 dias antes, avisos 3, 7 e 14
- * dias depois e bloqueio 15 dias depois do vencimento. Com o padrão
- * (dia 10), é a régua de sempre: dias 5, 10, 13, 17, 24 e bloqueio dia 25.
+ * Avisos ao aluno (pedido de Jefferson em 2026-12-23): no dia do
+ * vencimento e aos 10 dias de atraso; bloqueio 15 dias depois do
+ * vencimento. Com o padrão (dia 10): avisos dias 10 e 20, bloqueio
+ * dia 25. Quem já pagou ou informou que pagou não recebe aviso.
  *
  * Sem a tabela no banco (SQL ainda não executado), vale o padrão
  * janeiro/2027 + dia 10, para o app já se comportar certo.
@@ -168,6 +169,7 @@ export function billingScheduleDates(dueDate: string): {
   due: string;
   overdue3: string;
   overdue7: string;
+  overdue10: string;
   lastWarning: string;
   block: string;
 } {
@@ -176,6 +178,7 @@ export function billingScheduleDates(dueDate: string): {
     due: dueDate,
     overdue3: addDays(dueDate, 3),
     overdue7: addDays(dueDate, 7),
+    overdue10: addDays(dueDate, 10),
     lastWarning: addDays(dueDate, 14),
     block: addDays(dueDate, 15),
   };

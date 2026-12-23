@@ -66,6 +66,7 @@ import {
 } from "@/lib/deletion";
 import { cyclePublishFailureMessage, cycleWeeksForDatabase, isCycleWeeksConstraintError, legacyCycleWeeks } from "@/lib/cyclePublish";
 import { fetchAllPages } from "@/lib/pagedQuery";
+import { billingNoticeLabel, type BillingNoticeChannel, type BillingNoticeKind } from "@/lib/billingNotices";
 import { getSupabaseBrowserClient, isSupabaseConfigured, loadRuntimeConfig } from "@/lib/supabase";
 import { aggregateEvolution, chartPoints, formatKm, summarizeEvolution, type EvolutionPeriod, type EvolutionRecord } from "@/lib/evolution";
 import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
@@ -807,6 +808,15 @@ export default function Home() {
     dueDay: String(DEFAULT_BILLING_SETTINGS.dueDay),
   });
   const [billingBusy, setBillingBusy] = useState(false);
+  // Avisos automáticos de mensalidade: estado do WhatsApp oficial e
+  // registro do que já saiu neste ciclo, para conferir em Pagamentos.
+  const [whatsappAutoConfigured, setWhatsappAutoConfigured] = useState<boolean | null>(null);
+  const [billingNotices, setBillingNotices] = useState<
+    { id: string; studentId: string; kind: BillingNoticeKind; channel: BillingNoticeChannel; status: string; sentAt: string | null; error: string | null }[]
+  >([]);
+  const [billingNoticesAvailable, setBillingNoticesAvailable] = useState<boolean | null>(null);
+  // Aluno tocou "Já paguei" e aguarda conferência (studentId -> data).
+  const [paidReportedByStudent, setPaidReportedByStudent] = useState<Record<string, string>>({});
   // Meta e prazo da Criação de treinos: ele coloca a meta (5, 10, 21,
   // 42 km ou outro valor) e em quantos meses o aluno se prepara; o
   // rascunho sai do período inteiro, ancorado na média do último mês.
@@ -865,6 +875,43 @@ export default function Home() {
   const billingActive = isBillingActive(billingSettings, todayISO);
   const billingCycle = billingCycleState(billingSettings, todayISO, false);
   const billingSchedule = billingScheduleDates(billingCycle.dueDate);
+  // Estado do WhatsApp automático e avisos já enviados neste ciclo,
+  // para Jefferson conferir em Pagamentos. Só treinador; visitante não
+  // consulta tabela real nenhuma.
+  useEffect(() => {
+    if (view !== "pagamentos" || role !== "coach") return;
+    let cancelled = false;
+    fetch("/api/config", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data) => { if (!cancelled) setWhatsappAutoConfigured(Boolean(data?.whatsappConfigured)); })
+      .catch(() => { if (!cancelled) setWhatsappAutoConfigured(false); });
+    if (!configured) { setBillingNoticesAvailable(true); return; }
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    supabase
+      .from("billing_notices")
+      .select("id, student_id, kind, channel, status, sent_at, error")
+      .eq("reference_month", billingCycle.referenceMonth)
+      .order("created_at", { ascending: false })
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) { setBillingNoticesAvailable(false); setBillingNotices([]); return; }
+        setBillingNoticesAvailable(true);
+        setBillingNotices((data || []).map((row) => ({
+          id: row.id,
+          studentId: row.student_id,
+          kind: row.kind as BillingNoticeKind,
+          channel: row.channel as BillingNoticeChannel,
+          status: row.status,
+          sentAt: row.sent_at,
+          error: row.error,
+        })));
+      });
+    return () => { cancelled = true; };
+    // billingCycle.referenceMonth muda com as configurações salvas.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, role, configured, billingCycle.referenceMonth]);
+
   const paidCount = billingActive ? students.filter((student) => student.paymentStatus === "pago").length : 0;
   const overdueCount = billingActive
     ? students.filter((student) => !student.manualBlock && ["atrasado", "bloqueado"].includes(student.paymentStatus)).length
@@ -2431,7 +2478,16 @@ export default function Home() {
     const billingNow = billingCycleState(billing, todayInSaoPaulo(), false);
     const referenceMonth = billingNow.referenceMonth;
     const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult, stravaResult] = await Promise.all([
-      supabase.from("payments").select("student_id, status").eq("reference_month", referenceMonth).in("student_id", studentIds),
+      // paid_reported_at ("Já paguei" aguardando conferência) vem do SQL
+      // dos avisos; sem ele, busca sem a coluna e o resto segue normal.
+      (async () => {
+        const withReported = await supabase.from("payments")
+          .select("student_id, status, paid_reported_at")
+          .eq("reference_month", referenceMonth).in("student_id", studentIds);
+        if (!withReported.error) return withReported;
+        return supabase.from("payments").select("student_id, status")
+          .eq("reference_month", referenceMonth).in("student_id", studentIds);
+      })(),
       // Paginado: sem range o Supabase corta em 1.000 linhas e, com
       // dezembro + janeiro publicados, planilha inteira sumia da tela
       // (ex.: a de janeiro fora do seletor de origem da cópia).
@@ -2486,6 +2542,11 @@ export default function Home() {
       })(),
     ]);
     const paymentByStudent = new Map((paymentRows || []).map((row) => [row.student_id, row.status]));
+    setPaidReportedByStudent(Object.fromEntries(
+      ((paymentRows || []) as { student_id: string; status: string; paid_reported_at?: string | null }[])
+        .filter((row) => row.paid_reported_at && row.status !== "paid")
+        .map((row) => [row.student_id, row.paid_reported_at as string]),
+    ));
     const statusMap: Record<string, WorkoutStatus> = {
       pending: "pendente", done: "feito", adapted: "adaptado", missed: "nao-feito",
     };
@@ -2589,7 +2650,7 @@ export default function Home() {
               : paymentStatus === "paid"
                 ? "pago"
                 : billingNow.status,
-        paymentPaid: billingNow.active && !row.paused_at && paymentStatus === "paid",
+        paymentPaid: !row.paused_at && paymentStatus === "paid",
         zones: row.zones?.Z1 ? row.zones : {
           Z1: { pace: "—", use: "Aquecimento e recuperação" }, Z2: { pace: "—", use: "Base aeróbica" },
           Z3: { pace: "—", use: "Moderado" }, Z4: { pace: "—", use: "Limiar" }, Z5: { pace: "—", use: "Velocidade" },
@@ -3883,10 +3944,9 @@ export default function Home() {
         : `A mensalidade de ${student.name} só volta em ${student.billingResumeMonth ? billingReferenceLabel(student.billingResumeMonth) : "o mês seguinte à reativação"}.`);
       return;
     }
-    if (!billingActive) {
-      setNotice(`A cobrança só fica ativa em ${billingStartLabel(billingSettings)}. Não precisa marcar mensalidade como paga antes disso.`);
-      return;
-    }
+    // Pagamento antecipado pode ser marcado mesmo antes do início da
+    // cobrança (ex.: pagou em dezembro a mensalidade de janeiro):
+    // assim a régua de avisos não cobra quem já pagou.
     setBusy(true);
     setError("");
     try {
@@ -3912,9 +3972,16 @@ export default function Home() {
       setStudents((current) => current.map((item) => item.id === student.id
         ? { ...item, paymentPaid: true, paymentStatus: item.manualBlock ? "bloqueado" : isStudentPaused(item) ? "pausado" : "pago" }
         : item));
+      setPaidReportedByStudent((current) => {
+        const next = { ...current };
+        delete next[student.id];
+        return next;
+      });
       setNotice(student.manualBlock
         ? `Mensalidade de ${student.name} marcada como paga. Ele continua bloqueado manualmente até você tocar em Desbloquear.`
-        : `Mensalidade de ${student.name} marcada como paga e acesso liberado.`);
+        : billingActive
+          ? `Mensalidade de ${student.name} marcada como paga e acesso liberado.`
+          : `Mensalidade de ${student.name} marcada como paga adiantada. Ele não recebe aviso de cobrança neste ciclo.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não foi possível marcar a mensalidade como paga.");
     } finally {
@@ -4622,6 +4689,41 @@ export default function Home() {
                       <button className="btn" disabled={deleteBusy} onClick={() => { setDeleteTarget(null); setDeleteConfirmPassword(""); }}>
                         Cancelar, não excluir
                       </button>
+                    </div>
+                  </div>
+                )}
+                <p className="notice" role="status">
+                  {whatsappAutoConfigured
+                    ? <>WhatsApp automático: <strong>conectado</strong> — os avisos de vencimento e de atraso saem pelo WhatsApp oficial do aluno.</>
+                    : <>WhatsApp automático: <strong>ainda não conectado</strong> — os avisos saem pelo app (Mensagens do aluno e notificação no celular, quando ativada).</>}
+                </p>
+                {configured && billingNoticesAvailable === false && (
+                  <p className="notice" role="status">
+                    <strong>Avisos automáticos ainda não ativados no banco.</strong> Execute uma vez o SQL
+                    {" "}<code>yesplay-avisos-mensalidade.sql</code> no editor SQL do Supabase e confirme o Success.
+                    Até lá, nenhum aviso automático sai.
+                  </p>
+                )}
+                {!!billingNotices.length && (
+                  <div style={{ marginBottom: 14 }}>
+                    <h3>Avisos de mensalidade enviados neste ciclo</h3>
+                    <div className="list">
+                      {billingNotices.map((notice) => (
+                        <div className="row" key={notice.id}>
+                          <div>
+                            <h4>{students.find((student) => student.id === notice.studentId)?.name || "Aluno"}</h4>
+                            <p className="muted">
+                              {billingNoticeLabel(notice.kind, notice.channel)}
+                              {notice.status === "enviado" && notice.sentAt
+                                ? ` · ${new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(notice.sentAt))}`
+                                : notice.status === "falhou"
+                                  ? " · falhou"
+                                  : " · enviando"}
+                              {notice.error ? ` · ${notice.error}` : ""}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -5433,11 +5535,11 @@ export default function Home() {
                     <>
                       O aluno gera o Pix do mês direto para a sua chave, sem taxa, e toca em “Já paguei” para te avisar.
                       Confira o valor na sua conta e toque em <strong>Marcar como paga</strong> para liberar o acesso dele.
-                      Vencimento dia {billingSettings.dueDay} ({formatBillingDayMonth(billingSchedule.due)} neste ciclo);
-                      avisos em {formatBillingDayMonth(billingSchedule.reminder)}, {formatBillingDayMonth(billingSchedule.due)},{" "}
-                      {formatBillingDayMonth(billingSchedule.overdue3)}, {formatBillingDayMonth(billingSchedule.overdue7)} e{" "}
-                      {formatBillingDayMonth(billingSchedule.lastWarning)}; quem não pagar fica bloqueado em{" "}
-                      {formatBillingDayMonth(billingSchedule.block)}.
+                      Vencimento dia {billingSettings.dueDay} ({formatBillingDayMonth(billingSchedule.due)} neste ciclo).
+                      Aviso automático ao aluno no vencimento ({formatBillingDayMonth(billingSchedule.due)}) e aos
+                      10 dias de atraso ({formatBillingDayMonth(billingSchedule.overdue10)}); quem não pagar fica
+                      bloqueado em {formatBillingDayMonth(billingSchedule.block)}. Quem já pagou — inclusive
+                      adiantado — ou tocou “Já paguei” e aguarda sua conferência não recebe aviso.
                     </>
                   ) : (
                     <>
@@ -5445,7 +5547,8 @@ export default function Home() {
                       ({billingStartLabel(billingSettings)}), com vencimento dia {billingSettings.dueDay}. Até lá você não
                       precisa gerar cobrança: ninguém é cobrado, não há atraso e ninguém é bloqueado por mensalidade.
                       O primeiro vencimento é {formatBillingDate(billingCycle.dueDate)} e o bloqueio, para quem não pagar,
-                      é 15 dias depois ({formatBillingDate(billingCycle.blockDate)}).
+                      é 15 dias depois ({formatBillingDate(billingCycle.blockDate)}). Quem pagar adiantado você já pode
+                      marcar como pago aqui embaixo: assim ele não recebe aviso de cobrança.
                     </>
                   )}{" "}
                   Aluno bloqueado manualmente continua bloqueado mesmo com a mensalidade paga, até você desbloquear.
@@ -5481,11 +5584,11 @@ export default function Home() {
                 <div className="list" style={{ marginTop: 14 }}>
                   {filteredStudents.map((student) => (
                     <div className="row" key={student.id}>
-                      <div><h3>{student.name}</h3><p className="muted">{formatBRL(studentFee(student))} · {isStudentPaused(student) ? "pausado — sem mensalidade" : billingActive ? `vencimento dia ${billingSettings.dueDay}` : `mensalidade começa em ${billingStartLabel(billingSettings)}`} · {student.email}{student.manualBlock ? " · bloqueado manualmente" : ""}</p></div>
+                      <div><h3>{student.name}</h3><p className="muted">{formatBRL(studentFee(student))} · {isStudentPaused(student) ? "pausado — sem mensalidade" : billingActive ? `vencimento dia ${billingSettings.dueDay}` : `mensalidade começa em ${billingStartLabel(billingSettings)}`} · {student.email}{student.manualBlock ? " · bloqueado manualmente" : ""}{paidReportedByStudent[student.id] && !student.paymentPaid ? " · informou que pagou — aguardando sua conferência" : ""}</p></div>
                       <div className="actions">
                         <span className={`pill ${student.manualBlock ? "bloqueado" : billingActive ? student.paymentStatus : "pendente"}`}>{paymentPillLabel(student, billingSettings, billingActive)}</span>
                         <button className="btn small" disabled={busy || !billingActive || isBillingExemptForMonth(student, billingCycle.referenceMonth)} onClick={() => createPix(student)}>Gerar Pix</button>
-                        <button className="btn small primary" disabled={busy || !billingActive || isBillingExemptForMonth(student, billingCycle.referenceMonth) || student.paymentPaid || student.paymentStatus === "pago"} onClick={() => markPaymentPaid(student)}>
+                        <button className="btn small primary" disabled={busy || isBillingExemptForMonth(student, billingCycle.referenceMonth) || student.paymentPaid || student.paymentStatus === "pago"} onClick={() => markPaymentPaid(student)}>
                           {student.paymentPaid || student.paymentStatus === "pago" ? "Mensalidade paga" : "Marcar como paga"}
                         </button>
                         <button className={`btn small ${student.manualBlock ? "blue" : "danger"}`} disabled={busy} onClick={() => toggleManualBlock(student)}>{student.manualBlock ? "Desbloquear" : "Bloquear"}</button>
@@ -6025,7 +6128,7 @@ export default function Home() {
                         ? `Sua mensalidade começa em ${billingStartLabel(billingSettings)}, com vencimento dia ${billingSettings.dueDay}. Até lá, nada a pagar: seus treinos seguem liberados e o Pix do mês aparece aqui quando a cobrança começar.`
                         : role === "blocked"
                           ? `Sua mensalidade venceu em ${formatBillingDayMonth(billingSchedule.due)} e o acesso foi bloqueado em ${formatBillingDayMonth(billingSchedule.block)}. Gere o Pix do mês, pague e toque em “Já paguei, avisar o treinador”: ele confere na conta e libera seus treinos, evolução e ranking.`
-                          : `Sua mensalidade vence dia ${billingSettings.dueDay} (${formatBillingDayMonth(billingSchedule.due)} neste ciclo). Avisamos no WhatsApp em ${formatBillingDayMonth(billingSchedule.reminder)}, ${formatBillingDayMonth(billingSchedule.due)}, ${formatBillingDayMonth(billingSchedule.overdue3)}, ${formatBillingDayMonth(billingSchedule.overdue7)} e ${formatBillingDayMonth(billingSchedule.lastWarning)}; o bloqueio acontece em ${formatBillingDayMonth(billingSchedule.block)}.`}
+                          : `Sua mensalidade vence dia ${billingSettings.dueDay} (${formatBillingDayMonth(billingSchedule.due)} neste ciclo). Avisamos no vencimento e aos 10 dias de atraso (${formatBillingDayMonth(billingSchedule.overdue10)}); o bloqueio acontece em ${formatBillingDayMonth(billingSchedule.block)}. Quem já pagou não recebe aviso.`}
                 </p>
                 <p><span className={`pill ${currentStudent.manualBlock ? "bloqueado" : billingActive ? currentStudent.paymentStatus : "pendente"}`}>{paymentPillLabel(currentStudent, billingSettings, billingActive)}</span></p>
                 <div className="actions">

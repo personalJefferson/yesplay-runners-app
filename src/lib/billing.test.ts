@@ -57,6 +57,7 @@ describe("cobrança ativa a partir de janeiro de 2027", () => {
       due: "2027-01-20",
       overdue3: "2027-01-23",
       overdue7: "2027-01-27",
+      overdue10: "2027-01-30",
       lastWarning: "2027-02-03",
       block: "2027-02-04",
     });

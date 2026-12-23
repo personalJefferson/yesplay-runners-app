@@ -20,7 +20,8 @@ export type PushEventKind =
   | "pagamento"
   | "novo-aluno"
   | "aniversario"
-  | "strava-conectado";
+  | "strava-conectado"
+  | "mensalidade-aviso";
 
 export interface PushPayload {
   title: string;
@@ -158,6 +159,26 @@ export function stravaConnectedPushPayload(input: {
     url: "/?view=alertas",
     view: "alertas",
     tag: `strava-conectado-${input.notificationId}`,
+  };
+}
+
+/**
+ * Aviso automático de mensalidade → push para o aluno abrir a aba
+ * Mensalidade. Sem valor na tela bloqueada: o detalhe fica no app.
+ */
+export function billingNoticePushPayload(input: {
+  kind: "vencimento" | "atraso-10";
+  dedupeKey: string;
+}): PushPayload {
+  return {
+    title: "YesPlay Runners",
+    body:
+      input.kind === "vencimento"
+        ? "Sua mensalidade vence hoje. Abra o app para pagar pelo Pix."
+        : "Sua mensalidade está em atraso e o acesso pode ser bloqueado. Abra o app para pagar pelo Pix.",
+    url: "/?view=pagamento",
+    view: "pagamento",
+    tag: input.dedupeKey,
   };
 }
 

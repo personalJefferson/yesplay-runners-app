@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AppActor } from "./apiAuth";
 import {
+  billingNoticePushPayload,
   birthdayPushPayload,
   coachMessagePushPayload,
   feedbackPushPayload,
@@ -40,7 +41,8 @@ export type PushDispatchType =
   | "pagamento"
   | "novo-aluno"
   | "aniversario"
-  | "strava-conectado";
+  | "strava-conectado"
+  | "mensalidade-aviso";
 
 export interface PushDispatchEvent {
   type: PushDispatchType;
@@ -648,6 +650,48 @@ export async function dispatchStravaConnectedPush(
           connectedCount: input.connectedCount,
           notificationId: input.notificationId,
         }),
+      },
+      fetchFn,
+    );
+  } catch {
+    return { status: 200, configured: true, sent: 0, recipients: 0, skipped: "falha-envio" };
+  }
+}
+
+/**
+ * Push do aviso automático de mensalidade: só para o aluno, uma vez
+ * por aviso (a chave é a mesma do registro em billing_notices).
+ * Chamado pela régua diária depois que a mensagem caiu em Mensagens.
+ * Nunca lança: se o push falhar, a mensagem no app continua valendo.
+ */
+export async function dispatchBillingNoticePush(
+  input: {
+    studentProfileId: string;
+    kind: "vencimento" | "atraso-10";
+    dedupeKey: string;
+  },
+  admin: SupabaseClient | null = getSupabaseAdminClient(),
+  fetchFn: typeof fetch = fetch,
+): Promise<PushOutcome> {
+  try {
+    const state = await pushConfigState(admin);
+    if (!state.configured || !admin) {
+      return {
+        status: 200,
+        configured: false,
+        sent: 0,
+        recipients: 0,
+        skipped: state.configured ? "segredo" : state.reason,
+        message: state.configured ? SECRET_MESSAGE : state.message,
+      };
+    }
+    return sendClaimedPush(
+      admin,
+      "mensalidade-aviso",
+      {
+        eventKey: input.dedupeKey,
+        recipientProfileIds: [input.studentProfileId],
+        payload: billingNoticePushPayload({ kind: input.kind, dedupeKey: input.dedupeKey }),
       },
       fetchFn,
     );

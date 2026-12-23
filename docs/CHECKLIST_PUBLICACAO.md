@@ -102,15 +102,42 @@ npm run invite:create -- aluno@email.com
    - simular atraso e bloqueio no dia 25 pela régua.
 7. Só depois trocar para a chave/URL de produção do Asaas.
 
-### E. WhatsApp oficial
+### E. WhatsApp oficial (avisos automáticos de mensalidade)
 
-1. Configurar número comercial da YesPlay no WhatsApp Business/Meta.
-2. Criar e aguardar aprovação dos templates:
-   - `lembrete_mensalidade`
-   - `treino_publicado`
-3. Preencher `WHATSAPP_ACCESS_TOKEN` e `WHATSAPP_PHONE_NUMBER_ID`.
-4. Testar aviso para um número piloto.
-5. Sem API oficial, o app continua abrindo links `wa.me` com mensagem pronta.
+A régua de avisos já funciona pelo app (Mensagens + push): aviso no
+vencimento e outro aos 10 dias de atraso, só para quem não pagou e não
+tocou "Já paguei". Com o WhatsApp oficial conectado, o mesmo aviso sai
+pelo WhatsApp como canal principal, sem duplicar. Para conectar:
+
+1. Criar a conta comercial da YesPlay no Meta Business e um app com o
+   produto WhatsApp; registrar um número comercial (não pode ser o
+   número pessoal em uso no WhatsApp comum).
+2. Criar e aguardar aprovação dos modelos de utilidade em português,
+   com os parâmetros nesta ordem ({{1}} nome, {{2}} valor, {{3}} data):
+   - `yesplay_mensalidade_vencimento`:
+     "Bom dia, {{1}}! Sua mensalidade com a YesPlay Runners ({{2}}) tem
+     vencimento em {{3}}. Não fique sem conseguir acessar seus treinos:
+     entre no app, na aba Mensalidade, efetue o pagamento pelo Pix e
+     clique em Já paguei. Se já pagou, desconsidere esta mensagem."
+   - `yesplay_mensalidade_atraso`:
+     "Olá, {{1}}! Sua mensalidade com a YesPlay Runners ({{2}}) está em
+     atraso. Seu acesso ao app vai ser bloqueado em {{3}}. Pague pelo
+     Pix na aba Mensalidade do app e clique em Já paguei para continuar
+     acessando e olhando sua planilha de treinos. Se já pagou,
+     desconsidere esta mensagem."
+3. Cadastrar a forma de pagamento da conta do WhatsApp na Meta
+   (modelo de utilidade no Brasil: referência de R$ 0,035 por
+   mensagem entregue em 2026-12-23; 50 alunos × 2 avisos ≈ R$ 3,50/mês
+   no máximo, menos conforme pagam antes). Conferir na Meta as formas
+   aceitas sem cartão de crédito antes de prometer.
+4. Guardar `WHATSAPP_ACCESS_TOKEN` (segredo) e
+   `WHATSAPP_PHONE_NUMBER_ID` na Cloudflare, em tempo de execução.
+   Se os modelos aprovados tiverem outro nome, ajustar
+   `WHATSAPP_TEMPLATE_BILLING_DUE` e `WHATSAPP_TEMPLATE_BILLING_OVERDUE`.
+5. Conferir em Pagamentos: "WhatsApp automático: conectado". Testar
+   com um aluno piloto antes do vencimento seguinte.
+6. Sem API oficial, os avisos automáticos saem pelo app e o botão
+   manual continua abrindo links `wa.me` com mensagem pronta.
 
 ### F. Publicar na Vercel
 

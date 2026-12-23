@@ -3,6 +3,7 @@ import { billingCycleState, isBillingActive, loadBillingSettings, monthlyPayment
 import { todayInSaoPaulo } from "@/lib/studentWeek";
 import { isBillingExemptForMonth } from "@/lib/pause";
 import { ensureBirthdayReminders } from "@/lib/birthdayServer";
+import { ensureBillingNotices } from "@/lib/billingNoticesServer";
 import { getSupabaseAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
@@ -12,10 +13,12 @@ export const runtime = "nodejs";
  * em Pagamentos (tabela billing_settings): cobrança ativa a partir da data
  * configurada (padrão 01/01/2027) e vencimento no dia configurado (padrão
  * 10). Antes da data de início, não cobra, não marca atraso e não bloqueia
- * ninguém por mensalidade. Depois: lembrete 5 dias antes do vencimento,
- * avisos 3, 7 e 14 dias depois e bloqueio 15 dias depois (com o padrão,
- * dias 5, 10, 13, 17, 24 e bloqueio dia 25).
- * Agende na Vercel Cron e proteja com CRON_SECRET. O envio de WhatsApp usa /api/whatsapp.
+ * ninguém por mensalidade. Depois: aviso ao aluno no dia do vencimento e
+ * outro aos 10 dias de atraso (pedido de Jefferson em 2026-12-23), e
+ * bloqueio 15 dias depois do vencimento (com o padrão, avisos dias 10 e
+ * 20 e bloqueio dia 25). Quem já pagou, quem tocou "Já paguei" e aguarda
+ * conferência e aluno pausado não recebem aviso.
+ * Agende na Vercel Cron e proteja com CRON_SECRET.
  *
  * Antes da cobrança, a mesma régua diária gera o lembrete de
  * aniversário do dia (alerta + push só para o treinador), inclusive
@@ -92,6 +95,12 @@ export async function GET(request: Request) {
       });
     if (upsertError) return NextResponse.json({ message: upsertError.message }, { status: 500 });
   }
+  // Avisos ao aluno (vencimento e 10 dias de atraso), depois de garantir
+  // as linhas do ciclo para a elegibilidade ler quem já pagou/informou.
+  // WhatsApp oficial é o canal principal quando conectado; sem ele, o
+  // aviso sai pelo app (Mensagens + push). Registro em billing_notices
+  // impede duplicar se a régua rodar duas vezes ou em dois lugares.
+  const notices = await ensureBillingNotices(todayISO, { admin: supabase, settings });
   let paymentsResult = await supabase
     .from("payments")
     .select("id, student_id, status, students(profile_id, full_name, phone, manual_block, paused_at, billing_resume_month)")
@@ -138,5 +147,5 @@ export async function GET(request: Request) {
     actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...state });
   }
 
-  return NextResponse.json({ configured: true, active: true, today: todayISO, billing: settings, referenceMonth, actions, birthdays });
+  return NextResponse.json({ configured: true, active: true, today: todayISO, billing: settings, referenceMonth, actions, birthdays, notices });
 }
