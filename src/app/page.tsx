@@ -172,6 +172,17 @@ import {
   PAUSE_SETUP_MESSAGE,
 } from "@/lib/pause";
 import {
+  demoPartners,
+  emptyPartnerForm,
+  isPartnersTableMissing,
+  normalizeWhatsapp,
+  partnerDiscountLabel,
+  partnerWhatsappLink,
+  validatePartnerForm,
+  type Partner,
+  type PartnerForm,
+} from "@/lib/partners";
+import {
   BIRTHDAY_SETUP_MESSAGE,
   birthdayLabel,
   isBirthdayOn,
@@ -180,7 +191,7 @@ import {
 } from "@/lib/birthday";
 
 type Role = "coach" | "student" | "blocked" | "paused" | "visitor" | null;
-type View = "painel" | "alunos" | "gerador" | "treinos" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento";
+type View = "painel" | "alunos" | "gerador" | "treinos" | "pagamentos" | "alertas" | "mensagens" | "semana" | "evolucao" | "ficha" | "provas" | "ranking" | "pagamento" | "consultas";
 
 function paymentPillLabel(student: Student, billing: BillingSettings, active: boolean): string {
   if (student.manualBlock) return paymentLabel.bloqueado;
@@ -778,6 +789,12 @@ export default function Home() {
   const [raceForm, setRaceForm] = useState<RaceFormInput>(emptyRaceForm);
   const [editingRaceId, setEditingRaceId] = useState<string | null>(null);
   const [raceBusy, setRaceBusy] = useState(false);
+  const [partners, setPartners] = useState<Partner[]>(configured ? [] : demoPartners);
+  const [partnersAvailable, setPartnersAvailable] = useState<boolean | null>(configured ? null : true);
+  const [partnerForm, setPartnerForm] = useState<PartnerForm>(emptyPartnerForm);
+  const [editingPartnerId, setEditingPartnerId] = useState<string | null>(null);
+  const [partnerBusy, setPartnerBusy] = useState(false);
+  const [deletePartnerId, setDeletePartnerId] = useState<string | null>(null);
   const [editingWorkoutId, setEditingWorkoutId] = useState<string | null>(null);
   const [workoutFilter, setWorkoutFilter] = useState<PublishedWorkoutFilter>("todos");
   const [workoutEditForm, setWorkoutEditForm] = useState<PublishedWorkoutEditInput>({
@@ -1586,6 +1603,147 @@ export default function Home() {
     }
   }
 
+  async function loadPartners() {
+    if (!configured || role === "visitor") return;
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    const { data, error: loadError } = await supabase
+      .from("partner_consultations")
+      .select("id, name, specialty, whatsapp, discount, sort_order")
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true });
+    if (loadError) {
+      setPartnersAvailable(!isPartnersTableMissing(loadError));
+      if (!isPartnersTableMissing(loadError)) {
+        setError(`Não consegui carregar as parcerias: ${loadError.message}`);
+      }
+      return;
+    }
+    setPartnersAvailable(true);
+    setPartners((data || []).map((row) => ({
+      id: row.id,
+      name: row.name,
+      specialty: row.specialty,
+      whatsapp: row.whatsapp,
+      discount: row.discount || "",
+      sortOrder: row.sort_order ?? 0,
+    })));
+  }
+
+  function editPartner(partner: Partner) {
+    setEditingPartnerId(partner.id);
+    setDeletePartnerId(null);
+    setPartnerForm({
+      name: partner.name,
+      specialty: partner.specialty,
+      whatsapp: partner.whatsapp,
+      discount: partner.discount,
+    });
+    requestAnimationFrame(() => {
+      document.getElementById("formulario-parceria")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  async function savePartner(event: FormEvent) {
+    event.preventDefault();
+    if (partnerBusy || role !== "coach") return;
+    const validationError = validatePartnerForm(partnerForm);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+    setPartnerBusy(true);
+    setError("");
+    try {
+      const clean = {
+        name: partnerForm.name.trim(),
+        specialty: partnerForm.specialty.trim(),
+        whatsapp: normalizeWhatsapp(partnerForm.whatsapp).replace(/^55/, ""),
+        discount: partnerForm.discount.trim(),
+      };
+      if (!configured) {
+        if (editingPartnerId) {
+          setPartners((current) => current.map((item) => item.id === editingPartnerId ? { ...item, ...clean } : item));
+        } else {
+          setPartners((current) => [...current, { id: `parceria-${Date.now()}`, sortOrder: current.length + 1, ...clean }]);
+        }
+      } else {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+        if (!myProfileId) throw new Error("Não identifiquei seu perfil de treinador. Saia e entre de novo.");
+        const payload = {
+          coach_id: myProfileId,
+          name: clean.name,
+          specialty: clean.specialty,
+          whatsapp: clean.whatsapp,
+          discount: clean.discount,
+          sort_order: editingPartnerId
+            ? partners.find((item) => item.id === editingPartnerId)?.sortOrder ?? partners.length + 1
+            : partners.length + 1,
+          updated_at: new Date().toISOString(),
+        };
+        const query = editingPartnerId
+          ? supabase.from("partner_consultations").update(payload).eq("id", editingPartnerId)
+          : supabase.from("partner_consultations").insert(payload);
+        const { data, error: saveError } = await query
+          .select("id, name, specialty, whatsapp, discount, sort_order")
+          .single();
+        if (saveError || !data) {
+          if (isPartnersTableMissing(saveError)) {
+            setPartnersAvailable(false);
+            throw new Error("Consultas ainda não ativadas. Execute o SQL yesplay-consultas-parcerias.sql no Supabase.");
+          }
+          throw new Error(`Não consegui salvar a parceria: ${saveError?.message || "erro desconhecido"}`);
+        }
+        setPartnersAvailable(true);
+        const saved: Partner = {
+          id: data.id, name: data.name, specialty: data.specialty,
+          whatsapp: data.whatsapp, discount: data.discount || "", sortOrder: data.sort_order ?? 0,
+        };
+        setPartners((current) => [...current.filter((item) => item.id !== saved.id), saved]
+          .sort((a, b) => a.sortOrder - b.sortOrder));
+      }
+      setPartnerForm(emptyPartnerForm);
+      setEditingPartnerId(null);
+      setNotice(`Parceria de ${clean.name} salva. Os alunos já veem na aba Consultas.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui salvar a parceria.");
+    } finally {
+      setPartnerBusy(false);
+    }
+  }
+
+  async function deletePartner(partner: Partner) {
+    if (partnerBusy || role !== "coach") return;
+    setPartnerBusy(true);
+    setError("");
+    try {
+      if (configured) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+        const { error: deleteError } = await supabase.from("partner_consultations").delete().eq("id", partner.id);
+        if (deleteError) {
+          if (isPartnersTableMissing(deleteError)) {
+            setPartnersAvailable(false);
+            throw new Error("Consultas ainda não ativadas. Execute o SQL yesplay-consultas-parcerias.sql no Supabase.");
+          }
+          throw new Error(`Não consegui remover a parceria: ${deleteError.message}`);
+        }
+      }
+      setPartners((current) => current.filter((item) => item.id !== partner.id));
+      if (editingPartnerId === partner.id) {
+        setEditingPartnerId(null);
+        setPartnerForm(emptyPartnerForm);
+      }
+      setDeletePartnerId(null);
+      setNotice(`Parceria de ${partner.name} removida da aba Consultas.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não consegui remover a parceria.");
+    } finally {
+      setPartnerBusy(false);
+    }
+  }
+
   async function loadRaces() {
     if (!configured) return;
     const supabase = getSupabaseBrowserClient();
@@ -2052,6 +2210,9 @@ export default function Home() {
   useEffect(() => {
     if (configured && role && role !== "visitor" && (view === "provas" || view === "gerador" || view === "alunos")) {
       void loadRaces();
+    }
+    if (configured && (role === "coach" || role === "student") && view === "consultas") {
+      void loadPartners();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configured, role, view]);
@@ -4106,7 +4267,7 @@ export default function Home() {
         { id: "gerador", label: "Criação de treinos" }, { id: "treinos", label: "Treinos do aluno" },
         { id: "pagamentos", label: "Pagamentos" },
         { id: "mensagens", label: coachUnreadMessages ? `Mensagens (${coachUnreadMessages})` : "Mensagens" },
-        { id: "alertas", label: `Alertas (${alerts.length})${alerts.some((alert) => alert.isNew) ? " • novo aluno" : ""}` }, { id: "ranking", label: "Ranking" },
+        { id: "alertas", label: `Alertas (${alerts.length})${alerts.some((alert) => alert.isNew) ? " • novo aluno" : ""}` }, { id: "ranking", label: "Ranking" }, { id: "consultas", label: "Consultas" },
       ]
     : role === "visitor"
       ? visitorBlocked
@@ -4114,7 +4275,7 @@ export default function Home() {
         : [
             { id: "painel", label: "Painel (demo)" }, { id: "alunos", label: "Alunos (demo)" },
             { id: "treinos", label: "Treinos (demo)" },
-            { id: "alertas", label: "Alertas (demo)" }, { id: "ranking", label: "Ranking (demo)" },
+            { id: "alertas", label: "Alertas (demo)" }, { id: "ranking", label: "Ranking (demo)" }, { id: "consultas", label: "Consultas (demo)" },
           ]
       : role === "paused"
         ? [
@@ -4130,7 +4291,7 @@ export default function Home() {
           { id: "mensagens", label: studentUnreadMessages ? `Mensagens (${studentUnreadMessages})` : "Mensagens" },
           { id: "provas", label: "Minhas provas" },
           { id: "ficha", label: "Minha ficha de saúde" },
-              { id: "ranking", label: "Ranking" }, { id: "pagamento", label: "Mensalidade" },
+              { id: "ranking", label: "Ranking" }, { id: "consultas", label: "Consultas" }, { id: "pagamento", label: "Mensalidade" },
             ]
           : [
             { id: "pagamento", label: "Pagamento" },
@@ -4269,6 +4430,7 @@ export default function Home() {
                 setStudents([]); setWorkouts([]); setAlerts([]); setDraft(null);
                 setMessages([]); setMessagesAvailable(null); setMyProfileId("");
                 setRaces([]); setRacesAvailable(null); setRaceForm(emptyRaceForm); setEditingRaceId(null);
+                setPartners([]); setPartnersAvailable(null); setPartnerForm(emptyPartnerForm); setEditingPartnerId(null); setDeletePartnerId(null);
                 setOpenConversationId(""); setMessageDraft("");
                 setSelectedStudentId(""); setCurrentStudentId("");
               }
@@ -4542,7 +4704,7 @@ export default function Home() {
                   </div>
                 </section>
               )}
-              {view === "ranking" && (
+          {view === "ranking" && (
                 <section className="card" aria-labelledby="titulo-ranking-demo">
                   <h2 id="titulo-ranking-demo">Ranking YesPlay Runners (demonstração)</h2>
                   <p className="muted">Todos juntos, por treinos feitos. Só treino marcado como feito conta; adaptado não conta. Sequência desempata.</p>
@@ -6091,6 +6253,110 @@ export default function Home() {
                 <HealthFields form={healthForm} onChange={setHealthForm} />
                 <button className="btn primary" disabled={busy}>{busy ? "Salvando..." : "Salvar minha ficha"}</button>
               </form>
+            </section>
+          )}
+
+          {view === "consultas" && (role === "coach" || role === "student" || role === "visitor") && (
+            <section className="grid" aria-labelledby="titulo-consultas">
+              <article className="card">
+                <h2 id="titulo-consultas">Consultas com desconto</h2>
+                <p className="muted">
+                  Parcerias da YesPlay Runners para cuidar do corpo além do treino.
+                  Toque em <strong>Marcar pelo WhatsApp</strong> e fale direto com a
+                  profissional — o desconto é para alunos YesPlay e o valor ela
+                  define na marcação.
+                </p>
+                {role === "visitor" ? (
+                  <p className="notice" role="status">
+                    <strong>Demonstração:</strong> cartões fictícios, sem telefone real.
+                  </p>
+                ) : partnersAvailable === false ? (
+                  <p className="notice" role="status">
+                    <strong>Consultas ainda não ativadas.</strong>{" "}
+                    {role === "coach"
+                      ? "Execute o SQL yesplay-consultas-parcerias.sql no Supabase para ligar as parcerias."
+                      : "O treinador está ligando esse recurso; tente de novo em instantes."}
+                    {" "}<button type="button" className="btn small" onClick={() => void loadPartners()}>Tentar de novo</button>
+                  </p>
+                ) : null}
+                <div className="grid two" style={{ marginTop: 14 }}>
+                  {(role === "visitor" ? demoPartners : partners).map((partner) => {
+                    const link = role === "visitor" ? "" : partnerWhatsappLink(partner);
+                    return (
+                      <article className="card" key={partner.id}>
+                        <p className="workout-day">{partner.specialty}</p>
+                        <h3>{partner.name}</h3>
+                        <p><span className="pill pago">{partnerDiscountLabel(partner)}</span></p>
+                        {link ? (
+                          <a className="btn primary" href={link} target="_blank" rel="noreferrer">
+                            Marcar pelo WhatsApp
+                          </a>
+                        ) : (
+                          <button type="button" className="btn" disabled>Marcar pelo WhatsApp</button>
+                        )}
+                        {role === "coach" && (
+                          <div className="actions" style={{ marginTop: 10 }}>
+                            <button type="button" className="btn small blue" disabled={partnerBusy} onClick={() => editPartner(partner)}>
+                              Editar parceria
+                            </button>
+                            {deletePartnerId === partner.id ? (
+                              <>
+                                <button type="button" className="btn small danger" disabled={partnerBusy} onClick={() => void deletePartner(partner)}>
+                                  Confirmar, remover
+                                </button>
+                                <button type="button" className="btn small" disabled={partnerBusy} onClick={() => setDeletePartnerId(null)}>
+                                  Cancelar
+                                </button>
+                              </>
+                            ) : (
+                              <button type="button" className="btn small" disabled={partnerBusy} onClick={() => setDeletePartnerId(partner.id)}>
+                                Remover
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+                {role !== "visitor" && partnersAvailable && !partners.length && (
+                  <p className="muted" style={{ marginTop: 12 }}>Nenhuma parceria cadastrada ainda.</p>
+                )}
+              </article>
+              {role === "coach" && (
+                <article className="card">
+                  <h2>{editingPartnerId ? "Editar parceria" : "Adicionar parceria"}</h2>
+                  <p className="muted">
+                    Nome, especialidade e WhatsApp de marcação aparecem para os alunos.
+                    O desconto é opcional: quem define o valor é a própria profissional
+                    na marcação; preencha só se um dia combinarem um valor fixo.
+                  </p>
+                  <form className="form" id="formulario-parceria" onSubmit={(event) => void savePartner(event)}>
+                    <label>Nome da profissional
+                      <input required value={partnerForm.name} onChange={(event) => setPartnerForm({ ...partnerForm, name: event.target.value })} />
+                    </label>
+                    <label>Especialidade
+                      <input required value={partnerForm.specialty} onChange={(event) => setPartnerForm({ ...partnerForm, specialty: event.target.value })} placeholder="Ex.: Nutricionista, Fisioterapia" />
+                    </label>
+                    <label>WhatsApp de marcação (com DDD)
+                      <input required value={partnerForm.whatsapp} onChange={(event) => setPartnerForm({ ...partnerForm, whatsapp: event.target.value })} placeholder="Ex.: 51 98111-1801" autoComplete="tel" />
+                    </label>
+                    <label>Desconto combinado (opcional)
+                      <input value={partnerForm.discount} onChange={(event) => setPartnerForm({ ...partnerForm, discount: event.target.value })} placeholder="Ex.: 15% na consulta — deixe vazio se a profissional define" />
+                    </label>
+                    <div className="actions">
+                      <button className="btn primary" disabled={partnerBusy}>
+                        {partnerBusy ? "Salvando..." : editingPartnerId ? "Salvar parceria" : "Adicionar parceria"}
+                      </button>
+                      {editingPartnerId && (
+                        <button type="button" className="btn" disabled={partnerBusy} onClick={() => { setEditingPartnerId(null); setPartnerForm(emptyPartnerForm); }}>
+                          Cancelar edição
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                </article>
+              )}
             </section>
           )}
 
