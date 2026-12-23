@@ -4083,7 +4083,7 @@ export default function Home() {
           <Image src="/logo-yesplay.svg" alt="Logo YesPlay Runners" width={64} height={64} priority />
           <div>
             <h1>YesPlay Runners</h1>
-            <p>Treinos, evolução e mensalidade em um só lugar.</p>
+            <p>Corra pelo que te faz bem</p>
           </div>
         </div>
         <span className="demo-badge">{configured ? "Ambiente configurado" : "Demonstração local"}</span>
