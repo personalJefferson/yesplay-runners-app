@@ -241,27 +241,21 @@ function StravaDataBlock({ workout }: { workout: Workout }) {
   if (!workout.strava) return null;
   const splitRows = stravaSplitRows(workout.strava.splits);
   return (
-    <div style={{ margin: "8px 0", padding: "8px 10px", border: "1px solid var(--border)", borderRadius: 10 }}>
+    <div className="strava-data">
       <p style={{ margin: "2px 0" }}><strong>🏃 Dados do Strava</strong></p>
       {stravaDataLines(workout.distanceKm, workout.strava).map((line) => (
         <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
       ))}
       {!!splitRows.length && (
-        <div style={{ marginTop: 8 }}>
+        <div className="strava-splits">
           <p style={{ margin: "2px 0 6px" }}><strong>Parciais por km</strong></p>
           {splitRows.map((row, index) => (
-            <div key={index} style={{
-              display: "grid", gridTemplateColumns: "30px 1fr auto", alignItems: "center",
-              gap: 8, margin: "3px 0", fontSize: 13,
-            }}>
-              <span className="muted" style={{ textAlign: "right" }}>{row.label}</span>
-              <span style={{ display: "block", height: 10 }}>
-                <span style={{
-                  display: "block", height: "100%", width: `${row.widthPercent}%`,
-                  minWidth: 14, borderRadius: 999, background: "#fc4c02",
-                }} />
+            <div key={index} className="strava-split">
+              <span className="muted strava-split-label">{row.label}</span>
+              <span className="strava-split-bar">
+                <span style={{ width: `${row.widthPercent}%` }} />
               </span>
-              <span style={{ whiteSpace: "nowrap" }}>
+              <span className="strava-split-pace">
                 {row.paceLabel}
                 {row.avgHeartRate ? <span className="muted"> · {row.avgHeartRate} bpm</span> : null}
               </span>
@@ -5217,6 +5211,12 @@ export default function Home() {
                     { id: "todos", label: `Todos (${own.length})` },
                     { id: "feitos", label: `Só feitos (${count("feito")})` },
                     { id: "adaptados", label: `Adaptados (${count("adaptado")})` },
+                    // Atalho para o treinador achar no celular os treinos
+                    // sincronizados (Dados do Strava + parciais) sem rolar
+                    // a planilha inteira de janeiro/dezembro.
+                    ...(own.some((workout) => workout.strava)
+                      ? [{ id: "strava" as PublishedWorkoutFilter, label: `🏃 Strava (${own.filter((workout) => workout.strava).length})` }]
+                      : []),
                     { id: "nao-feitos", label: `Não feitos (${filterPublishedWorkouts(own, "nao-feitos").length})` },
                   ];
                   return (
@@ -5303,7 +5303,9 @@ export default function Home() {
                     ? "Nenhum treino feito ainda"
                     : workoutFilter === "adaptados"
                       ? "Nenhum treino adaptado ainda"
-                      : "Nenhum treino não feito ou sem registro";
+                      : workoutFilter === "strava"
+                        ? "Nenhum treino sincronizado do Strava ainda"
+                        : "Nenhum treino não feito ou sem registro";
                   return (
                     <article className="card">
                       <h3>{emptyLabel}</h3>
@@ -5322,7 +5324,7 @@ export default function Home() {
                     <h3>{group.title}</h3>
                     <p className="muted">
                       {group.workouts.length} treino{group.workouts.length === 1 ? "" : "s"}{" "}
-                      {workoutFilter === "feitos" ? "feito" : workoutFilter === "adaptados" ? "adaptado" : workoutFilter === "nao-feitos" ? "não feito" : "publicado"}
+                      {workoutFilter === "feitos" ? "feito" : workoutFilter === "adaptados" ? "adaptado" : workoutFilter === "nao-feitos" ? "não feito" : workoutFilter === "strava" ? "do Strava" : "publicado"}
                       {group.workouts.length === 1 ? "" : "s"}
                       {group.startsOn ? ` · início em ${formatWorkoutDate(group.startsOn)}` : ""}
                     </p>

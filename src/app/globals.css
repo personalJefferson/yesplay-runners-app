@@ -77,9 +77,11 @@ a { color: var(--blue); }
 .nav button[aria-current="page"] { background: var(--yellow); color: #111; }
 
 .grid { display: grid; gap: 16px; }
+.grid > *, .list > * { min-width: 0; }
 .grid.cards { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
 .grid.two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .card {
+  min-width: 0;
   background: linear-gradient(180deg, rgba(17,28,45,.96), rgba(13,20,32,.96));
   border: 1px solid var(--border); border-radius: 22px; padding: 20px;
   box-shadow: 0 14px 36px rgba(0,0,0,.22);
@@ -109,8 +111,31 @@ a { color: var(--blue); }
   display: flex; justify-content: space-between; align-items: flex-start; gap: 14px;
   padding: 14px; border: 1px solid var(--border); border-radius: 16px; background: rgba(255,255,255,.025);
 }
-.row h3, .row h4 { margin: 0 0 5px; }
-.row p { margin: 0; }
+.row > * { min-width: 0; }
+.row h3, .row h4 { margin: 0 0 5px; overflow-wrap: anywhere; }
+.row p { margin: 0; overflow-wrap: anywhere; }
+/* Dados do Strava + parciais por km: mesmo bloco no computador e no
+   celular do treinador (Treinos do aluno) e do aluno (Minha semana).
+   A coluna da barrinha é minmax(0, 1fr) para nunca empurrar o pace
+   para fora da tela, mesmo com 42 parciais ou descrição sem espaços
+   (planilha importada de PDF) no mesmo cartão. */
+.strava-data {
+  margin: 8px 0; padding: 8px 10px; min-width: 0;
+  border: 1px solid var(--border); border-radius: 10px;
+}
+.strava-data p { overflow-wrap: anywhere; }
+.strava-splits { margin-top: 8px; }
+.strava-split {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center; gap: 8px; margin: 3px 0; font-size: 13px;
+}
+.strava-split-label { text-align: right; }
+.strava-split-bar { display: block; height: 10px; min-width: 0; }
+.strava-split-bar > span {
+  display: block; height: 100%; min-width: 14px;
+  border-radius: 999px; background: #fc4c02;
+}
+.strava-split-pace { white-space: nowrap; }
 .workout-day { color: var(--yellow); font-weight: 900; text-transform: uppercase; letter-spacing: .06em; font-size: .8rem; }
 .progress { height: 10px; background: #1b2a40; border-radius: 999px; overflow: hidden; margin-top: 9px; }
 .progress > span { display: block; height: 100%; background: linear-gradient(90deg, var(--blue), var(--yellow)); border-radius: inherit; }
@@ -146,6 +171,8 @@ a { color: var(--blue); }
   .topbar { align-items: flex-start; }
   .brand img { width: 52px; height: 52px; }
   .demo-badge { font-size: .72rem; }
-  .row { flex-direction: column; }
+  .row { flex-direction: column; align-items: stretch; }
   .row .actions { margin-top: 4px; }
+  .card { padding: 16px; }
+  .strava-split { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 6px; font-size: 12.5px; }
 }

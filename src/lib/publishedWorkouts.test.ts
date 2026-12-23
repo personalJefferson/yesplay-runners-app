@@ -242,3 +242,48 @@ describe("filtro Só treinos feitos (Treinos do aluno)", () => {
     expect(groupPublishedWorkouts(semFeitos, "aluno-1", "feitos")).toEqual([]);
   });
 });
+
+describe("treinos do Strava no celular do treinador", () => {
+  const stravaData = {
+    distanceKm: 8.5,
+    movingTimeSeconds: 3060,
+    avgPaceSeconds: 360,
+    avgHeartRate: 150,
+    splits: Array.from({ length: 42 }, (_, index) => ({
+      km: index + 1,
+      distanceKm: 1,
+      paceSeconds: 360 - index,
+      movingTimeSeconds: 360 - index,
+      avgHeartRate: 140 + index,
+    })),
+  };
+  const list = [
+    workout({ id: "jan-pendente", cycleId: "ciclo-jan", cycleStartsOn: "2027-01-04", scheduledOn: "2027-01-05" }),
+    workout({ id: "dez-strava", cycleId: "ciclo-dez", cycleStartsOn: "2026-12-07", status: "feito", scheduledOn: "2026-12-22", strava: stravaData }),
+    workout({ id: "dez-manual", cycleId: "ciclo-dez", cycleStartsOn: "2026-12-07", status: "feito", scheduledOn: "2026-12-23" }),
+  ];
+
+  it("filtro Strava mostra só o sincronizado, sem rolar a planilha de janeiro", () => {
+    expect(filterPublishedWorkouts(list, "strava").map((item) => item.id)).toEqual(["dez-strava"]);
+    const groups = groupPublishedWorkouts(list, "aluno-1", "strava");
+    expect(groups).toHaveLength(1);
+    expect(groups[0].workouts[0].strava?.splits).toHaveLength(42);
+  });
+
+  it("bloco Dados do Strava não estoura a largura do celular", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+    const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+    // Barrinha em coluna que pode encolher: pace nunca sai da tela.
+    expect(css).toContain("grid-template-columns: 30px minmax(0, 1fr) auto");
+    expect(css).toContain(".grid > *, .list > * { min-width: 0; }");
+    expect(css).toContain(".row > * { min-width: 0; }");
+    // Descrição importada sem espaços quebra em vez de empurrar o cartão.
+    expect(css).toContain(".row p { margin: 0; overflow-wrap: anywhere; }");
+    // No celular a linha estica na largura toda, sem rolagem lateral.
+    expect(css).toContain(".row { flex-direction: column; align-items: stretch; }");
+    expect(page).toContain('className="strava-data"');
+    expect(page).toContain('className="strava-split"');
+    expect(page).not.toContain('gridTemplateColumns: "30px 1fr auto"');
+  });
+});
