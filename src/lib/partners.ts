@@ -25,14 +25,14 @@ export const emptyPartnerForm: PartnerForm = {
   discount: "",
 };
 
-// As quatro parcerias que Jefferson passou. O desconto de cada uma ele
-// ainda não informou: fica vazio para ele preencher na edição, sem
-// percentual inventado.
+// As quatro parcerias que Jefferson passou (nome certo da fisio:
+// Cristine Rodrigues, confirmado por ele em 2026-12-23). O desconto
+// quem define é a própria profissional na marcação.
 export const seedPartners: Omit<Partner, "id">[] = [
   { name: "Natalia Cruz", specialty: "Nutricionista", whatsapp: "51981111801", discount: "", sortOrder: 1 },
   { name: "Jaine Rodrigues", specialty: "Quiropraxia", whatsapp: "51933002628", discount: "", sortOrder: 2 },
   { name: "Suellen Porto", specialty: "Massagista", whatsapp: "51995384413", discount: "", sortOrder: 3 },
-  { name: "Cristiane Rodrigues", specialty: "Fisioterapia", whatsapp: "51995372743", discount: "", sortOrder: 4 },
+  { name: "Cristine Rodrigues", specialty: "Fisioterapia", whatsapp: "51995372743", discount: "", sortOrder: 4 },
 ];
 
 // Professor visitante nunca vê telefone real: cartões fictícios.
@@ -90,4 +90,19 @@ export function isPartnersTableMissing(error: { code?: string; message?: string 
   const message = (error.message || "").toLowerCase();
   return error.code === "42P01" || error.code === "PGRST205"
     || (message.includes("partner_consultations") && (message.includes("does not exist") || message.includes("could not find") || message.includes("schema cache")));
+}
+
+/** Troca o cartão salvo na lista, mantendo a ordem — edição de nome
+ *  aparece na hora para treinador e aluno. */
+export function mergeSavedPartner(partners: Partner[], saved: Partner): Partner[] {
+  return [...partners.filter((item) => item.id !== saved.id), saved]
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+}
+
+/** Update que não atinge nenhuma linha (RLS/dono diferente) volta
+ *  PGRST116 no .single(): isso é "não salvou", nunca sucesso. */
+export function isPartnerSaveNoRows(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const message = (error.message || "").toLowerCase();
+  return error.code === "PGRST116" || message.includes("0 rows") || message.includes("no rows");
 }

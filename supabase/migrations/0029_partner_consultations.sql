@@ -80,7 +80,7 @@ cross join (values
   ('Natalia Cruz', 'Nutricionista', '51981111801', 1),
   ('Jaine Rodrigues', 'Quiropraxia', '51933002628', 2),
   ('Suellen Porto', 'Massagista', '51995384413', 3),
-  ('Cristiane Rodrigues', 'Fisioterapia', '51995372743', 4)
+  ('Cristine Rodrigues', 'Fisioterapia', '51995372743', 4)
 ) as seed(name, specialty, whatsapp, sort_order)
 where coach.role = 'coach'
 on conflict (coach_id, whatsapp) do nothing;

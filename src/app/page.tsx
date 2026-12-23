@@ -174,7 +174,9 @@ import {
 import {
   demoPartners,
   emptyPartnerForm,
+  isPartnerSaveNoRows,
   isPartnersTableMissing,
+  mergeSavedPartner,
   normalizeWhatsapp,
   partnerDiscountLabel,
   partnerWhatsappLink,
@@ -795,6 +797,11 @@ export default function Home() {
   const [editingPartnerId, setEditingPartnerId] = useState<string | null>(null);
   const [partnerBusy, setPartnerBusy] = useState(false);
   const [deletePartnerId, setDeletePartnerId] = useState<string | null>(null);
+  // Erro/sucesso da parceria dentro da própria aba Consultas: o aviso
+  // geral fica no topo da página e, no celular, o treinador salvando
+  // no formulário lá embaixo não via que não tinha salvado.
+  const [partnerNotice, setPartnerNotice] = useState("");
+  const [partnerError, setPartnerError] = useState("");
   const [editingWorkoutId, setEditingWorkoutId] = useState<string | null>(null);
   const [workoutFilter, setWorkoutFilter] = useState<PublishedWorkoutFilter>("todos");
   const [workoutEditForm, setWorkoutEditForm] = useState<PublishedWorkoutEditInput>({
@@ -1603,10 +1610,10 @@ export default function Home() {
     }
   }
 
-  async function loadPartners() {
-    if (!configured || role === "visitor") return;
+  async function loadPartners(): Promise<Partner[] | null> {
+    if (!configured || role === "visitor") return null;
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
+    if (!supabase) return null;
     const { data, error: loadError } = await supabase
       .from("partner_consultations")
       .select("id, name, specialty, whatsapp, discount, sort_order")
@@ -1615,22 +1622,26 @@ export default function Home() {
     if (loadError) {
       setPartnersAvailable(!isPartnersTableMissing(loadError));
       if (!isPartnersTableMissing(loadError)) {
-        setError(`Não consegui carregar as parcerias: ${loadError.message}`);
+        setPartnerError(`Não consegui carregar as parcerias: ${loadError.message}`);
       }
-      return;
+      return null;
     }
     setPartnersAvailable(true);
-    setPartners((data || []).map((row) => ({
+    const loaded = (data || []).map((row) => ({
       id: row.id,
       name: row.name,
       specialty: row.specialty,
       whatsapp: row.whatsapp,
       discount: row.discount || "",
       sortOrder: row.sort_order ?? 0,
-    })));
+    }));
+    setPartners(loaded);
+    return loaded;
   }
 
   function editPartner(partner: Partner) {
+    setPartnerNotice("");
+    setPartnerError("");
     setEditingPartnerId(partner.id);
     setDeletePartnerId(null);
     setPartnerForm({
@@ -1649,11 +1660,12 @@ export default function Home() {
     if (partnerBusy || role !== "coach") return;
     const validationError = validatePartnerForm(partnerForm);
     if (validationError) {
-      setError(validationError);
+      setPartnerError(validationError);
       return;
     }
     setPartnerBusy(true);
-    setError("");
+    setPartnerError("");
+    setPartnerNotice("");
     try {
       const clean = {
         name: partnerForm.name.trim(),
@@ -1683,7 +1695,7 @@ export default function Home() {
           updated_at: new Date().toISOString(),
         };
         const query = editingPartnerId
-          ? supabase.from("partner_consultations").update(payload).eq("id", editingPartnerId)
+          ? supabase.from("partner_consultations").update(payload).eq("id", editingPartnerId).eq("coach_id", myProfileId)
           : supabase.from("partner_consultations").insert(payload);
         const { data, error: saveError } = await query
           .select("id, name, specialty, whatsapp, discount, sort_order")
@@ -1693,6 +1705,9 @@ export default function Home() {
             setPartnersAvailable(false);
             throw new Error("Consultas ainda não ativadas. Execute o SQL yesplay-consultas-parcerias.sql no Supabase.");
           }
+          if (isPartnerSaveNoRows(saveError)) {
+            throw new Error("Não salvou: essa parceria não foi encontrada no seu cadastro. Recarregue o app e tente de novo — nada foi alterado.");
+          }
           throw new Error(`Não consegui salvar a parceria: ${saveError?.message || "erro desconhecido"}`);
         }
         setPartnersAvailable(true);
@@ -1700,14 +1715,25 @@ export default function Home() {
           id: data.id, name: data.name, specialty: data.specialty,
           whatsapp: data.whatsapp, discount: data.discount || "", sortOrder: data.sort_order ?? 0,
         };
-        setPartners((current) => [...current.filter((item) => item.id !== saved.id), saved]
-          .sort((a, b) => a.sortOrder - b.sortOrder));
+        setPartners((current) => mergeSavedPartner(current, saved));
+        // Confere relendo do banco: só anuncia sucesso se o nome novo
+        // estiver gravado de verdade (aluno lê da mesma tabela).
+        const refreshed = await loadPartners();
+        const confirmed = refreshed?.find((item) => item.id === saved.id);
+        if (refreshed && (!confirmed || confirmed.name !== clean.name)) {
+          throw new Error("Não salvou no banco: o nome antigo continua lá. Tente salvar de novo; se repetir, me avise.");
+        }
       }
       setPartnerForm(emptyPartnerForm);
       setEditingPartnerId(null);
+      setPartnerNotice(`Parceria de ${clean.name} salva. Os alunos já veem na aba Consultas.`);
       setNotice(`Parceria de ${clean.name} salva. Os alunos já veem na aba Consultas.`);
+      requestAnimationFrame(() => {
+        document.getElementById("titulo-consultas")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Não consegui salvar a parceria.");
+      // Formulário fica preenchido para tentar de novo sem redigitar.
+      setPartnerError(caught instanceof Error ? caught.message : "Não consegui salvar a parceria.");
     } finally {
       setPartnerBusy(false);
     }
@@ -1716,18 +1742,22 @@ export default function Home() {
   async function deletePartner(partner: Partner) {
     if (partnerBusy || role !== "coach") return;
     setPartnerBusy(true);
-    setError("");
+    setPartnerError("");
+    setPartnerNotice("");
     try {
       if (configured) {
         const supabase = getSupabaseBrowserClient();
         if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
-        const { error: deleteError } = await supabase.from("partner_consultations").delete().eq("id", partner.id);
+        const { data: deleted, error: deleteError } = await supabase.from("partner_consultations").delete().eq("id", partner.id).select("id");
         if (deleteError) {
           if (isPartnersTableMissing(deleteError)) {
             setPartnersAvailable(false);
             throw new Error("Consultas ainda não ativadas. Execute o SQL yesplay-consultas-parcerias.sql no Supabase.");
           }
           throw new Error(`Não consegui remover a parceria: ${deleteError.message}`);
+        }
+        if (!deleted?.length) {
+          throw new Error("Não removeu: essa parceria não foi encontrada no seu cadastro. Recarregue o app e tente de novo.");
         }
       }
       setPartners((current) => current.filter((item) => item.id !== partner.id));
@@ -1736,9 +1766,10 @@ export default function Home() {
         setPartnerForm(emptyPartnerForm);
       }
       setDeletePartnerId(null);
+      setPartnerNotice(`Parceria de ${partner.name} removida da aba Consultas.`);
       setNotice(`Parceria de ${partner.name} removida da aba Consultas.`);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Não consegui remover a parceria.");
+      setPartnerError(caught instanceof Error ? caught.message : "Não consegui remover a parceria.");
     } finally {
       setPartnerBusy(false);
     }
@@ -4430,7 +4461,7 @@ export default function Home() {
                 setStudents([]); setWorkouts([]); setAlerts([]); setDraft(null);
                 setMessages([]); setMessagesAvailable(null); setMyProfileId("");
                 setRaces([]); setRacesAvailable(null); setRaceForm(emptyRaceForm); setEditingRaceId(null);
-                setPartners([]); setPartnersAvailable(null); setPartnerForm(emptyPartnerForm); setEditingPartnerId(null); setDeletePartnerId(null);
+                setPartners([]); setPartnersAvailable(null); setPartnerForm(emptyPartnerForm); setEditingPartnerId(null); setDeletePartnerId(null); setPartnerNotice(""); setPartnerError("");
                 setOpenConversationId(""); setMessageDraft("");
                 setSelectedStudentId(""); setCurrentStudentId("");
               }
@@ -6266,6 +6297,8 @@ export default function Home() {
                   profissional — o desconto é para alunos YesPlay e o valor ela
                   define na marcação.
                 </p>
+                {partnerNotice && <p className="notice success" role="status">{partnerNotice}</p>}
+                {partnerError && <p className="notice error" role="alert">{partnerError}</p>}
                 {role === "visitor" ? (
                   <p className="notice" role="status">
                     <strong>Demonstração:</strong> cartões fictícios, sem telefone real.
