@@ -1,6 +1,7 @@
 export const metadata = {
   title: "Privacidade — YesPlay Runners",
-  description: "Como o app YesPlay Runners usa os dados dos alunos, incluindo a sincronização com o Strava.",
+  description:
+    "Como o app YesPlay Runners usa os dados dos alunos, incluindo a sincronização com o Strava e a integração com o Garmin Connect em preparação.",
 };
 
 export default function PrivacidadePage() {
@@ -37,6 +38,32 @@ export default function PrivacidadePage() {
         do app, ou revogando o acesso nas configurações do Strava. Ao desconectar, o app apaga as
         chaves de acesso e para de importar; os treinos já registrados continuam no histórico dele.
       </p>
+      <h2>Integração com o Garmin Connect (em preparação)</h2>
+      <p>
+        A YesPlay Runners está solicitando acesso ao programa de desenvolvedores do Garmin
+        Connect para, no futuro, oferecer a conexão com relógios Garmin. Essa integração ainda{" "}
+        <strong>não está ativa</strong>: hoje nenhum dado do Garmin é recebido pelo app.
+      </p>
+      <p>
+        Quando estiver disponível, ela só funcionará com o consentimento do aluno, que tocará em{" "}
+        <strong>Conectar Garmin</strong> e autorizará o acesso na tela do Garmin Connect. A partir
+        dessa autorização, o app receberá apenas as atividades novas de corrida — o{" "}
+        <strong>resumo</strong> de cada treino: data e hora, distância, tempo, pace médio,
+        frequência cardíaca média e parciais por quilômetro — para casar com o treino planejado do
+        dia, marcar como feito e mostrar a evolução. O app <strong>não</strong> guardará mapa nem
+        trajeto, não publicará nada no Garmin Connect e não usará dado do Garmin em inteligência
+        artificial nem repassará a terceiros.
+      </p>
+      <p>
+        Quem verá esse resumo é o próprio aluno e o treinador dele, para acompanhar o treino.
+        Nenhum outro aluno verá a atividade de outro; o ranking mostra só a quantidade de treinos
+        feitos. As chaves de acesso ao Garmin ficarão só no servidor do app, nunca no celular.
+      </p>
+      <p>
+        O aluno poderá desconectar quando quiser dentro do app, ou revogando o acesso nas
+        configurações do Garmin Connect. Ao desconectar, o app apaga as chaves de acesso e os
+        resumos vindos do Garmin, e para de receber atividades novas.
+      </p>
       <h2>Quem vê os dados</h2>
       <p>
         Cada aluno vê só os próprios dados. O treinador vê os dados dos alunos dele para montar
@@ -47,7 +74,7 @@ export default function PrivacidadePage() {
       <p>
         Para corrigir ou apagar seus dados, o aluno fala com o treinador Jefferson pelos canais da
         assessoria (WhatsApp ou mensagens dentro do app). Ao excluir um aluno, o cadastro, treinos,
-        feedback, mensagens e a conexão com o Strava são apagados.
+        feedback, mensagens e as conexões com o Strava e com o Garmin Connect são apagados.
       </p>
     </main>
   );
