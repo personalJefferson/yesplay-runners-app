@@ -77,6 +77,7 @@ import { garminDataLines, garminMatchLabel } from "@/lib/garmin";
 import { garminExportResultLabel, type GarminExportResultLine } from "@/lib/garminExport";
 import { avulsaFeedbackLabel, raceOnActivityDate } from "@/lib/avulsaFeedback";
 import { isMismatchedLink, unlinkConfirmationText } from "@/lib/unlinkActivity";
+import { CORRECTABLE_STATUSES, statusCorrectionConfirmation, statusCorrectionLabel, type CorrectableStatus } from "@/lib/workoutStatus";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -824,6 +825,10 @@ export default function Home() {
     source: "strava" | "garmin"; activityId: string; effort: number; pain: string; comment: string;
   } | null>(null);
   const [avulsaBusy, setAvulsaBusy] = useState(false);
+  // Corrigir status direto no cartão do treino (pendente/feito/
+  // adaptado/não feito), mesmo se o aluno colocou errado.
+  const [statusBusyId, setStatusBusyId] = useState("");
+  const [statusNotice, setStatusNotice] = useState("");
   // Avulsas do aluno selecionado, para o treinador ver o feedback.
   const [coachAvulsas, setCoachAvulsas] = useState<{
     id: string; source: "strava" | "garmin"; localDate: string; distanceKm: number;
@@ -1737,6 +1742,57 @@ export default function Home() {
             onClick={() => void unlinkSyncedActivity(source, activity)}>
             Desvincular — foi extra/prova
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Corrigir o status direto no cartão do treino, do jeito simples que
+  // Jefferson pediu: opção Pendente ali no treino, mesmo se o aluno
+  // colocou errado (ex.: prova de domingo marcada no treino de segunda).
+  async function correctWorkoutStatus(workout: Workout, target: CorrectableStatus) {
+    if (!configured || statusBusyId) return;
+    if (!window.confirm(statusCorrectionConfirmation(target, workout.scheduledOn))) return;
+    setStatusBusyId(workout.id);
+    setStatusNotice("");
+    try {
+      const response = await fetch("/api/workouts/status", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ workoutId: workout.id, studentId: workout.studentId, status: target }),
+      });
+      const data = await response.json().catch(() => ({}));
+      setStatusNotice(data.message || (response.ok
+        ? "Status corrigido."
+        : "Não deu para corrigir agora. Tente de novo."));
+      if (response.ok) {
+        await loadStudentsFromSupabase();
+        if (role === "student") { void syncStrava(); void syncGarmin(); }
+      }
+    } catch {
+      setStatusNotice("Não deu para corrigir agora. Confira a internet e tente de novo.");
+    }
+    setStatusBusyId("");
+  }
+
+  function renderStatusCorrection(workout: Workout) {
+    if (!configured || workout.status === "pendente") return null;
+    const busy = statusBusyId === workout.id;
+    return (
+      <div style={{ marginTop: 8 }}>
+        <p className="muted">Colocou errado? Corrige o status aqui:</p>
+        <div className="actions" style={{ marginTop: 6 }}>
+          {CORRECTABLE_STATUSES.filter((status) => status !== workout.status).map((status) => (
+            <button
+              key={status}
+              type="button"
+              className={`btn small${status === "pendente" ? " primary" : ""}`}
+              disabled={busy}
+              onClick={() => void correctWorkoutStatus(workout, status)}
+            >
+              {busy ? "Corrigindo…" : statusCorrectionLabel(status)}
+            </button>
+          ))}
         </div>
       </div>
     );
@@ -5932,6 +5988,7 @@ export default function Home() {
             <section className="grid" aria-labelledby="titulo-treinos-aluno">
               <article className="card">
                 <h2 id="titulo-treinos-aluno">Treinos já gerados do aluno</h2>
+                {statusNotice && <p className="notice success" role="status" style={{ marginBottom: 12 }}>{statusNotice}</p>}
                 <p className="muted">
                   Aqui você olha todos os ciclos já publicados do aluno, semana a semana, e edita
                   qualquer treino: título, data, distância e descrição. Ao salvar, o aluno vê a
@@ -6138,6 +6195,7 @@ export default function Home() {
                                       </p>
                                     )}
                                     {workout.feedback && <p className="muted">Feedback do aluno: {workout.feedback}</p>}
+                                    {renderStatusCorrection(workout)}
                                     <div className="actions" style={{ marginTop: 10 }}>
                                       <button className="btn small blue" onClick={() => startEditPublishedWorkout(workout)}>
                                         Editar este treino
@@ -6428,6 +6486,7 @@ export default function Home() {
             <section className="grid two" aria-labelledby="titulo-semana">
               <article className="card">
                 <h2 id="titulo-semana">Minha semana</h2>
+                {statusNotice && <p className="notice success" role="status" style={{ marginBottom: 12 }}>{statusNotice}</p>}
                 <p className="muted">
                   {currentStudent.name} · {currentStudent.frequency} dias/semana · objetivo: {currentStudent.goal}
                   <br />
@@ -6466,6 +6525,7 @@ export default function Home() {
                             </div>
                           ) : null;
                         })}
+                        {renderStatusCorrection(workout)}
                       </div>
                       <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
                     </div>
