@@ -40,10 +40,10 @@ export default function PrivacidadePage() {
       </p>
       <h2>Sincronização com o Garmin Connect</h2>
       <p>
-        A integração com o Garmin Connect está construída no app e só passa a receber dados
-        quando as chaves da YesPlay Runners estiverem configuradas no servidor e o aluno
-        consentir. Enquanto isso não acontece, o cartão Garmin aparece como{" "}
-        <strong>em preparação</strong> e nenhum dado do Garmin é recebido.
+        A integração com o Garmin Connect funciona nos dois sentidos, sempre com o
+        consentimento do aluno: o treino feito entra no app e, se o aluno autorizar também
+        a permissão de treinos, os treinos planejados da planilha vão para o calendário do
+        Garmin Connect dele, para sincronizar com o relógio.
       </p>
       <p>
         Ela só funciona com o consentimento do aluno, que toca em{" "}
@@ -52,8 +52,14 @@ export default function PrivacidadePage() {
         <strong>resumo</strong> de cada treino: data e hora, distância, tempo, pace médio,
         frequência cardíaca média e parciais por quilômetro — para casar com o treino planejado do
         dia, marcar como feito e mostrar a evolução. O app <strong>não</strong> guarda mapa nem
-        trajeto, não publica nada no Garmin Connect e não usa dado do Garmin em inteligência
-        artificial nem repassa a terceiros.
+        trajeto e não usa dado do Garmin em inteligência artificial nem repassa a terceiros.
+      </p>
+      <p>
+        Na exportação, quando o aluno toca em <strong>Enviar treinos para o Garmin</strong>, o
+        app manda para a conta Garmin dele só os treinos planejados publicados (nome, data,
+        blocos, distância ou tempo de cada passo e pace alvo da zona dele). Reenviar atualiza
+        o mesmo treino sem duplicar, e treino que sai da planilha é removido do Garmin na
+        próxima sincronização. Nenhum dado de saúde ou da ficha do aluno vai nessa exportação.
       </p>
       <p>
         Quem vê esse resumo é o próprio aluno e o treinador dele, para acompanhar o treino.
@@ -62,8 +68,9 @@ export default function PrivacidadePage() {
       </p>
       <p>
         O aluno pode desconectar quando quiser no botão <strong>Desconectar Garmin</strong> dentro do app, ou revogando o acesso nas
-        configurações do Garmin Connect. Ao desconectar, o app apaga as chaves de acesso e os
-        resumos vindos do Garmin, e para de receber atividades novas.
+        configurações do Garmin Connect. Ao desconectar, o app remove do Garmin os treinos
+        futuros já enviados, apaga as chaves de acesso e os resumos vindos do Garmin, e para
+        de receber atividades novas.
       </p>
       <h2>Quem vê os dados</h2>
       <p>

@@ -26,6 +26,16 @@ import {
   type GarminActivitySummary,
   type GarminRawDetail,
 } from "./garmin";
+import {
+  buildGarminExportPayload,
+  isGarminExportSetupMissing,
+  GARMIN_EXPORT_PERMISSION_MESSAGE,
+  GARMIN_EXPORT_SETUP_MESSAGE,
+  GARMIN_WORKOUT_PERMISSION,
+  type ExportZones,
+  type GarminExportPayload,
+  type GarminExportResultLine,
+} from "./garminExport";
 
 /**
  * Sincronização Garmin Connect no servidor (Activity API, Starter).
@@ -298,6 +308,8 @@ export async function disconnectGarmin(
     try {
       const token = await freshAccessToken(admin, config, connection, fetchFn);
       if (token) {
+        // Treinos futuros já enviados saem do Garmin antes de revogar.
+        await removeGarminExports(admin, token, studentId, fetchFn).catch(() => undefined);
         await fetchFn(`${GARMIN_API}/user/registration`, {
           method: "DELETE",
           headers: { Authorization: `Bearer ${token}` },
@@ -308,6 +320,7 @@ export async function disconnectGarmin(
     }
   }
   await admin.from("garmin_activities").delete().eq("student_id", studentId);
+  await admin.from("garmin_workout_exports").delete().eq("student_id", studentId);
   await admin.from("garmin_connections").delete().eq("student_id", studentId);
 }
 
@@ -321,6 +334,7 @@ export async function removeGarminConnectionByUserId(
     .eq("garmin_user_id", garminUserId).maybeSingle();
   if (!connection) return;
   await admin.from("garmin_activities").delete().eq("student_id", connection.student_id);
+  await admin.from("garmin_workout_exports").delete().eq("student_id", connection.student_id);
   await admin.from("garmin_connections").delete().eq("student_id", connection.student_id);
 }
 
@@ -625,6 +639,11 @@ export async function handleGarminPush(
 export interface GarminStatus {
   configured: boolean;
   setupMissing?: boolean;
+  /** Aluno autorizou enviar treinos (WORKOUT_IMPORT) no Garmin. */
+  canExport?: boolean;
+  /** SQL da exportação ainda não executado no Supabase. */
+  exportSetupMissing?: boolean;
+  exportMessage?: string;
   message?: string;
   connected: boolean;
   connectedAt?: string;
@@ -658,8 +677,18 @@ export async function garminStatusForStudent(
     .eq("student_id", studentId)
     .order("local_date", { ascending: false })
     .limit(30);
+  const permissions = normalizeGarminPermissions(connection?.permissions || "");
+  let exportSetupMissing = false;
+  if (connection) {
+    const probe = await admin.from("garmin_workout_exports")
+      .select("id", { count: "exact", head: true }).eq("student_id", studentId);
+    exportSetupMissing = isGarminExportSetupMissing(probe.error);
+  }
   return {
     configured: true,
+    canExport: permissions.includes(GARMIN_WORKOUT_PERMISSION),
+    exportSetupMissing,
+    exportMessage: exportSetupMissing ? GARMIN_EXPORT_SETUP_MESSAGE : undefined,
     connected: Boolean(connection),
     connectedAt: connection?.connected_at,
     lastSyncAt: connection?.last_sync_at,
@@ -670,6 +699,380 @@ export async function garminStatusForStudent(
       avgHeartRate: row.avg_heart_rate != null ? Number(row.avg_heart_rate) : undefined,
       matchKind: row.match_kind, workoutId: row.workout_id || undefined,
     })),
+  };
+}
+
+// ---- Exportação de treinos planejados (Training API v2) ----
+//
+// O aluno toca "Enviar treinos para o Garmin" e os treinos publicados
+// de hoje até 14 dias vão para o calendário do Garmin Connect, de onde
+// sincronizam para o relógio. Vínculo guardado em garmin_workout_exports:
+// reenviar atualiza o mesmo workout (PUT) em vez de duplicar, treino
+// editado pelo treinador reflete no próximo envio e treino excluído ou
+// despublicado sai do Garmin na próxima sincronização. Exige a permissão
+// WORKOUT_IMPORT autorizada pelo aluno; sem ela, a sincronização de
+// atividades segue funcionando e a tela pede reconexão.
+
+const GARMIN_TRAINING = "https://apis.garmin.com";
+export const GARMIN_EXPORT_WINDOW_DAYS = 14;
+
+interface ExportLinkRow {
+  id: string;
+  workout_id: string;
+  garmin_workout_id: string;
+  garmin_schedule_id: string | null;
+  garmin_owner_id: string | null;
+  scheduled_on: string;
+  title: string;
+  content_hash: string;
+}
+
+function exportHash(payload: GarminExportPayload, date: string): string {
+  return createHash("sha256").update(JSON.stringify({ payload, date })).digest("hex");
+}
+
+function numericIdBody(payload: Record<string, unknown>, ids: Record<string, string>): string {
+  const encoded = JSON.stringify(payload);
+  const suffix = Object.entries(ids)
+    .map(([key, value]) => `${JSON.stringify(key)}:${value}`)
+    .join(",");
+  return `${encoded.slice(0, -1)}${Object.keys(payload).length && suffix ? "," : ""}${suffix}}`;
+}
+
+interface TrainingResponse { status: number; body: unknown }
+
+async function trainingRequest(
+  token: string,
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  path: string,
+  body: string | undefined,
+  fetchFn: typeof fetch,
+): Promise<TrainingResponse> {
+  const response = await fetchFn(`${GARMIN_TRAINING}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    ...(body === undefined ? {} : { body }),
+  });
+  const raw = await response.text().catch(() => "");
+  let parsed: unknown = null;
+  if (raw.trim()) {
+    try {
+      // IDs longos da Garmin não cabem num number do JS sem perder dígito.
+      parsed = JSON.parse(raw.replace(/-?\d{16,}/g, (tokenText) => JSON.stringify(tokenText)));
+    } catch {
+      parsed = null;
+    }
+  }
+  return { status: response.status, body: parsed };
+}
+
+function idFrom(body: unknown, key: string): string | null {
+  if (typeof body === "number" || typeof body === "string") {
+    return /^\d+$/.test(String(body)) ? String(body) : null;
+  }
+  if (body && typeof body === "object") {
+    const value = (body as Record<string, unknown>)[key];
+    if (typeof value === "number" || typeof value === "string") {
+      return /^\d+$/.test(String(value)) ? String(value) : null;
+    }
+  }
+  return null;
+}
+
+async function scheduleOnGarmin(
+  token: string,
+  garminWorkoutId: string,
+  date: string,
+  fetchFn: typeof fetch,
+): Promise<{ scheduleId: string | null; status: number }> {
+  const created = await trainingRequest(
+    token, "POST", "/training-api/schedule/",
+    numericIdBody({ date }, { workoutId: garminWorkoutId }), fetchFn,
+  );
+  if (created.status < 200 || created.status >= 300) {
+    return { scheduleId: null, status: created.status };
+  }
+  const direct = idFrom(created.body, "scheduleId");
+  if (direct) return { scheduleId: direct, status: created.status };
+  // 204 sem corpo: confere no calendário em vez de repetir o POST.
+  const list = await trainingRequest(
+    token, "GET", `/training-api/schedule?startDate=${date}&endDate=${date}`, undefined, fetchFn,
+  );
+  const rows = Array.isArray(list.body) ? list.body : [];
+  const found = rows.find((row) => {
+    if (!row || typeof row !== "object") return false;
+    const record = row as Record<string, unknown>;
+    return String(record.workoutId) === garminWorkoutId && String(record.date).slice(0, 10) === date;
+  });
+  return { scheduleId: found ? idFrom(found, "scheduleId") : null, status: created.status };
+}
+
+async function deleteGarminExport(
+  token: string,
+  link: Pick<ExportLinkRow, "garmin_workout_id" | "garmin_schedule_id">,
+  fetchFn: typeof fetch,
+): Promise<boolean> {
+  let ok = true;
+  if (link.garmin_schedule_id) {
+    const removed = await trainingRequest(
+      token, "DELETE", `/training-api/schedule/${link.garmin_schedule_id}`, undefined, fetchFn,
+    );
+    ok = ok && (removed.status === 404 || (removed.status >= 200 && removed.status < 300));
+  }
+  const removedWorkout = await trainingRequest(
+    token, "DELETE", `/training-api/workout/v2/${link.garmin_workout_id}`, undefined, fetchFn,
+  );
+  ok = ok && (removedWorkout.status === 404
+    || (removedWorkout.status >= 200 && removedWorkout.status < 300));
+  return ok;
+}
+
+/** Desconectar: tira do Garmin os treinos futuros já enviados. */
+async function removeGarminExports(
+  admin: SupabaseClient,
+  token: string,
+  studentId: string,
+  fetchFn: typeof fetch,
+): Promise<void> {
+  const today = saoPauloDateOf(new Date().toISOString());
+  const { data: links } = await admin.from("garmin_workout_exports")
+    .select("garmin_workout_id, garmin_schedule_id")
+    .eq("student_id", studentId).gte("scheduled_on", today);
+  for (const link of (links || []) as ExportLinkRow[]) {
+    await deleteGarminExport(token, link, fetchFn).catch(() => false);
+  }
+}
+
+export interface GarminExportOutcome {
+  ok: boolean;
+  message: string;
+  needsReconnect?: boolean;
+  setupMissing?: boolean;
+  results: GarminExportResultLine[];
+}
+
+export async function exportGarminWorkouts(
+  admin: SupabaseClient,
+  config: GarminConfig,
+  student: GarminStudent,
+  fetchFn: typeof fetch = fetch,
+): Promise<GarminExportOutcome> {
+  if (student.pausedAt) {
+    return { ok: false, message: "Aluno pausado não envia treinos para o Garmin. Fale com o treinador para reativar.", results: [] };
+  }
+  const { connection, error: connectionError } = await connectionForStudent(admin, student.id);
+  if (connectionError && isGarminSetupMissing(connectionError)) {
+    return { ok: false, setupMissing: true, message: GARMIN_SETUP_MESSAGE, results: [] };
+  }
+  if (!connection) {
+    return { ok: false, message: "Conecte o Garmin primeiro, no botão Conectar Garmin.", results: [] };
+  }
+  const permissions = normalizeGarminPermissions(connection.permissions || "");
+  if (!permissions.includes(GARMIN_WORKOUT_PERMISSION)) {
+    return { ok: false, needsReconnect: true, message: GARMIN_EXPORT_PERMISSION_MESSAGE, results: [] };
+  }
+  const token = await freshAccessToken(admin, config, connection, fetchFn);
+  if (!token) {
+    return {
+      ok: false, needsReconnect: true,
+      message: "A conexão com o Garmin expirou. Toque em Reconectar Garmin e autorize de novo.",
+      results: [],
+    };
+  }
+
+  const today = saoPauloDateOf(new Date().toISOString());
+  const untilDate = new Date(`${today}T12:00:00Z`);
+  untilDate.setUTCDate(untilDate.getUTCDate() + GARMIN_EXPORT_WINDOW_DAYS - 1);
+  const until = untilDate.toISOString().slice(0, 10);
+
+  const { data: studentRow } = await admin.from("students")
+    .select("zones").eq("id", student.id).maybeSingle();
+  const zones = (studentRow?.zones || null) as ExportZones;
+
+  const { data: workoutRows, error: workoutsError } = await admin.from("workouts")
+    .select("id, scheduled_on, weekday, title, type, description, planned_km, status, training_cycles!inner(status)")
+    .eq("student_id", student.id)
+    .eq("training_cycles.status", "published")
+    .gte("scheduled_on", today)
+    .lte("scheduled_on", until)
+    .order("scheduled_on", { ascending: true })
+    .limit(30);
+  if (workoutsError) {
+    return { ok: false, message: "Não deu para ler a planilha agora. Tente de novo.", results: [] };
+  }
+  const workouts = (workoutRows || []).filter((row) => row.status !== "done" && row.scheduled_on);
+
+  const { data: linkRows, error: linksError } = await admin.from("garmin_workout_exports")
+    .select("*").eq("student_id", student.id);
+  if (linksError) {
+    return {
+      ok: false,
+      setupMissing: isGarminExportSetupMissing(linksError),
+      message: isGarminExportSetupMissing(linksError)
+        ? GARMIN_EXPORT_SETUP_MESSAGE
+        : "Não deu para conferir os treinos já enviados. Tente de novo.",
+      results: [],
+    };
+  }
+  const links = new Map<string, ExportLinkRow>(
+    ((linkRows || []) as ExportLinkRow[]).map((link) => [link.workout_id, link]),
+  );
+
+  const results: GarminExportResultLine[] = [];
+  const currentIds = new Set(workouts.map((row) => row.id));
+
+  for (const row of workouts) {
+    const date = String(row.scheduled_on).slice(0, 10);
+    const payload = buildGarminExportPayload({
+      title: row.title, type: row.type, description: row.description,
+      distanceKm: Number(row.planned_km || 0), scheduledOn: date, weekday: row.weekday,
+    }, zones);
+    const hash = exportHash(payload, date);
+    const link = links.get(row.id);
+    const line = (status: GarminExportResultLine["status"], message: string) =>
+      results.push({ workoutId: row.id, date, title: row.title, status, message });
+
+    try {
+      if (link && link.content_hash === hash && String(link.scheduled_on).slice(0, 10) === date
+        && link.garmin_schedule_id) {
+        line("ja-estava", "já estava no Garmin, sem duplicar ✓");
+        continue;
+      }
+
+      let garminWorkoutId = link?.garmin_workout_id || null;
+      let ownerId = link?.garmin_owner_id || null;
+      let created = false;
+
+      if (garminWorkoutId) {
+        if (!ownerId) {
+          const existing = await trainingRequest(
+            token, "GET", `/training-api/workout/v2/${garminWorkoutId}`, undefined, fetchFn,
+          );
+          if (existing.status === 404) garminWorkoutId = null;
+          else ownerId = idFrom(existing.body, "ownerId");
+        }
+        if (garminWorkoutId) {
+          const updated = await trainingRequest(
+            token, "PUT", `/training-api/workout/v2/${garminWorkoutId}`,
+            numericIdBody(payload as unknown as Record<string, unknown>, {
+              workoutId: garminWorkoutId,
+              ...(ownerId ? { ownerId } : {}),
+            }),
+            fetchFn,
+          );
+          if (updated.status === 404) garminWorkoutId = null;
+          else if (updated.status < 200 || updated.status >= 300) {
+            line("erro", updated.status === 403
+              ? "a Garmin recusou por permissão — reconecte autorizando treinos"
+              : `a Garmin recusou a atualização (erro ${updated.status})`);
+            continue;
+          }
+        }
+      }
+
+      if (!garminWorkoutId) {
+        const response = await trainingRequest(
+          token, "POST", "/workoutportal/workout/v2",
+          JSON.stringify(payload), fetchFn,
+        );
+        garminWorkoutId = idFrom(response.body, "workoutId");
+        ownerId = idFrom(response.body, "ownerId") || ownerId;
+        if (!garminWorkoutId || response.status < 200 || response.status >= 300) {
+          line("erro", response.status === 403
+            ? "a Garmin recusou por permissão — reconecte autorizando treinos"
+            : `a Garmin recusou o envio (erro ${response.status})`);
+          continue;
+        }
+        created = true;
+        // Guarda o vínculo antes de agendar: se o agendamento falhar,
+        // o próximo envio reaproveita este workout em vez de duplicar.
+        await admin.from("garmin_workout_exports").upsert({
+          student_id: student.id, workout_id: row.id,
+          garmin_workout_id: garminWorkoutId, garmin_schedule_id: null,
+          garmin_owner_id: ownerId, scheduled_on: date, title: row.title,
+          content_hash: hash, last_status: "criado", last_error: null,
+          synced_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+        }, { onConflict: "workout_id" });
+      }
+
+      let scheduleId = link?.garmin_schedule_id || null;
+      const dateChanged = link && String(link.scheduled_on).slice(0, 10) !== date;
+      if (scheduleId && dateChanged && !created) {
+        const moved = await trainingRequest(
+          token, "PUT", `/training-api/schedule/${scheduleId}`,
+          numericIdBody({ date }, { workoutId: garminWorkoutId, scheduleId }), fetchFn,
+        );
+        if (moved.status === 404) scheduleId = null;
+        else if (moved.status < 200 || moved.status >= 300) {
+          line("erro", `treino atualizado, mas a Garmin recusou mudar a data (erro ${moved.status})`);
+          continue;
+        }
+      }
+      if (!scheduleId || created) {
+        const scheduled = await scheduleOnGarmin(token, garminWorkoutId, date, fetchFn);
+        if (!scheduled.scheduleId) {
+          await admin.from("garmin_workout_exports").update({
+            last_status: "erro-agendamento",
+            last_error: `schedule ${scheduled.status}`,
+            updated_at: new Date().toISOString(),
+          }).eq("workout_id", row.id);
+          line("erro", "treino criado no Garmin, mas não entrou no calendário — toque em enviar de novo");
+          continue;
+        }
+        scheduleId = scheduled.scheduleId;
+      }
+
+      await admin.from("garmin_workout_exports").upsert({
+        student_id: student.id, workout_id: row.id,
+        garmin_workout_id: garminWorkoutId, garmin_schedule_id: scheduleId,
+        garmin_owner_id: ownerId, scheduled_on: date, title: row.title,
+        content_hash: hash, last_status: created ? "enviado" : "atualizado",
+        last_error: null, synced_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }, { onConflict: "workout_id" });
+      line(created ? "enviado" : "atualizado",
+        created ? "enviado para o Garmin ✓" : "atualizado no Garmin ✓");
+    } catch {
+      line("erro", "não deu para falar com a Garmin agora — tente de novo");
+    }
+  }
+
+  // Treino excluído, despublicado ou que saiu da planilha: sai do Garmin
+  // na próxima sincronização. Passado e treino feito ficam como estão.
+  for (const link of links.values()) {
+    const linkDate = String(link.scheduled_on).slice(0, 10);
+    if (currentIds.has(link.workout_id) || linkDate < today) continue;
+    const { data: stillThere } = await admin.from("workouts")
+      .select("id, scheduled_on, status, training_cycles!inner(status)")
+      .eq("id", link.workout_id).eq("student_id", student.id).maybeSingle();
+    const keep = stillThere
+      && (stillThere as { training_cycles?: { status?: string } }).training_cycles?.status === "published"
+      && String(stillThere.scheduled_on || "").slice(0, 10) >= today;
+    if (keep) continue;
+    const removed = await deleteGarminExport(token, link, fetchFn).catch(() => false);
+    if (removed) {
+      await admin.from("garmin_workout_exports").delete().eq("id", link.id);
+      results.push({
+        workoutId: link.workout_id, date: linkDate, title: link.title,
+        status: "removido", message: "removido do Garmin (saiu da planilha)",
+      });
+    }
+  }
+
+  const sent = results.filter((result) => result.status !== "erro").length;
+  const failed = results.length - sent;
+  return {
+    ok: failed === 0,
+    message: !workouts.length && !results.length
+      ? "Nenhum treino publicado de hoje até 14 dias para enviar. Quando o treinador publicar a semana, toque de novo."
+      : failed
+        ? `${sent} treino(s) certo(s) no Garmin e ${failed} com erro — veja a lista abaixo.`
+        : `${sent} treino(s) no Garmin ✓ Sincronize o relógio para eles aparecerem.`,
+    results,
   };
 }
 

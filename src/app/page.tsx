@@ -74,6 +74,7 @@ import { feedbackStudentWorkouts, studentWeekLabel, studentWeekWindow, todayInSa
 import { feedbackFormFromWorkout, feedbackSuccessMessage, hasPostedFeedback, preservedFeedbackNumbers } from "@/lib/feedbackNotice";
 import { manualLinkCandidateIds, parseStoredStravaSplits, stravaDataLines, stravaMatchLabel, stravaSplitRows } from "@/lib/strava";
 import { garminDataLines, garminMatchLabel } from "@/lib/garmin";
+import { garminExportResultLabel, type GarminExportResultLine } from "@/lib/garminExport";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -806,12 +807,14 @@ export default function Home() {
   // Sincronização Garmin: estado vindo do servidor, sem token aqui.
   const [garminStatus, setGarminStatus] = useState<{
     configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
+    canExport?: boolean; exportSetupMissing?: boolean; exportMessage?: string;
     lastSyncAt?: string | null;
     activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string }[];
   } | null>(null);
   const [garminLinkChoice, setGarminLinkChoice] = useState<Record<string, string>>({});
   const [garminBusy, setGarminBusy] = useState(false);
   const [garminNotice, setGarminNotice] = useState("");
+  const [garminExportResults, setGarminExportResults] = useState<GarminExportResultLine[]>([]);
   const garminSyncedRef = useRef(false);
   const [zoneCalcMessage, setZoneCalcMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [feedback, setFeedback] = useState({
@@ -1555,6 +1558,26 @@ export default function Home() {
       }
     } catch {
       setGarminNotice("Não deu para desconectar agora. Tente de novo.");
+    }
+    setGarminBusy(false);
+  }
+
+  async function exportGarmin() {
+    setGarminBusy(true);
+    setGarminNotice("");
+    setGarminExportResults([]);
+    try {
+      const response = await fetch("/api/garmin/export", {
+        method: "POST", headers: await authHeaders(), body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (data.activities) setGarminStatus(data);
+      setGarminExportResults(Array.isArray(data.results) ? data.results : []);
+      setGarminNotice(data.message || (response.ok
+        ? "⌚ Treinos enviados para o Garmin. Sincronize o relógio para eles aparecerem."
+        : "Não deu para enviar agora. Tente de novo."));
+    } catch {
+      setGarminNotice("Não deu para enviar agora. Confira a internet e tente de novo.");
     }
     setGarminBusy(false);
   }
@@ -6370,6 +6393,44 @@ export default function Home() {
                         })}
                       </div>
                     )}
+                    {garminStatus.exportSetupMissing ? (
+                      <p className="muted" style={{ marginTop: 12 }}>{garminStatus.exportMessage}</p>
+                    ) : garminStatus.canExport ? (
+                      <>
+                        <p className="muted" style={{ marginTop: 12 }}>
+                          Envie os treinos publicados de hoje até 14 dias para o calendário
+                          do Garmin e siga os blocos no relógio. Reenviar atualiza sem duplicar.
+                        </p>
+                        <div className="actions" style={{ marginTop: 8 }}>
+                          <button type="button" className="btn primary" disabled={garminBusy} onClick={() => void exportGarmin()}>
+                            {garminBusy ? "Enviando..." : "Enviar treinos para o Garmin"}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p className="muted" style={{ marginTop: 12 }}>
+                          Para os treinos da planilha irem para o relógio, falta autorizar a
+                          permissão de treinos no Garmin. Reconecte e deixe marcadas as
+                          permissões de <strong>atividades</strong> e de <strong>treinos</strong>.
+                          Os treinos feitos continuam entrando normalmente.
+                        </p>
+                        <div className="actions" style={{ marginTop: 8 }}>
+                          <button type="button" className="btn primary" disabled={garminBusy} onClick={() => void connectGarmin()}>
+                            {garminBusy ? "Abrindo o Garmin..." : "Reconectar Garmin para autorizar treinos"}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    {!!garminExportResults.length && (
+                      <div className="list" style={{ marginTop: 10 }}>
+                        {garminExportResults.map((result) => (
+                          <div className="row" key={`${result.workoutId}-${result.status}`}>
+                            <p className="muted" style={{ margin: 0 }}>{garminExportResultLabel(result)}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <div className="actions" style={{ marginTop: 12 }}>
                       <button type="button" className="btn small" disabled={garminBusy} onClick={() => void disconnectGarmin()}>
                         Desconectar Garmin
@@ -6380,9 +6441,9 @@ export default function Home() {
                   <>
                     <p className="muted">
                       Tem relógio Garmin? Conecte uma vez e o treino feito entra sozinho no app,
-                      sem exportar arquivo. Só o resumo entra (distância, tempo, pace, FC e
-                      parciais por km), sem mapa. Seu treinador vê o resumo dos seus treinos;
-                      nenhum outro aluno vê.
+                      sem exportar arquivo — e os treinos da planilha podem ir para o relógio.
+                      Só o resumo entra (distância, tempo, pace, FC e parciais por km), sem mapa.
+                      Seu treinador vê o resumo dos seus treinos; nenhum outro aluno vê.
                     </p>
                     <div className="actions" style={{ marginTop: 12 }}>
                       <button type="button" className="btn primary" disabled={garminBusy} onClick={() => void connectGarmin()}>
@@ -6390,8 +6451,8 @@ export default function Home() {
                       </button>
                     </div>
                     <p className="muted" style={{ marginTop: 8 }}>
-                      Na tela do Garmin Connect, deixe marcada a permissão de compartilhar
-                      atividades. <a href="/privacidade">Como usamos esses dados</a>
+                      Na tela do Garmin Connect, deixe marcadas as permissões de compartilhar
+                      atividades e de treinos. <a href="/privacidade">Como usamos esses dados</a>
                     </p>
                   </>
                 )}
