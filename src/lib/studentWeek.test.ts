@@ -157,4 +157,15 @@ describe("feedback nunca cai em treino futuro", () => {
     // ...mas o formulário de feedback só tem hoje/passado recente.
     expect(feedbackStudentWorkouts(plan, "aluno-1", sunday27).map((w) => w.id)).toEqual(["sab-ontem"]);
   });
+
+  it("treino de amanhã já marcado feito continua editável no formulário", () => {
+    const sunday27 = new Date("2026-12-27T12:00:00-03:00");
+    const plan = [
+      workout({ id: "seg-amanha", weekday: "Segunda", scheduledOn: "2026-12-28", status: "feito" }),
+      workout({ id: "ter-amanha", weekday: "Terça", scheduledOn: "2026-12-29" }),
+    ];
+    const ids = feedbackStudentWorkouts(plan, "aluno-1", sunday27).map((w) => w.id);
+    expect(ids).toContain("seg-amanha");
+    expect(ids).not.toContain("ter-amanha");
+  });
 });

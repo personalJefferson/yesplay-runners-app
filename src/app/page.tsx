@@ -76,6 +76,7 @@ import { manualLinkCandidateIds, parseStoredStravaSplits, stravaDataLines, strav
 import { garminDataLines, garminMatchLabel } from "@/lib/garmin";
 import { garminExportResultLabel, type GarminExportResultLine } from "@/lib/garminExport";
 import { avulsaFeedbackLabel, raceOnActivityDate } from "@/lib/avulsaFeedback";
+import { isMismatchedLink, unlinkConfirmationText } from "@/lib/unlinkActivity";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -799,7 +800,7 @@ export default function Home() {
   const [stravaStatus, setStravaStatus] = useState<{
     configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
     lastSyncAt?: string | null;
-    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string; effort?: number; pain?: string; comment?: string }[];
+    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string; workoutScheduledOn?: string; effort?: number; pain?: string; comment?: string }[];
   } | null>(null);
   const [stravaLinkChoice, setStravaLinkChoice] = useState<Record<string, string>>({});
   const [stravaBusy, setStravaBusy] = useState(false);
@@ -810,7 +811,7 @@ export default function Home() {
     configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
     canExport?: boolean; exportSetupMissing?: boolean; exportMessage?: string;
     lastSyncAt?: string | null;
-    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string; effort?: number; pain?: string; comment?: string }[];
+    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string; workoutScheduledOn?: string; effort?: number; pain?: string; comment?: string }[];
   } | null>(null);
   const [garminLinkChoice, setGarminLinkChoice] = useState<Record<string, string>>({});
   const [garminBusy, setGarminBusy] = useState(false);
@@ -1681,6 +1682,62 @@ export default function Home() {
             </div>
           </div>
         )}
+      </div>
+    );
+  }
+
+  // Desvincular extra/prova que caiu em treino de outro dia (corrida
+  // de domingo marcada no treino de segunda): treino volta a pendente,
+  // corrida vira avulsa fora do ranking, feedback acompanha.
+  async function unlinkSyncedActivity(
+    source: "strava" | "garmin",
+    activity: { id: string; localDate: string; workoutScheduledOn?: string },
+  ) {
+    if (!configured || !activity.workoutScheduledOn) return;
+    if (!window.confirm(unlinkConfirmationText(activity.localDate, activity.workoutScheduledOn))) return;
+    const setBusy = source === "garmin" ? setGarminBusy : setStravaBusy;
+    const setNotice = source === "garmin" ? setGarminNotice : setStravaNotice;
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/${source}/unlink`, {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ activityId: activity.id }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (data.activities) {
+        if (source === "garmin") setGarminStatus(data);
+        else setStravaStatus(data);
+      }
+      setNotice(data.message || (response.ok
+        ? "Corrida desvinculada: virou extra/prova, fora do ranking."
+        : "Não deu para desvincular agora. Tente de novo."));
+      if (response.ok) await loadStudentsFromSupabase();
+    } catch {
+      setNotice("Não deu para desvincular agora. Confira a internet e tente de novo.");
+    }
+    setBusy(false);
+  }
+
+  function renderUnlinkButton(
+    source: "strava" | "garmin",
+    activity: { id: string; localDate: string; workoutId?: string; workoutScheduledOn?: string },
+  ) {
+    if (!activity.workoutId || !isMismatchedLink(activity.localDate, activity.workoutScheduledOn)) return null;
+    const busy = source === "garmin" ? garminBusy : stravaBusy;
+    return (
+      <div style={{ marginTop: 8 }}>
+        <p className="muted">
+          ⚠️ Essa corrida é de {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)},
+          mas está vinculada ao treino de {activity.workoutScheduledOn!.slice(8, 10)}/{activity.workoutScheduledOn!.slice(5, 7)}.
+          Se foi extra/prova, desvincula aqui:
+        </p>
+        <div className="actions" style={{ marginTop: 6 }}>
+          <button type="button" className="btn small" disabled={busy}
+            onClick={() => void unlinkSyncedActivity(source, activity)}>
+            Desvincular — foi extra/prova
+          </button>
+        </div>
       </div>
     );
   }
@@ -6399,6 +6456,16 @@ export default function Home() {
                             </button>
                           </div>
                         )}
+                        {(["strava", "garmin"] as const).map((source) => {
+                          const linked = (source === "strava" ? stravaStatus : garminStatus)?.activities
+                            .find((activity) => activity.workoutId === workout.id
+                              && isMismatchedLink(activity.localDate, workout.scheduledOn));
+                          return linked ? (
+                            <div key={source}>
+                              {renderUnlinkButton(source, { ...linked, workoutScheduledOn: workout.scheduledOn })}
+                            </div>
+                          ) : null;
+                        })}
                       </div>
                       <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
                     </div>
@@ -6446,7 +6513,7 @@ export default function Home() {
                             <div>
                               <h3>{activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
                               <p className="muted">
-                                {stravaMatchLabel(activity.matchKind)}
+                                {isMismatchedLink(activity.localDate, activity.workoutScheduledOn) ? "Vinculada a treino de outro dia" : stravaMatchLabel(activity.matchKind)}
                                 {activity.avgHeartRate ? ` · FC média ${Math.round(activity.avgHeartRate)} bpm` : ""}
                               </p>
                               {(activity.matchKind === "avulso" || activity.matchKind === "excluido") && !!linkCandidates.length && (
@@ -6478,6 +6545,7 @@ export default function Home() {
                                 </p>
                               )}
                               {activity.matchKind === "avulso" && renderAvulsaFeedback("strava", activity)}
+                              {renderUnlinkButton("strava", activity)}
                             </div>
                           </div>
                           );
@@ -6545,7 +6613,7 @@ export default function Home() {
                             <div>
                               <h3>{activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
                               <p className="muted">
-                                {garminMatchLabel(activity.matchKind)}
+                                {isMismatchedLink(activity.localDate, activity.workoutScheduledOn) ? "Vinculada a treino de outro dia" : garminMatchLabel(activity.matchKind)}
                                 {activity.avgHeartRate ? ` · FC média ${Math.round(activity.avgHeartRate)} bpm` : ""}
                               </p>
                               {(activity.matchKind === "avulso" || activity.matchKind === "excluido") && !!linkCandidates.length && (
@@ -6571,6 +6639,7 @@ export default function Home() {
                                 </div>
                               )}
                               {activity.matchKind === "avulso" && renderAvulsaFeedback("garmin", activity)}
+                              {renderUnlinkButton("garmin", activity)}
                             </div>
                           </div>
                           );

@@ -117,7 +117,12 @@ export function feedbackStudentWorkouts(
   // segunda — feedback da prova de domingo não pode cair nele.
   // Treino sem data (ciclo antigo) continua registrável.
   const visible = visibleStudentWorkouts(workouts, studentId, now).filter(
-    (workout) => !workout.scheduledOn || workout.scheduledOn <= todayForFeedback,
+    // Pendente futuro fora; já registrado (feito/adaptado/não feito)
+    // continua editável mesmo com data futura — é o treino de amanhã
+    // marcado pela corrida de hoje, cujo esforço/dor o aluno precisa
+    // conseguir completar/editar (2026-12-27).
+    (workout) => !workout.scheduledOn || workout.scheduledOn <= todayForFeedback
+      || workout.status !== "pendente",
   );
   const visibleIds = new Set(visible.map((workout) => workout.id));
   const today = parseISODate(todayInSaoPaulo(now))!;

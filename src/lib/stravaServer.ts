@@ -907,6 +907,7 @@ export interface StravaStatus {
     avgHeartRate?: number;
     matchKind: string;
     workoutId?: string;
+    workoutScheduledOn?: string;
     effort?: number;
     pain?: string;
     comment?: string;
@@ -944,6 +945,18 @@ export async function stravaStatusForStudent(
       .order("local_date", { ascending: false })
       .limit(30)).data
     : withSplits.data;
+  // Data do treino vinculado: a tela oferece desvincular quando a
+  // corrida é de outro dia (extra/prova no treino de amanhã).
+  const linkedWorkoutIds = [...new Set(((rows || []) as Record<string, any>[])
+    .map((row) => row.workout_id).filter(Boolean))];
+  const workoutDates = new Map<string, string>();
+  if (linkedWorkoutIds.length) {
+    const { data: linkedWorkouts } = await admin
+      .from("workouts").select("id, scheduled_on").in("id", linkedWorkoutIds);
+    for (const workout of linkedWorkouts || []) {
+      if (workout.scheduled_on) workoutDates.set(workout.id, String(workout.scheduled_on).slice(0, 10));
+    }
+  }
   return {
     configured: true,
     ...(splitsSetupMissing ? { message: STRAVA_SPLITS_SETUP_MESSAGE } : {}),
@@ -956,6 +969,7 @@ export async function stravaStatusForStudent(
       avgPaceSeconds: row.avg_pace_seconds ?? undefined,
       avgHeartRate: row.avg_heart_rate != null ? Number(row.avg_heart_rate) : undefined,
       matchKind: row.match_kind, workoutId: row.workout_id || undefined,
+      workoutScheduledOn: row.workout_id ? workoutDates.get(row.workout_id) : undefined,
       effort: row.effort ?? undefined, pain: row.pain || undefined,
       comment: row.comment || undefined,
     })),
