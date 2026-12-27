@@ -7,6 +7,7 @@ import { getSupabaseAdminClient, normalizeServerSecret } from "./supabase";
 import { todayInSaoPaulo } from "./studentWeek";
 import {
   isImportableDate,
+  isManualLinkDateValid,
   isStravaSetupMissing,
   isStravaSplitsSetupMissing,
   isSyncableSport,
@@ -206,7 +207,7 @@ export interface StravaImportOutcome {
   skipped: number;
 }
 
-/** Treinos publicados do aluno que podem casar: os da data e os sem data (ciclo antigo). */
+/** Treinos publicados do aluno que podem casar: só os da data local da atividade. */
 async function plannedWorkoutsForMatch(
   admin: SupabaseClient,
   studentId: string,
@@ -216,7 +217,7 @@ async function plannedWorkoutsForMatch(
     .from("workouts")
     .select("id, scheduled_on, weekday, planned_km, status, training_cycles!inner(status)")
     .eq("student_id", studentId)
-    .or(`scheduled_on.eq.${localDate},scheduled_on.is.null`)
+    .eq("scheduled_on", localDate)
     .eq("training_cycles.status", "published");
   const workoutIds = (workoutRows || []).map((row) => row.id);
   const { data: feedbackRows } = workoutIds.length
@@ -566,12 +567,17 @@ export async function linkStravaActivityToWorkout(
   }
   const { data: workout } = await admin
     .from("workouts")
-    .select("id, training_cycles!inner(status)")
+    .select("id, scheduled_on, training_cycles!inner(status)")
     .eq("id", workoutId)
     .eq("student_id", student.id)
     .eq("training_cycles.status", "published")
     .maybeSingle();
   if (!workout) return { ok: false, message: "Treino da planilha não encontrado." };
+  // Nunca vincular a treino futuro: corrida/prova de hoje não entra no
+  // treino de amanhã (no domingo a semana visível já é a seguinte).
+  if (!isManualLinkDateValid(String(activity.local_date).slice(0, 10), workout.scheduled_on)) {
+    return { ok: false, message: "Essa corrida só pode vincular a treino do mesmo dia ou de dia passado recente — treino futuro não recebe atividade de hoje. Ela continua avulsa na evolução, fora do ranking." };
+  }
   const { data: feedback } = await admin
     .from("workout_feedback").select("id").eq("workout_id", workoutId).maybeSingle();
   if (feedback) {

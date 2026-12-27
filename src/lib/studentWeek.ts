@@ -111,7 +111,14 @@ export function feedbackStudentWorkouts(
   studentId: string,
   now: Date = new Date(),
 ): Workout[] {
-  const visible = visibleStudentWorkouts(workouts, studentId, now);
+  const todayForFeedback = todayInSaoPaulo(now);
+  // Formulário de feedback nunca oferece treino futuro: no domingo a
+  // semana visível já é a seguinte e o "próximo pendente" seria o de
+  // segunda — feedback da prova de domingo não pode cair nele.
+  // Treino sem data (ciclo antigo) continua registrável.
+  const visible = visibleStudentWorkouts(workouts, studentId, now).filter(
+    (workout) => !workout.scheduledOn || workout.scheduledOn <= todayForFeedback,
+  );
   const visibleIds = new Set(visible.map((workout) => workout.id));
   const today = parseISODate(todayInSaoPaulo(now))!;
   const cutoffISO = isoFromUTC(new Date(today.getTime() - 7 * DAY_MS));

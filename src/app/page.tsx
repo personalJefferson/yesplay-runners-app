@@ -4235,8 +4235,11 @@ export default function Home() {
 
   async function submitFeedback(event: FormEvent) {
     event.preventDefault();
+    // Sem treino escolhido, só cai em pendente de hoje ou de dia passado:
+    // no domingo a semana visível já é a seguinte e o primeiro pendente
+    // é o de segunda — feedback de hoje nunca entra em treino futuro.
     const workout = studentFeedbackWorkouts.find((item) => item.id === feedback.workoutId)
-      || studentWeekWorkouts.find((item) => item.status === "pendente");
+      || studentFeedbackWorkouts.find((item) => item.status === "pendente");
     if (!workout) {
       setError("Nenhum treino pendente para registrar.");
       return;
@@ -6654,7 +6657,7 @@ export default function Home() {
                       if (chosen) { setFeedback(feedbackFormFromWorkout(chosen)); setFeedbackSent(false); }
                       else updateFeedback({ workoutId: e.target.value });
                     }}>
-                      <option value="">Próximo treino pendente</option>
+                      <option value="">Treino pendente de hoje ou de dia passado</option>
                       {studentFeedbackWorkouts.map((workout) => (
                         <option key={workout.id} value={workout.id}>
                           {workoutDayLabel(workout)}
@@ -6693,7 +6696,7 @@ export default function Home() {
                   <label>Dor ou desconforto<input placeholder="Ex.: joelho direito leve" value={feedback.pain} onChange={(e) => updateFeedback({ pain: e.target.value })} /></label>
                   <label>Comentário<textarea placeholder="Conta como foi, o que sentiu e se precisou adaptar." value={feedback.comment} onChange={(e) => updateFeedback({ comment: e.target.value })} /></label>
                   <button className="btn primary" disabled={feedbackBusy || feedbackSent}>
-                    {feedbackBusy ? "Enviando…" : feedbackSent ? "Feedback enviado ✓" : hasPostedFeedback(studentFeedbackWorkouts.find((item) => item.id === feedback.workoutId) || studentWeekWorkouts.find((item) => item.status === "pendente") || { status: "pendente" as WorkoutStatus }) ? "Atualizar feedback" : "Enviar feedback ao treinador"}
+                    {feedbackBusy ? "Enviando…" : feedbackSent ? "Feedback enviado ✓" : hasPostedFeedback(studentFeedbackWorkouts.find((item) => item.id === feedback.workoutId) || studentFeedbackWorkouts.find((item) => item.status === "pendente") || { status: "pendente" as WorkoutStatus }) ? "Atualizar feedback" : "Enviar feedback ao treinador"}
                   </button>
                 </form>
               </article>

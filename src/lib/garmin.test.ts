@@ -92,6 +92,12 @@ describe("Garmin: casamento com a planilha", () => {
       .toEqual({ kind: "avulso" });
   });
 
+  it("prova de domingo não entra no treino de segunda", () => {
+    expect(matchGarminActivity({ localDate: "2026-12-27" }, [
+      planned({ id: "segunda", scheduledOn: "2026-12-28", weekday: "Segunda" }),
+    ])).toEqual({ kind: "avulso" });
+  });
+
   it("permissão ACTIVITY_EXPORT é exigida", () => {
     expect(garminPermissionGranted(["ACTIVITY_EXPORT"])).toBe(true);
     expect(garminPermissionGranted(["HEALTH_EXPORT"])).toBe(false);

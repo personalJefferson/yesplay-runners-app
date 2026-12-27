@@ -211,16 +211,11 @@ export function matchStravaActivity(
     if (pending) return { kind: "feito", workoutId: pending.id };
     return { kind: "ja-registrado", workoutId: sameDay[0].id };
   }
-  // Ciclo antigo sem data gravada: só casa pelo dia da semana quando há
-  // exatamente um treino pendente sem data naquele dia — com dois ou
-  // mais (semanas diferentes), adivinhar marcaria o treino errado como
-  // feito; aí fica avulso e o aluno vincula na mão.
-  const weekday = weekdayNameOfDate(activity.localDate);
-  const undated = planned.filter(
-    (workout) => !workout.scheduledOn && workout.weekday === weekday
-      && !workout.hasFeedback && workout.status === "pending",
-  );
-  if (weekday && undated.length === 1) return { kind: "feito", workoutId: undated[0].id };
+  // Sem treino datado no mesmo dia local, fica avulso — nunca casa com
+  // treino de outro dia (amanhã incluído) nem com treino sem data pelo
+  // dia da semana: sem data gravada não dá para provar que é o treino
+  // daquele dia, e adivinhar marcaria o treino errado como feito
+  // (prova de domingo caindo no treino de segunda, 2026-12-27).
   return { kind: "avulso" };
 }
 
@@ -245,19 +240,39 @@ function daysBetween(a: string, b: string): number {
 
 /**
  * Treinos que o aluno pode escolher para vincular uma atividade avulsa
- * na mão (correu em dia trocado): pendentes, sem feedback, os mais
- * perto da data da atividade primeiro.
+ * na mão (correu em dia trocado): pendentes, sem feedback, do mesmo
+ * dia ou dos 7 dias anteriores à atividade — nunca treino futuro —,
+ * os mais perto da data da atividade primeiro.
  */
 export function manualLinkCandidateIds(
   activityLocalDate: string,
   planned: PlannedWorkoutRef[],
 ): string[] {
   return planned
-    .filter((workout) => !workout.hasFeedback && workout.status === "pending")
+    // Só treino do mesmo dia ou de dia passado recente (correu em dia
+    // trocado): treino futuro nunca é candidato — no domingo a semana
+    // visível já é a seguinte e o primeiro pendente é o de amanhã, que
+    // não pode receber a corrida/prova de hoje. Sem data, fora também:
+    // não dá para provar que não é futuro.
+    .filter((workout) => !workout.hasFeedback && workout.status === "pending"
+      && !!workout.scheduledOn
+      && workout.scheduledOn.slice(0, 10) <= activityLocalDate
+      && daysBetween(workout.scheduledOn, activityLocalDate) <= 7)
     .sort((a, b) =>
       daysBetween(a.scheduledOn || "", activityLocalDate)
       - daysBetween(b.scheduledOn || "", activityLocalDate))
     .map((workout) => workout.id);
+}
+
+/**
+ * Vínculo manual válido: treino datado do mesmo dia da atividade ou
+ * dos 7 dias anteriores. Treino futuro (amanhã em diante) ou sem data
+ * nunca recebe atividade/feedback de hoje.
+ */
+export function isManualLinkDateValid(activityLocalDate: string, scheduledOn?: string | null): boolean {
+  if (!scheduledOn) return false;
+  const date = scheduledOn.slice(0, 10);
+  return date <= activityLocalDate && daysBetween(date, activityLocalDate) <= 7;
 }
 
 /** Só entra atividade de hoje em diante da conexão (sem bagunçar o passado). */

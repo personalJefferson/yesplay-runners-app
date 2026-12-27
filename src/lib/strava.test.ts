@@ -80,14 +80,24 @@ describe("casamento Strava x treino planejado (decisão de Jefferson: feito semp
     ])).toEqual({ kind: "feito", workoutId: "terca-forte" });
   });
 
-  it("ciclo antigo sem data: casa pelo dia da semana só se houver um candidato", () => {
+  it("treino sem data não casa sozinho: sem data não dá para provar o dia", () => {
     expect(matchStravaActivity({ localDate: "2026-12-22" }, [
       planned({ id: "terca-sem-data", scheduledOn: null, weekday: "Terça" }),
-    ])).toEqual({ kind: "feito", workoutId: "terca-sem-data" });
-    expect(matchStravaActivity({ localDate: "2026-12-22" }, [
-      planned({ id: "terca-semana-1", scheduledOn: null, weekday: "Terça" }),
-      planned({ id: "terca-semana-2", scheduledOn: null, weekday: "Terça" }),
     ])).toEqual({ kind: "avulso" });
+  });
+
+  it("prova de domingo sem treino hoje fica avulsa, mesmo com treino amanhã", () => {
+    // 27/12/2026 é domingo; planilha visível já é a semana seguinte.
+    expect(matchStravaActivity({ localDate: "2026-12-27" }, [
+      planned({ id: "segunda-amanha", scheduledOn: "2026-12-28", weekday: "Segunda" }),
+      planned({ id: "domingo-sem-data", scheduledOn: null, weekday: "Domingo" }),
+    ])).toEqual({ kind: "avulso" });
+    // E o vínculo manual também não oferece o treino de amanhã.
+    expect(manualLinkCandidateIds("2026-12-27", [
+      planned({ id: "segunda-amanha", scheduledOn: "2026-12-28", weekday: "Segunda" }),
+      planned({ id: "sabado-passado", scheduledOn: "2026-12-26", weekday: "Sábado" }),
+      planned({ id: "domingo-sem-data", scheduledOn: null, weekday: "Domingo" }),
+    ])).toEqual(["sabado-passado"]);
   });
 
   it("avulso tem aviso claro e vínculo manual só oferece pendente sem registro, perto primeiro", () => {
@@ -96,12 +106,15 @@ describe("casamento Strava x treino planejado (decisão de Jefferson: feito semp
     expect(stravaMatchLabel("feito")).toContain("marcado como feito");
     expect(stravaMatchLabel("excluido")).toContain("Treino excluído pelo treinador");
     const ids = manualLinkCandidateIds("2026-12-22", [
-      planned({ id: "sabado", scheduledOn: "2026-12-26" }),
-      planned({ id: "quarta", scheduledOn: "2026-12-23" }),
+      planned({ id: "sabado-futuro", scheduledOn: "2026-12-26" }),
+      planned({ id: "quarta-futura", scheduledOn: "2026-12-23" }),
       planned({ id: "segunda-feita", scheduledOn: "2026-12-21", hasFeedback: true, status: "done" }),
-      planned({ id: "quinta", scheduledOn: "2026-12-24" }),
+      planned({ id: "segunda-pendente", scheduledOn: "2026-12-21" }),
+      planned({ id: "terca-hoje", scheduledOn: "2026-12-22" }),
+      planned({ id: "muito-antigo", scheduledOn: "2026-12-10" }),
     ]);
-    expect(ids).toEqual(["quarta", "quinta", "sabado"]);
+    // Mesmo dia e passado recente, perto primeiro; futuro nunca.
+    expect(ids).toEqual(["terca-hoje", "segunda-pendente"]);
   });
 
   it("usa a data de São Paulo: treino da noite não cai no dia seguinte", () => {

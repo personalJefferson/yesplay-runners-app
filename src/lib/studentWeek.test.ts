@@ -126,7 +126,6 @@ describe("treinos registráveis no formulário de feedback", () => {
       "longao-sab",
       "prova-dom",
       "seg-sem2",
-      "sab-sem2",
     ]);
     // Mas "Minha semana" continua só com a semana atual.
     expect(visibleStudentWorkouts(cycle, "aluno-1", monday).map((w) => w.id)).toEqual([
@@ -143,5 +142,19 @@ describe("treinos registráveis no formulário de feedback", () => {
   it("pendente de mais de 7 dias sai do formulário", () => {
     const nextMonday = new Date("2026-12-28T08:00:00-03:00");
     expect(feedbackStudentWorkouts(cycle, "aluno-1", nextMonday).map((w) => w.id)).not.toContain("prova-dom");
+  });
+});
+
+describe("feedback nunca cai em treino futuro", () => {
+  it("domingo: formulário não oferece o treino de segunda (semana seguinte visível)", () => {
+    const sunday27 = new Date("2026-12-27T12:00:00-03:00");
+    const plan = [
+      workout({ id: "seg-amanha", weekday: "Segunda", scheduledOn: "2026-12-28" }),
+      workout({ id: "sab-ontem", weekday: "Sábado", scheduledOn: "2026-12-26" }),
+    ];
+    // Minha semana já mostra a semana seguinte no domingo...
+    expect(visibleStudentWorkouts(plan, "aluno-1", sunday27).map((w) => w.id)).toContain("seg-amanha");
+    // ...mas o formulário de feedback só tem hoje/passado recente.
+    expect(feedbackStudentWorkouts(plan, "aluno-1", sunday27).map((w) => w.id)).toEqual(["sab-ontem"]);
   });
 });
