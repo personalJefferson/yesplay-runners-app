@@ -18,12 +18,32 @@ function fakeAdmin(state: {
     const api: Record<string, unknown> = {};
     const rows = () => (table === "workouts" ? state.workouts : state.links)
       .filter((row) => filters.every(([key, value]) => key.includes(".") || row[key] === value));
-    api.select = () => api;
+    // Colunas reais do schema: pedir coluna inexistente (ex.: "type" em
+    // workouts, onde o nome é workout_type) erra como no PostgREST.
+    const SCHEMA: Record<string, string[]> = {
+      workouts: ["id", "cycle_id", "student_id", "week_number", "scheduled_on",
+        "weekday", "title", "workout_type", "description", "planned_km", "status"],
+    };
+    let selectError: { code: string; message: string } | null = null;
+    api.select = (columns?: string) => {
+      const known = SCHEMA[table];
+      if (known && columns) {
+        for (const part of columns.split(",")) {
+          const column = part.trim().split(/[\s(!]/)[0];
+          if (column && column !== "*" && !known.includes(column)
+            && !column.includes("training_cycles")) {
+            selectError = { code: "42703", message: `column ${table}.${column} does not exist` };
+          }
+        }
+      }
+      return api;
+    };
     api.eq = (key: string, value: unknown) => { filters.push([key, value]); return api; };
     api.gte = () => api;
     api.lte = () => api;
     api.order = () => api;
-    api.limit = () => Promise.resolve({ data: rows(), error: null });
+    api.limit = () => Promise.resolve(
+      selectError ? { data: null, error: selectError } : { data: rows(), error: null });
     api.maybeSingle = () => {
       if (table === "garmin_connections") {
         return Promise.resolve({
@@ -85,7 +105,7 @@ describe("exportação Garmin — fluxo no servidor", () => {
     const state = {
       workouts: [{
         id: "w1", student_id: "aluno-1", scheduled_on: futureDate(1), weekday: "Terça",
-        title: "Rodagem leve", type: "leve",
+        title: "Rodagem leve", workout_type: "leve",
         description: "5km Z1, confortável.", planned_km: 5, status: "pending",
         training_cycles: { status: "published" },
       }],

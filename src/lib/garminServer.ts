@@ -894,7 +894,7 @@ export async function exportGarminWorkouts(
   const zones = (studentRow?.zones || null) as ExportZones;
 
   const { data: workoutRows, error: workoutsError } = await admin.from("workouts")
-    .select("id, scheduled_on, weekday, title, type, description, planned_km, status, training_cycles!inner(status)")
+    .select("id, scheduled_on, weekday, title, workout_type, description, planned_km, status, training_cycles!inner(status)")
     .eq("student_id", student.id)
     .eq("training_cycles.status", "published")
     .gte("scheduled_on", today)
@@ -902,6 +902,8 @@ export async function exportGarminWorkouts(
     .order("scheduled_on", { ascending: true })
     .limit(30);
   if (workoutsError) {
+    // Detalhe só no log do servidor; ao aluno vai a mensagem simples.
+    console.error("garmin export: leitura da planilha falhou", workoutsError.code, workoutsError.message);
     return { ok: false, message: "Não deu para ler a planilha agora. Tente de novo.", results: [] };
   }
   const workouts = (workoutRows || []).filter((row) => row.status !== "done" && row.scheduled_on);
@@ -928,7 +930,7 @@ export async function exportGarminWorkouts(
   for (const row of workouts) {
     const date = String(row.scheduled_on).slice(0, 10);
     const payload = buildGarminExportPayload({
-      title: row.title, type: row.type, description: row.description,
+      title: row.title, type: row.workout_type, description: row.description,
       distanceKm: Number(row.planned_km || 0), scheduledOn: date, weekday: row.weekday,
     }, zones);
     const hash = exportHash(payload, date);
