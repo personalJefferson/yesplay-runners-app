@@ -1,7 +1,7 @@
 export const metadata = {
   title: "Privacidade — YesPlay Runners",
   description:
-    "Como o app YesPlay Runners usa os dados dos alunos, incluindo a sincronização com o Strava e com o Garmin Connect.",
+    "Como o app YesPlay Runners usa os dados dos alunos, incluindo a sincronização com o Strava e com o Garmin Connect e a integração com Amazfit/Zepp em preparação.",
 };
 
 export default function PrivacidadePage() {
@@ -72,6 +72,31 @@ export default function PrivacidadePage() {
         futuros já enviados, apaga as chaves de acesso e os resumos vindos do Garmin, e para
         de receber atividades novas.
       </p>
+      <h2>Integração com Amazfit/Zepp (em preparação)</h2>
+      <p>
+        A integração com a conta Zepp dos relógios Amazfit está <strong>em preparação</strong> e
+        ainda <strong>não está ativa</strong>: hoje o app não recebe nenhum dado da Zepp e nenhum
+        aluno conecta a conta Zepp pelo app. Esta seção descreve como ela vai funcionar se for
+        aprovada e ativada.
+      </p>
+      <p>
+        Quando ativa, ela funcionará nos dois sentidos, sempre com o consentimento do aluno na
+        tela de autorização da Zepp: o app receberá apenas o <strong>resumo</strong> das corridas
+        novas — data e hora, distância, tempo, pace médio, frequência cardíaca média e parciais
+        por quilômetro quando disponíveis — para casar com o treino planejado do dia e marcar
+        como feito; e, se o aluno autorizar, enviará os treinos planejados publicados (nome,
+        data, blocos, distância ou tempo de cada passo e pace alvo da zona dele) para o
+        calendário de treinamento da conta Zepp dele, para sincronizar com o relógio Amazfit.
+      </p>
+      <p>
+        O app <strong>não</strong> guardará mapa nem trajeto, não usará dado da Zepp em
+        inteligência artificial, publicidade ou análise de terceiros, e não venderá nem
+        repassará dado da Zepp a terceiros. Quem verá o resumo é o próprio aluno e o treinador
+        dele. As chaves de acesso ficarão só no servidor do app, nunca no celular. O aluno
+        poderá desconectar quando quiser no app ou revogando o acesso na conta Zepp; ao
+        desconectar, o app apagará as chaves de acesso e os resumos vindos da Zepp e removerá
+        os treinos futuros já enviados, quando a plataforma permitir.
+      </p>
       <h2>Quem vê os dados</h2>
       <p>
         Cada aluno vê só os próprios dados. O treinador vê os dados dos alunos dele para montar
@@ -82,7 +107,8 @@ export default function PrivacidadePage() {
       <p>
         Para corrigir ou apagar seus dados, o aluno fala com o treinador Jefferson pelos canais da
         assessoria (WhatsApp ou mensagens dentro do app). Ao excluir um aluno, o cadastro, treinos,
-        feedback, mensagens e as conexões com o Strava e com o Garmin Connect são apagados.
+        feedback, mensagens e as conexões com o Strava, com o Garmin Connect e, quando ativa,
+        com a Zepp são apagados.
       </p>
     </main>
   );
