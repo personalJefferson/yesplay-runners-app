@@ -255,23 +255,25 @@ export function adherence(student: Pick<Student, "planned" | "completed" | "adap
   return Math.min(100, Math.round(((student.completed + student.adapted * 0.5) / student.planned) * 100));
 }
 
-/** Rótulo do ranking: só treino marcado como feito conta, sem percentual. */
+/** Rótulo do ranking: treino feito e adaptado contam igual, sem percentual. */
 export function completedWorkoutsLabel(completedWorkouts: number): string {
-  return completedWorkouts === 1 ? "1 treino feito" : `${completedWorkouts} treinos feitos`;
+  return completedWorkouts === 1 ? "1 treino realizado" : `${completedWorkouts} treinos realizados`;
 }
 
 /**
- * Ranking único, todos juntos, pela quantidade de treinos feitos.
- * Adaptado não conta (decisão de Jefferson em 2026-12-18); sequência
- * desempata e, persistindo o empate, o nome em pt-BR.
+ * Ranking único, todos juntos, pela quantidade de treinos realizados:
+ * feito e adaptado contam igual (decisão de Jefferson em 2026-12-26,
+ * substituindo a de 2026-12-18 — quem adaptou não deixou de treinar).
+ * Sequência desempata (ela já conta adaptado como treino realizado,
+ * só não feito quebra) e, persistindo o empate, o nome em pt-BR.
  */
-export function rankStudents<T extends Pick<Student, "completed" | "streak" | "name"> & { pausedAt?: string | null }>(
+export function rankStudents<T extends Pick<Student, "completed" | "streak" | "name"> & { adapted?: number; pausedAt?: string | null }>(
   students: T[],
 ): (T & { completedWorkouts: number; position: number })[] {
   // Aluno pausado sai do ranking enquanto estiver pausado; o histórico
-  // de feitos continua guardado e volta com ele ao reativar.
+  // de treinos continua guardado e volta com ele ao reativar.
   return students.filter((student) => !student.pausedAt)
-    .map((student) => ({ ...student, completedWorkouts: student.completed }))
+    .map((student) => ({ ...student, completedWorkouts: student.completed + (student.adapted ?? 0) }))
     .sort(
       (a, b) =>
         b.completedWorkouts - a.completedWorkouts ||

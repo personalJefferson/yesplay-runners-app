@@ -4561,7 +4561,7 @@ export default function Home() {
             <h2 id="titulo-login">Sua planilha, sua evolução, <span>seu próximo nível.</span></h2>
             <p>
               O treinador monta ciclos de 3, 4 ou 5 dias com ajuda da IA e aprovação manual.
-              O aluno registra cada treino, acompanha o pace e disputa o ranking de treinos feitos.
+              O aluno registra cada treino, acompanha o pace e disputa o ranking de treinos realizados.
             </p>
             {configured ? (
               <>
@@ -4758,7 +4758,7 @@ export default function Home() {
                   </div>
                 </article>
                 <article className="card">
-                  <h2>Ranking de treinos feitos</h2>
+                  <h2>Ranking de treinos realizados</h2>
                   <div className="list">
                     {ranking.slice(0, 5).map((student) => (
                       <div className="row" key={student.id}>
@@ -4881,7 +4881,7 @@ export default function Home() {
                       </div>
                     </article>
                     <article className="card">
-                      <h2>Ranking de treinos feitos (demo)</h2>
+                      <h2>Ranking de treinos realizados (demo)</h2>
                       <div className="list">
                         {visitorDemo.ranking.map((student) => (
                           <div className="row" key={student.id}>
@@ -4947,7 +4947,7 @@ export default function Home() {
           {view === "ranking" && (
                 <section className="card" aria-labelledby="titulo-ranking-demo">
                   <h2 id="titulo-ranking-demo">Ranking YesPlay Runners (demonstração)</h2>
-                  <p className="muted">Todos juntos, por treinos feitos. Só treino marcado como feito conta; adaptado não conta. Sequência desempata.</p>
+                  <p className="muted">Todos juntos, por treinos realizados. Feito e adaptado contam igual: quem adaptou não deixou de treinar. Sequência desempata.</p>
                   <div className="list">
                     {visitorDemo.ranking.map((student) => (
                       <div className="row" key={student.id}>
@@ -6738,7 +6738,7 @@ export default function Home() {
           {view === "ranking" && role !== "blocked" && role !== "paused" && (
             <section className="card" aria-labelledby="titulo-ranking">
               <h2 id="titulo-ranking">Ranking YesPlay Runners</h2>
-              <p className="muted">Todos juntos, por quantidade de treinos feitos. Só treino marcado como feito conta; adaptado não conta. Sequência desempata.</p>
+              <p className="muted">Todos juntos, por quantidade de treinos realizados. Feito e adaptado contam igual: quem adaptou não deixou de treinar. Sequência desempata.</p>
               <div className="list">
                 {ranking.map((student) => (
                   <div className="row" key={student.id}>
