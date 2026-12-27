@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { dispatchStravaConnectedPush } from "./pushServer";
+import { enrichCrossSourceDuplicate, findCrossSourceDuplicate } from "./syncDedupeServer";
 import { getSupabaseAdminClient, normalizeServerSecret } from "./supabase";
 import { todayInSaoPaulo } from "./studentWeek";
 import {
@@ -354,7 +355,7 @@ async function updateActivityRow(
   }
 }
 
-async function importActivity(
+export async function importStravaActivity(
   admin: SupabaseClient,
   student: StravaStudent,
   connectedLocalDate: string,
@@ -402,6 +403,32 @@ async function importActivity(
       if (rematched) return rematched;
     }
     return "ignorado";
+  }
+
+  // Mesma corrida já veio pelo Garmin: conta uma vez só. Não cria
+  // registro novo; completa parciais/FC que faltavam e o feedback
+  // (sem tocar esforço/dor/comentário). Treino excluído pelo
+  // treinador não recasa pela outra fonte.
+  const fingerprint = {
+    startedAt: summary.startedAt, distanceKm: summary.distanceKm,
+    durationSeconds: summary.movingTimeSeconds,
+    avgHeartRate: summary.avgHeartRate, splitsCount: splits?.length,
+  };
+  const duplicate = await findCrossSourceDuplicate(admin, student.id, "garmin", fingerprint);
+  if (duplicate) {
+    if (duplicate.matchKind === "excluido") return "ja-registrado";
+    const planned = await plannedWorkoutsForMatch(admin, student.id, summary.localDate);
+    const outcome = matchStravaActivity(summary, planned);
+    const workoutId = duplicate.workoutId
+      || (outcome.kind === "avulso" ? null : outcome.workoutId);
+    await enrichCrossSourceDuplicate(admin, duplicate, { ...fingerprint, splits }, workoutId);
+    if (workoutId) {
+      const kind = duplicate.workoutId || outcome.kind === "ja-registrado"
+        ? "ja-registrado" as const : "feito" as const;
+      await applyStravaMatch(admin, student, summary, { kind, workoutId });
+      return kind;
+    }
+    return "ja-registrado";
   }
 
   const planned = await plannedWorkoutsForMatch(admin, student.id, summary.localDate);
@@ -460,7 +487,7 @@ export async function syncStudentActivities(
   for (const raw of activities) {
     const summary = summarizeStravaActivity(raw as never);
     if (!summary) { outcome.skipped += 1; continue; }
-    const result = await importActivity(
+    const result = await importStravaActivity(
       admin, student, connectedLocalDate, summary, backfillDays,
       { config, connection, fetchFn },
     );
@@ -693,7 +720,7 @@ export async function handleStravaWebhookEvent(
   if (!response.ok) return;
   const summary = summarizeStravaActivity(await response.json() as never);
   if (!summary) return;
-  await importActivity(
+  await importStravaActivity(
     admin, student, saoPauloDateOf(connection.connected_at), summary, 0,
     { config, connection: connection as ConnectionRow, fetchFn },
   );

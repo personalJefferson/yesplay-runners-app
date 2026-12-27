@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { dispatchGarminConnectedPush } from "./pushServer";
+import { enrichCrossSourceDuplicate, findCrossSourceDuplicate } from "./syncDedupeServer";
 import { getSupabaseAdminClient, normalizeServerSecret } from "./supabase";
 import { isImportableDate, saoPauloDateOf } from "./strava";
 import {
@@ -464,6 +465,34 @@ export async function importGarminActivity(
       if (rematched) return rematched;
     }
     return "ignorado";
+  }
+
+  // Mesma corrida já veio pelo Strava: conta uma vez só. Não cria
+  // registro novo; completa parciais/FC que faltavam e o feedback
+  // (sem tocar esforço/dor/comentário). Treino excluído pelo
+  // treinador não recasa pela outra fonte.
+  const fingerprint = {
+    startedAt: summary.startedAt, distanceKm: summary.distanceKm,
+    durationSeconds: summary.durationSeconds,
+    avgHeartRate: summary.avgHeartRate, splitsCount: summary.splits?.length,
+  };
+  const duplicate = await findCrossSourceDuplicate(admin, student.id, "strava", fingerprint);
+  if (duplicate) {
+    if (duplicate.matchKind === "excluido") return "ja-registrado";
+    const planned = await plannedWorkoutsForMatch(admin, student.id, summary.localDate);
+    const outcome = matchGarminActivity(summary, planned);
+    const workoutId = duplicate.workoutId
+      || (outcome.kind === "avulso" ? null : outcome.workoutId);
+    await enrichCrossSourceDuplicate(
+      admin, duplicate, { ...fingerprint, splits: summary.splits }, workoutId,
+    );
+    if (workoutId) {
+      const kind = duplicate.workoutId || outcome.kind === "ja-registrado"
+        ? "ja-registrado" as const : "feito" as const;
+      await applyGarminMatch(admin, student, summary, { kind, workoutId });
+      return kind;
+    }
+    return "ja-registrado";
   }
 
   const planned = await plannedWorkoutsForMatch(admin, student.id, summary.localDate);
