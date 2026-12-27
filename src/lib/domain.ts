@@ -80,6 +80,8 @@ export interface Workout {
   feedbackAt?: string;
   /** Resumo do Strava quando o treino veio sincronizado, para o treinador verificar. */
   strava?: import("./strava").StravaWorkoutData;
+  /** Resumo do Garmin quando o treino veio sincronizado, para o treinador verificar. */
+  garmin?: import("./garmin").GarminWorkoutData;
   /** Ciclo publicado ao qual o treino pertence (training_cycles). */
   cycleId?: string;
   cycleTitle?: string;

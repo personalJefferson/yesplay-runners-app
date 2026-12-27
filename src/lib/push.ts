@@ -1,4 +1,5 @@
 import { stravaConnectedCountLabel } from "./strava";
+import { garminConnectedAlertMessage } from "./garmin";
 
 /**
  * Notificações push (Web Push) da YesPlay Runners — lógica pura,
@@ -159,6 +160,21 @@ export function stravaConnectedPushPayload(input: {
     url: "/?view=alertas",
     view: "alertas",
     tag: `strava-conectado-${input.notificationId}`,
+  };
+}
+
+/** Aluno conectou o Garmin → aviso para o treinador acompanhar. */
+export function garminConnectedPushPayload(input: {
+  studentName: string;
+  connectedCount: number;
+  notificationId: string;
+}): PushPayload {
+  return {
+    title: "⌚ Garmin conectado",
+    body: garminConnectedAlertMessage(input.studentName, input.connectedCount),
+    url: "/?view=alertas",
+    view: "alertas",
+    tag: `garmin-conectado-${input.notificationId}`,
   };
 }
 

@@ -73,6 +73,7 @@ import { importWorkoutsPdf, type PdfImportResult } from "@/lib/pdfImport";
 import { feedbackStudentWorkouts, studentWeekLabel, studentWeekWindow, todayInSaoPaulo, visibleStudentWorkouts } from "@/lib/studentWeek";
 import { feedbackFormFromWorkout, feedbackSuccessMessage, hasPostedFeedback, preservedFeedbackNumbers } from "@/lib/feedbackNotice";
 import { manualLinkCandidateIds, parseStoredStravaSplits, stravaDataLines, stravaMatchLabel, stravaSplitRows } from "@/lib/strava";
+import { garminDataLines, garminMatchLabel } from "@/lib/garmin";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -258,6 +259,41 @@ function StravaDataBlock({ workout }: { workout: Workout }) {
     <div className="strava-data">
       <p style={{ margin: "2px 0" }}><strong>🏃 Dados do Strava</strong></p>
       {stravaDataLines(workout.distanceKm, workout.strava).map((line) => (
+        <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
+      ))}
+      {!!splitRows.length && (
+        <div className="strava-splits">
+          <p style={{ margin: "2px 0 6px" }}><strong>Parciais por km</strong></p>
+          {splitRows.map((row, index) => (
+            <div key={index} className="strava-split">
+              <span className="muted strava-split-label">{row.label}</span>
+              <span className="strava-split-bar">
+                <span style={{ width: `${row.widthPercent}%` }} />
+              </span>
+              <span className="strava-split-pace">
+                {row.paceLabel}
+                {row.avgHeartRate ? <span className="muted"> · {row.avgHeartRate} bpm</span> : null}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Bloco "Dados do Garmin" no treino sincronizado: feito × planejado,
+ * tempo, pace, FC e parciais por km, para Jefferson verificar no
+ * celular. Só resumo, sem mapa; visitante demo nunca tem esse dado.
+ */
+function GarminDataBlock({ workout }: { workout: Workout }) {
+  if (!workout.garmin) return null;
+  const splitRows = stravaSplitRows(workout.garmin.splits);
+  return (
+    <div className="strava-data">
+      <p style={{ margin: "2px 0" }}><strong>⌚ Dados do Garmin</strong></p>
+      {garminDataLines(workout.distanceKm, workout.garmin).map((line) => (
         <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
       ))}
       {!!splitRows.length && (
@@ -767,6 +803,16 @@ export default function Home() {
   const [stravaBusy, setStravaBusy] = useState(false);
   const [stravaNotice, setStravaNotice] = useState("");
   const stravaSyncedRef = useRef(false);
+  // Sincronização Garmin: estado vindo do servidor, sem token aqui.
+  const [garminStatus, setGarminStatus] = useState<{
+    configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
+    lastSyncAt?: string | null;
+    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string }[];
+  } | null>(null);
+  const [garminLinkChoice, setGarminLinkChoice] = useState<Record<string, string>>({});
+  const [garminBusy, setGarminBusy] = useState(false);
+  const [garminNotice, setGarminNotice] = useState("");
+  const garminSyncedRef = useRef(false);
   const [zoneCalcMessage, setZoneCalcMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
@@ -1425,6 +1471,109 @@ export default function Home() {
     }
     if (result) window.history.replaceState(null, "", window.location.pathname);
     void syncStrava();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role]);
+
+  // ---- Sincronização Garmin ----
+  // Aluno conecta uma vez; a Garmin envia o treino feito por push e,
+  // casando com o planejado do dia, marca feito sempre. Sem as chaves
+  // no servidor, o cartão aparece como "em preparação".
+  async function syncGarmin() {
+    if (!configured) return;
+    try {
+      const response = await fetch("/api/garmin/sync", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.activities) {
+        setGarminStatus(data);
+        if (data.matched > 0) {
+          setGarminNotice(`⌚ ${data.matched} treino(s) do Garmin sincronizado(s) e marcado(s) como feito. Complete esforço e dor em Como foi o treino?`);
+          await loadStudentsFromSupabase();
+        }
+      }
+    } catch {
+      // Sem rede agora: a próxima abertura confere de novo.
+    }
+  }
+
+  async function linkGarminActivity(activityId: string, workoutId: string) {
+    if (!configured || !workoutId) return;
+    setGarminBusy(true);
+    try {
+      const response = await fetch("/api/garmin/link", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ activityId, workoutId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (data.activities) setGarminStatus(data);
+      setGarminNotice(data.message || (response.ok
+        ? "⌚ Atividade vinculada ao treino da planilha."
+        : "Não deu para vincular agora. Tente de novo."));
+      if (response.ok) await loadStudentsFromSupabase();
+    } catch {
+      setGarminNotice("Não deu para vincular agora. Confira a internet e tente de novo.");
+    }
+    setGarminBusy(false);
+  }
+
+  async function connectGarmin() {
+    setGarminBusy(true);
+    setGarminNotice("");
+    try {
+      const response = await fetch("/api/garmin/connect", {
+        method: "POST", headers: await authHeaders(), body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.url) {
+        window.location.href = data.url;
+        return;
+      }
+      setGarminNotice(data.message || "Não deu para começar a conexão com o Garmin. Tente de novo.");
+      if (data.configured === false) setGarminStatus({ configured: false, connected: false, activities: [], message: data.message });
+    } catch {
+      setGarminNotice("Não deu para começar a conexão com o Garmin. Confira a internet e tente de novo.");
+    }
+    setGarminBusy(false);
+  }
+
+  async function disconnectGarmin() {
+    setGarminBusy(true);
+    try {
+      const response = await fetch("/api/garmin/disconnect", {
+        method: "POST", headers: await authHeaders(), body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        setGarminStatus((current) => current ? { ...current, connected: false, activities: [] } : current);
+        setGarminNotice(data.message || "Garmin desconectado.");
+      } else {
+        setGarminNotice(data.message || "Não deu para desconectar agora. Tente de novo.");
+      }
+    } catch {
+      setGarminNotice("Não deu para desconectar agora. Tente de novo.");
+    }
+    setGarminBusy(false);
+  }
+
+  // Volta do Garmin (?garmin=conectado/erro) e conferência ao abrir.
+  useEffect(() => {
+    if (!configured || role !== "student" || garminSyncedRef.current) return;
+    garminSyncedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("garmin");
+    if (result === "conectado") {
+      setGarminNotice("✅ Garmin conectado! Seus treinos feitos entram sozinhos no app a partir de hoje.");
+      setView("semana");
+    } else if (result === "erro") {
+      setGarminNotice(params.get("garminMensagem") || "A conexão com o Garmin não foi concluída.");
+      setView("semana");
+    }
+    if (result) window.history.replaceState(null, "", window.location.pathname);
+    void syncGarmin();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configured, role]);
 
@@ -2669,7 +2818,7 @@ export default function Home() {
     setBillingForm({ billingStartDate: billing.billingStartDate, dueDay: String(billing.dueDay) });
     const billingNow = billingCycleState(billing, todayInSaoPaulo(), false);
     const referenceMonth = billingNow.referenceMonth;
-    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult, stravaResult] = await Promise.all([
+    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult, stravaResult, garminResult] = await Promise.all([
       // paid_reported_at ("Já paguei" aguardando conferência) vem do SQL
       // dos avisos; sem ele, busca sem a coluna e o resto segue normal.
       (async () => {
@@ -2732,6 +2881,14 @@ export default function Home() {
           .in("student_id", studentIds)
           .not("workout_id", "is", null);
       })(),
+      // Resumo do Garmin para o treinador verificar (mesma regra de
+      // leitura do Strava). Sem a tabela (SQL não executado), o resto
+      // segue normal e o cartão mostra o que falta ativar.
+      supabase
+        .from("garmin_activities")
+        .select("workout_id, started_at, local_date, distance_km, duration_seconds, avg_pace_seconds, avg_heart_rate, splits")
+        .in("student_id", studentIds)
+        .not("workout_id", "is", null),
     ]);
     const paymentByStudent = new Map((paymentRows || []).map((row) => [row.student_id, row.status]));
     setPaidReportedByStudent(Object.fromEntries(
@@ -2745,6 +2902,9 @@ export default function Home() {
     const feedbackByWorkout = new Map((feedbackRows || []).map((row) => [row.workout_id, row]));
     const stravaByWorkout = new Map(
       (stravaResult.error ? [] : stravaResult.data || []).map((row) => [row.workout_id, row]),
+    );
+    const garminByWorkout = new Map(
+      (garminResult.error ? [] : garminResult.data || []).map((row) => [row.workout_id, row]),
     );
     const loadedWorkouts: Workout[] = (workoutRows || []).map((row) => {
       const fb = feedbackByWorkout.get(row.id);
@@ -2784,6 +2944,32 @@ export default function Home() {
           }
           // Reserva: feedback nascido do Strava sem linha de atividade.
           if (fb?.source === "strava" && fb.actual_km != null) {
+            return {
+              distanceKm: Number(fb.actual_km),
+              movingTimeSeconds: fb.duration_minutes ? Math.round(Number(fb.duration_minutes) * 60) : undefined,
+              avgPaceSeconds: paceSeconds || undefined,
+              avgHeartRate: fb.avg_heart_rate ? Number(fb.avg_heart_rate) : undefined,
+              localDate: row.scheduled_on || undefined,
+            };
+          }
+          return undefined;
+        })(),
+        garmin: (() => {
+          const activity = garminByWorkout.get(row.id);
+          if (activity) {
+            return {
+              distanceKm: Number(activity.distance_km || 0),
+              movingTimeSeconds: Number(activity.duration_seconds || 0) || undefined,
+              avgPaceSeconds: activity.avg_pace_seconds ? Number(activity.avg_pace_seconds) : undefined,
+              avgHeartRate: activity.avg_heart_rate ? Number(activity.avg_heart_rate) : undefined,
+              startedAt: activity.started_at || undefined,
+              localDate: activity.local_date || undefined,
+              splits: parseStoredStravaSplits(
+                (activity as { splits?: unknown }).splits,
+              ),
+            };
+          }
+          if (fb?.source === "garmin" && fb.actual_km != null) {
             return {
               distanceKm: Number(fb.actual_km),
               movingTimeSeconds: fb.duration_minutes ? Math.round(Number(fb.duration_minutes) * 60) : undefined,
@@ -5512,6 +5698,9 @@ export default function Home() {
                     ...(own.some((workout) => workout.strava)
                       ? [{ id: "strava" as PublishedWorkoutFilter, label: `🏃 Strava (${own.filter((workout) => workout.strava).length})` }]
                       : []),
+                    ...(own.some((workout) => workout.garmin)
+                      ? [{ id: "garmin" as PublishedWorkoutFilter, label: `⌚ Garmin (${own.filter((workout) => workout.garmin).length})` }]
+                      : []),
                     { id: "nao-feitos", label: `Não feitos (${filterPublishedWorkouts(own, "nao-feitos").length})` },
                   ];
                   return (
@@ -5600,6 +5789,8 @@ export default function Home() {
                       ? "Nenhum treino adaptado ainda"
                       : workoutFilter === "strava"
                         ? "Nenhum treino sincronizado do Strava ainda"
+                        : workoutFilter === "garmin"
+                          ? "Nenhum treino sincronizado do Garmin ainda"
                         : "Nenhum treino não feito ou sem registro";
                   return (
                     <article className="card">
@@ -5619,7 +5810,7 @@ export default function Home() {
                     <h3>{group.title}</h3>
                     <p className="muted">
                       {group.workouts.length} treino{group.workouts.length === 1 ? "" : "s"}{" "}
-                      {workoutFilter === "feitos" ? "feito" : workoutFilter === "adaptados" ? "adaptado" : workoutFilter === "nao-feitos" ? "não feito" : workoutFilter === "strava" ? "do Strava" : "publicado"}
+                      {workoutFilter === "feitos" ? "feito" : workoutFilter === "adaptados" ? "adaptado" : workoutFilter === "nao-feitos" ? "não feito" : workoutFilter === "strava" ? "do Strava" : workoutFilter === "garmin" ? "do Garmin" : "publicado"}
                       {group.workouts.length === 1 ? "" : "s"}
                       {group.startsOn ? ` · início em ${formatWorkoutDate(group.startsOn)}` : ""}
                     </p>
@@ -5675,6 +5866,8 @@ export default function Home() {
                                     <h3>{workout.title} · {String(workout.distanceKm).replace(".", ",")} km</h3>
                                     <WorkoutDescription description={workout.description} />
                                     <StravaDataBlock workout={workout} />
+                        <GarminDataBlock workout={workout} />
+                                    <GarminDataBlock workout={workout} />
                                     {(workout.effort || workout.pain) && (
                                       <p className="muted">
                                         {workout.effort ? `Esforço ${workout.effort}/10` : ""}
@@ -6111,6 +6304,94 @@ export default function Home() {
                     <p className="muted" style={{ marginTop: 8 }}>
                       Na tela do Strava, deixe marcada a permissão de ler suas atividades
                       (incluindo as privadas). <a href="/privacidade">Como usamos esses dados</a>
+                    </p>
+                  </>
+                )}
+              </article>
+              <article className="card" id="garmin-sync">
+                <h2>⌚ Garmin</h2>
+                {garminNotice && <p className="notice success" role="status" style={{ marginBottom: 12 }}>{garminNotice}</p>}
+                {!garminStatus || garminStatus.setupMissing || garminStatus.configured === false ? (
+                  <p className="muted">{garminStatus?.message || "⌚ Garmin em preparação: a conexão ainda não foi ativada. Assim que estiver pronta, o botão Conectar Garmin aparece aqui. Por enquanto, registre o treino como antes."}</p>
+                ) : garminStatus.connected ? (
+                  <>
+                    <p className="muted">
+                      <strong>Garmin conectado ✓</strong> Seus treinos feitos entram sozinhos no app
+                      e, casando com o treino do dia, já marcam como feito. Depois é só completar
+                      esforço e dor em <strong>Como foi o treino?</strong>
+                    </p>
+                    {!!garminStatus.activities.length && (
+                      <div className="list" style={{ marginTop: 10 }}>
+                        {garminStatus.activities.slice(0, 5).map((activity) => {
+                          const linkCandidates = activity.matchKind === "avulso" || activity.matchKind === "excluido"
+                            ? manualLinkCandidateIds(activity.localDate, studentWeekWorkouts.map((workout) => ({
+                              id: workout.id,
+                              scheduledOn: workout.scheduledOn,
+                              weekday: workout.weekday,
+                              plannedKm: workout.distanceKm,
+                              status: workout.status === "pendente" ? "pending" : workout.status,
+                              hasFeedback: hasPostedFeedback(workout),
+                            })))
+                            : [];
+                          const chosenWorkoutId = garminLinkChoice[activity.id] || linkCandidates[0] || "";
+                          return (
+                          <div className="row" key={activity.id}>
+                            <div>
+                              <h3>{activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                              <p className="muted">
+                                {garminMatchLabel(activity.matchKind)}
+                                {activity.avgHeartRate ? ` · FC média ${Math.round(activity.avgHeartRate)} bpm` : ""}
+                              </p>
+                              {(activity.matchKind === "avulso" || activity.matchKind === "excluido") && !!linkCandidates.length && (
+                                <div className="actions" style={{ marginTop: 8, alignItems: "center" }}>
+                                  <select
+                                    aria-label="Treino da planilha para vincular"
+                                    value={chosenWorkoutId}
+                                    onChange={(e) => setGarminLinkChoice((current) => ({ ...current, [activity.id]: e.target.value }))}
+                                  >
+                                    {linkCandidates.map((workoutId) => {
+                                      const workout = studentWeekWorkouts.find((item) => item.id === workoutId);
+                                      return workout ? (
+                                        <option key={workout.id} value={workout.id}>
+                                          {workoutDayLabel(workout)} — {workout.title} · {workout.distanceKm} km
+                                        </option>
+                                      ) : null;
+                                    })}
+                                  </select>
+                                  <button type="button" className="btn small" disabled={garminBusy || !chosenWorkoutId}
+                                    onClick={() => void linkGarminActivity(activity.id, chosenWorkoutId)}>
+                                    Vincular a este treino
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="actions" style={{ marginTop: 12 }}>
+                      <button type="button" className="btn small" disabled={garminBusy} onClick={() => void disconnectGarmin()}>
+                        Desconectar Garmin
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="muted">
+                      Tem relógio Garmin? Conecte uma vez e o treino feito entra sozinho no app,
+                      sem exportar arquivo. Só o resumo entra (distância, tempo, pace, FC e
+                      parciais por km), sem mapa. Seu treinador vê o resumo dos seus treinos;
+                      nenhum outro aluno vê.
+                    </p>
+                    <div className="actions" style={{ marginTop: 12 }}>
+                      <button type="button" className="btn primary" disabled={garminBusy} onClick={() => void connectGarmin()}>
+                        {garminBusy ? "Abrindo o Garmin..." : "Conectar Garmin"}
+                      </button>
+                    </div>
+                    <p className="muted" style={{ marginTop: 8 }}>
+                      Na tela do Garmin Connect, deixe marcada a permissão de compartilhar
+                      atividades. <a href="/privacidade">Como usamos esses dados</a>
                     </p>
                   </>
                 )}
