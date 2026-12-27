@@ -939,6 +939,13 @@ export default function Home() {
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
   const ranking = useMemo(() => rankStudents(students), [students]);
+  // Lista completa do ranking vinda do servidor: o aluno só carrega o
+  // próprio cadastro, então sem isto o ranking dele tinha só ele.
+  // Vem só nome, contagem e sequência dos colegas (0 inclusive).
+  const [serverRanking, setServerRanking] = useState<
+    { name: string; completedWorkouts: number; streak: number; position: number; isSelf: boolean }[] | null
+  >(null);
+  const [rankingLoading, setRankingLoading] = useState(false);
   const filteredStudents = useMemo(() => {
     const term = normalizeSearch(studentSearch);
     if (!term) return students;
@@ -1195,6 +1202,28 @@ export default function Home() {
       ? { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` }
       : { "Content-Type": "application/json" };
   }
+
+  // Ao abrir o Ranking como aluno, busca a lista completa no servidor.
+  useEffect(() => {
+    if (!configured || role !== "student" || view !== "ranking") return;
+    let cancelled = false;
+    setRankingLoading(true);
+    void (async () => {
+      try {
+        const response = await fetch("/api/ranking", { headers: await authHeaders() });
+        const data = await response.json().catch(() => ({}));
+        if (!cancelled && response.ok && Array.isArray(data.rows)) {
+          setServerRanking(data.rows);
+        }
+      } catch {
+        // Sem a lista do servidor, a tela mostra o que já tem carregado.
+      } finally {
+        if (!cancelled) setRankingLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role, view]);
 
   // ---- Notificações push no celular (como WhatsApp) ----
   // Cada aparelho ativa uma vez no botão. O disparo é do servidor, que
@@ -6740,17 +6769,35 @@ export default function Home() {
               <h2 id="titulo-ranking">Ranking YesPlay Runners</h2>
               <p className="muted">Todos juntos, por quantidade de treinos realizados. Feito e adaptado contam igual: quem adaptou não deixou de treinar. Sequência desempata.</p>
               <div className="list">
-                {ranking.map((student) => (
-                  <div className="row" key={student.id}>
-                    <span className="rank-number">{student.position}º</span>
+                {(role === "student" && serverRanking
+                  ? serverRanking.map((row) => ({
+                      key: `${row.position}-${row.name}`,
+                      position: row.position,
+                      name: row.isSelf ? `${row.name} (você)` : row.name,
+                      streak: row.streak,
+                      completedWorkouts: row.completedWorkouts,
+                    }))
+                  : ranking.map((student) => ({
+                      key: student.id,
+                      position: student.position,
+                      name: student.name,
+                      streak: student.streak,
+                      completedWorkouts: student.completedWorkouts,
+                    }))
+                ).map((row) => (
+                  <div className="row" key={row.key}>
+                    <span className="rank-number">{row.position}º</span>
                     <div style={{ flex: 1 }}>
-                      <h3>{student.name}</h3>
-                      <p className="muted">sequência de {student.streak}</p>
+                      <h3>{row.name}</h3>
+                      <p className="muted">sequência de {row.streak}</p>
                     </div>
-                    <strong>{completedWorkoutsLabel(student.completedWorkouts)}</strong>
+                    <strong>{completedWorkoutsLabel(row.completedWorkouts)}</strong>
                   </div>
                 ))}
-                {!ranking.length && <p className="muted">Nenhum aluno no ranking ainda.</p>}
+                {role === "student" && rankingLoading && !serverRanking && (
+                  <p className="muted">Carregando a lista completa…</p>
+                )}
+                {!ranking.length && !serverRanking?.length && <p className="muted">Nenhum aluno no ranking ainda.</p>}
               </div>
             </section>
           )}
