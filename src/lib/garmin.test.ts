@@ -97,4 +97,16 @@ describe("Garmin: casamento com a planilha", () => {
     expect(garminPermissionGranted(["HEALTH_EXPORT"])).toBe(false);
     expect(garminPermissionGranted(null)).toBe(false);
   });
+
+  it("aceita o formato real atual da Garmin: objeto com permissions", () => {
+    // Resposta real do endpoint de permissões (Start Guide 1.2.0+):
+    // { "permissions": ["ACTIVITY_EXPORT", ...] }, não lista pura.
+    expect(garminPermissionGranted({
+      permissions: ["ACTIVITY_EXPORT", "HEALTH_EXPORT", "WORKOUT_IMPORT", "COURSE_IMPORT"],
+    })).toBe(true);
+    expect(garminPermissionGranted({ permissions: ["HEALTH_EXPORT"] })).toBe(false);
+    expect(garminPermissionGranted({ permissions: [] })).toBe(false);
+    expect(garminPermissionGranted({})).toBe(false);
+    expect(garminPermissionGranted([{ permission: "activity_export" }])).toBe(true);
+  });
 });

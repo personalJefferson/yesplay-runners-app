@@ -15,6 +15,7 @@ import {
   garminConnectedDedupeKey,
   garminPermissionGranted,
   isGarminSetupMissing,
+  normalizeGarminPermissions,
   isSyncableGarminType,
   matchGarminActivity,
   shouldNotifyGarminConnection,
@@ -226,18 +227,29 @@ export async function completeGarminConnection(
     return { ok: false, message: "O Garmin não aceitou a conexão. Toque em Conectar Garmin e tente de novo." };
   }
   const headers = { Authorization: `Bearer ${tokens.access_token}` };
-  const [idResponse, permissionsResponse] = await Promise.all([
-    fetchFn(`${GARMIN_API}/user/id`, { headers }),
-    fetchFn(`${GARMIN_API}/user/permissions`, { headers }),
-  ]);
+  const idResponse = await fetchFn(`${GARMIN_API}/user/id`, { headers });
   if (!idResponse.ok) {
     return { ok: false, message: "O Garmin não devolveu a conta do aluno. Tente conectar de novo." };
   }
   const { userId } = await idResponse.json() as { userId?: string };
   if (!userId) return { ok: false, message: "O Garmin não devolveu a conta do aluno. Tente conectar de novo." };
-  const permissions = permissionsResponse.ok
-    ? await permissionsResponse.json() as unknown
-    : null;
+  // A permissão recém-autorizada pode demorar um instante a propagar, e a
+  // resposta atual vem como { permissions: [...] } (Start Guide 1.2.0+).
+  // Consulta de novo algumas vezes antes de desistir — sem afrouxar a
+  // exigência: só conecta com ACTIVITY_EXPORT confirmado pela Garmin.
+  let permissions: string[] = [];
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, attempt * 900));
+    try {
+      const permissionsResponse = await fetchFn(`${GARMIN_API}/user/permissions`, { headers });
+      if (permissionsResponse.ok) {
+        permissions = normalizeGarminPermissions(await permissionsResponse.json() as unknown);
+      }
+    } catch {
+      // Falha de rede na consulta: tenta de novo na próxima volta.
+    }
+    if (garminPermissionGranted(permissions)) break;
+  }
   if (!garminPermissionGranted(permissions)) {
     return {
       ok: false,
@@ -263,7 +275,7 @@ export async function completeGarminConnection(
     access_token: tokens.access_token,
     refresh_token: tokens.refresh_token,
     expires_at: new Date(Date.now() + tokens.expires_in * 1000).toISOString(),
-    permissions: (permissions as string[]).join(","),
+    permissions: permissions.join(","),
     connected_at: connectedAt,
     updated_at: connectedAt,
   }, { onConflict: "student_id" });
@@ -577,7 +589,7 @@ export async function handleGarminPush(
       await removeGarminConnectionByUserId(admin, item.userId);
     } else {
       await admin.from("garmin_connections")
-        .update({ permissions: (item.permissions || []).join(","), updated_at: new Date().toISOString() })
+        .update({ permissions: normalizeGarminPermissions(item.permissions).join(","), updated_at: new Date().toISOString() })
         .eq("garmin_user_id", item.userId);
     }
   }

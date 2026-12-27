@@ -260,6 +260,41 @@ export function shouldNotifyGarminConnection(existingConnection: unknown): boole
   return !existingConnection;
 }
 
+/**
+ * Permissões devolvidas pela Garmin, normalizadas para lista de textos.
+ * O Start Guide 1.2.0 atualizou a resposta do endpoint de permissões:
+ * na prática ela vem como objeto `{ "permissions": ["ACTIVITY_EXPORT", ...] }`,
+ * e versões antigas devolviam a lista pura `["ACTIVITY_EXPORT", ...]`.
+ * Aceitar os dois formatos (e itens como objeto) sem afrouxar a exigência:
+ * só conta se ACTIVITY_EXPORT estiver de fato na lista.
+ */
+export function normalizeGarminPermissions(permissions: unknown): string[] {
+  const raw: unknown[] = Array.isArray(permissions)
+    ? permissions
+    : permissions && typeof permissions === "object"
+      ? (() => {
+          const record = permissions as Record<string, unknown>;
+          for (const key of ["permissions", "userPermissions", "grantedPermissions"]) {
+            if (Array.isArray(record[key])) return record[key] as unknown[];
+          }
+          return [];
+        })()
+      : typeof permissions === "string"
+        ? permissions.split(",")
+        : [];
+  const names = raw.map((item) => {
+    if (typeof item === "string") return item;
+    if (item && typeof item === "object") {
+      const record = item as Record<string, unknown>;
+      for (const key of ["permission", "name", "type", "value"]) {
+        if (typeof record[key] === "string") return record[key] as string;
+      }
+    }
+    return "";
+  });
+  return [...new Set(names.map((name) => name.trim().toUpperCase()).filter(Boolean))];
+}
+
 export function garminPermissionGranted(permissions: unknown): boolean {
-  return Array.isArray(permissions) && permissions.includes(GARMIN_PERMISSION);
+  return normalizeGarminPermissions(permissions).includes(GARMIN_PERMISSION);
 }
