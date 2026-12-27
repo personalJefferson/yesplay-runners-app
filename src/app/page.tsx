@@ -75,6 +75,7 @@ import { feedbackFormFromWorkout, feedbackSuccessMessage, hasPostedFeedback, pre
 import { manualLinkCandidateIds, parseStoredStravaSplits, stravaDataLines, stravaMatchLabel, stravaSplitRows } from "@/lib/strava";
 import { garminDataLines, garminMatchLabel } from "@/lib/garmin";
 import { garminExportResultLabel, type GarminExportResultLine } from "@/lib/garminExport";
+import { avulsaFeedbackLabel, raceOnActivityDate } from "@/lib/avulsaFeedback";
 import {
   billingCycleState,
   billingReferenceLabel,
@@ -798,7 +799,7 @@ export default function Home() {
   const [stravaStatus, setStravaStatus] = useState<{
     configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
     lastSyncAt?: string | null;
-    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string }[];
+    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string; effort?: number; pain?: string; comment?: string }[];
   } | null>(null);
   const [stravaLinkChoice, setStravaLinkChoice] = useState<Record<string, string>>({});
   const [stravaBusy, setStravaBusy] = useState(false);
@@ -809,13 +810,24 @@ export default function Home() {
     configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
     canExport?: boolean; exportSetupMissing?: boolean; exportMessage?: string;
     lastSyncAt?: string | null;
-    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string }[];
+    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string; effort?: number; pain?: string; comment?: string }[];
   } | null>(null);
   const [garminLinkChoice, setGarminLinkChoice] = useState<Record<string, string>>({});
   const [garminBusy, setGarminBusy] = useState(false);
   const [garminNotice, setGarminNotice] = useState("");
   const [garminExportResults, setGarminExportResults] = useState<GarminExportResultLine[]>([]);
   const garminSyncedRef = useRef(false);
+  // Feedback da corrida avulsa (prova fora da planilha): formulário
+  // aberto na própria atividade do Strava/Garmin.
+  const [avulsaForm, setAvulsaForm] = useState<{
+    source: "strava" | "garmin"; activityId: string; effort: number; pain: string; comment: string;
+  } | null>(null);
+  const [avulsaBusy, setAvulsaBusy] = useState(false);
+  // Avulsas do aluno selecionado, para o treinador ver o feedback.
+  const [coachAvulsas, setCoachAvulsas] = useState<{
+    id: string; source: "strava" | "garmin"; localDate: string; distanceKm: number;
+    avgHeartRate?: number; effort?: number; pain?: string; comment?: string;
+  }[]>([]);
   const [zoneCalcMessage, setZoneCalcMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
@@ -937,6 +949,46 @@ export default function Home() {
   }, [feedbackSuccess]);
 
   const selectedStudent = students.find((student) => student.id === selectedStudentId) || students[0];
+  // Corridas avulsas (prova fora da planilha) do aluno selecionado,
+  // com o feedback que ele postou. Só treinador; visitante demo não
+  // consulta tabela real. Sem as colunas do feedback, lista o resumo.
+  useEffect(() => {
+    if (view !== "treinos" || role !== "coach" || !configured || !selectedStudent) {
+      setCoachAvulsas([]);
+      return;
+    }
+    let cancelled = false;
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    const load = async (table: "strava_activities" | "garmin_activities", source: "strava" | "garmin") => {
+      const withFeedback = await supabase.from(table)
+        .select("id, local_date, distance_km, avg_heart_rate, effort, pain, comment")
+        .eq("student_id", selectedStudent.id).eq("match_kind", "avulso")
+        .order("local_date", { ascending: false }).limit(10);
+      const rows = withFeedback.error
+        ? (await supabase.from(table)
+          .select("id, local_date, distance_km, avg_heart_rate")
+          .eq("student_id", selectedStudent.id).eq("match_kind", "avulso")
+          .order("local_date", { ascending: false }).limit(10)).data
+        : withFeedback.data;
+      return ((rows || []) as Record<string, any>[]).map((row) => ({
+        id: row.id, source, localDate: String(row.local_date).slice(0, 10),
+        distanceKm: Number(row.distance_km || 0),
+        avgHeartRate: row.avg_heart_rate != null ? Number(row.avg_heart_rate) : undefined,
+        effort: row.effort ?? undefined, pain: row.pain || undefined,
+        comment: row.comment || undefined,
+      }));
+    };
+    void Promise.all([load("strava_activities", "strava"), load("garmin_activities", "garmin")])
+      .then(([strava, garmin]) => {
+        if (!cancelled) {
+          setCoachAvulsas([...strava, ...garmin].sort((a, b) => b.localDate.localeCompare(a.localDate)));
+        }
+      })
+      .catch(() => { if (!cancelled) setCoachAvulsas([]); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, role, configured, selectedStudent?.id]);
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
   const ranking = useMemo(() => rankStudents(students), [students]);
   // Lista completa do ranking vinda do servidor: o aluno só carrega o
@@ -1550,6 +1602,87 @@ export default function Home() {
       setGarminNotice("Não deu para vincular agora. Confira a internet e tente de novo.");
     }
     setGarminBusy(false);
+  }
+
+  // Feedback da corrida avulsa (prova/corrida fora da planilha):
+  // esforço, dor e comentário na própria atividade sincronizada,
+  // sem virar treino planejado e sem contar no ranking.
+  async function saveAvulsaFeedback() {
+    if (!configured || !avulsaForm || avulsaBusy) return;
+    setAvulsaBusy(true);
+    const setNotice = avulsaForm.source === "garmin" ? setGarminNotice : setStravaNotice;
+    try {
+      const response = await fetch(`/api/${avulsaForm.source}/feedback`, {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          activityId: avulsaForm.activityId,
+          effort: avulsaForm.effort,
+          pain: avulsaForm.pain,
+          comment: avulsaForm.comment,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (data.activities) {
+        if (avulsaForm.source === "garmin") setGarminStatus(data);
+        else setStravaStatus(data);
+      }
+      setNotice(data.message || (response.ok
+        ? "Feedback da corrida avulsa salvo."
+        : "Não deu para salvar o feedback agora. Tente de novo."));
+      if (response.ok) setAvulsaForm(null);
+    } catch {
+      setNotice("Não deu para salvar o feedback agora. Confira a internet e tente de novo.");
+    }
+    setAvulsaBusy(false);
+  }
+
+  function renderAvulsaFeedback(
+    source: "strava" | "garmin",
+    activity: { id: string; localDate: string; effort?: number; pain?: string; comment?: string },
+  ) {
+    const race = raceOnActivityDate(currentStudentRaces, activity.localDate);
+    const open = avulsaForm?.source === source && avulsaForm.activityId === activity.id;
+    return (
+      <div style={{ marginTop: 6 }}>
+        {race && <p className="muted">🏁 Dia da sua prova: {race.name}</p>}
+        <p className="muted"><strong>{avulsaFeedbackLabel(activity)}</strong></p>
+        {!open && (
+          <div className="actions" style={{ marginTop: 8 }}>
+            <button type="button" className="btn small" onClick={() => setAvulsaForm({
+              source, activityId: activity.id,
+              effort: activity.effort || 7, pain: activity.pain || "", comment: activity.comment || "",
+            })}>
+              {activity.effort ? "Editar esforço e dor" : "Completar esforço e dor"}
+            </button>
+          </div>
+        )}
+        {open && avulsaForm && (
+          <div className="form" style={{ marginTop: 8 }}>
+            <label>Esforço percebido: {avulsaForm.effort}/10
+              <input type="range" min="1" max="10" value={avulsaForm.effort}
+                onChange={(e) => setAvulsaForm({ ...avulsaForm, effort: Number(e.target.value) })} />
+            </label>
+            <label>Dor ou desconforto
+              <input placeholder="Ex.: joelho direito leve" value={avulsaForm.pain}
+                onChange={(e) => setAvulsaForm({ ...avulsaForm, pain: e.target.value })} />
+            </label>
+            <label>Comentário
+              <textarea placeholder="Conta como foi a prova/corrida, o que sentiu." value={avulsaForm.comment}
+                onChange={(e) => setAvulsaForm({ ...avulsaForm, comment: e.target.value })} />
+            </label>
+            <div className="actions">
+              <button type="button" className="btn primary small" disabled={avulsaBusy}
+                onClick={() => void saveAvulsaFeedback()}>
+                {avulsaBusy ? "Salvando…" : "Salvar feedback"}
+              </button>
+              <button type="button" className="btn small" disabled={avulsaBusy}
+                onClick={() => setAvulsaForm(null)}>Cancelar</button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
   }
 
   async function connectGarmin() {
@@ -5274,7 +5407,24 @@ export default function Home() {
                       exclua só a ativa — feitos, feedback, evolução e ranking ficam.
                     </p>
                   )}
-                  {renderDeleteActivePlan()}
+                  {!!coachAvulsas.length && (
+                  <div style={{ marginTop: 14 }}>
+                    <h3>🏁 Corridas avulsas (provas e fora da planilha)</h3>
+                    <p className="muted">Não contam no ranking. Feedback que o aluno postou na corrida:</p>
+                    <div className="list">
+                      {coachAvulsas.map((activity) => (
+                        <div className="row" key={`${activity.source}-${activity.id}`}>
+                          <div>
+                            <h3>{activity.source === "strava" ? "🏃 Strava" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                            {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
+                            <p className="muted"><strong>{avulsaFeedbackLabel(activity)}</strong></p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {renderDeleteActivePlan()}
                   {selectedMonthAnalysis && (
                     <div className="notice" role="status">
                       <strong>Como foi o último mês de {selectedStudent.name}</strong>
@@ -6324,6 +6474,7 @@ export default function Home() {
                                   <strong> Buscar últimos 7 dias</strong> que ela casa sozinha.
                                 </p>
                               )}
+                              {activity.matchKind === "avulso" && renderAvulsaFeedback("strava", activity)}
                             </div>
                           </div>
                           );
@@ -6416,6 +6567,7 @@ export default function Home() {
                                   </button>
                                 </div>
                               )}
+                              {activity.matchKind === "avulso" && renderAvulsaFeedback("garmin", activity)}
                             </div>
                           </div>
                           );
@@ -6569,19 +6721,24 @@ export default function Home() {
                 )}
               </article>
               <EvolutionCharts student={currentStudent} workouts={workouts} />
-              {!!stravaStatus?.activities.some((activity) => activity.matchKind === "avulso") && (
+              {((stravaStatus?.activities.some((activity) => activity.matchKind === "avulso")) ||
+                (garminStatus?.activities.some((activity) => activity.matchKind === "avulso"))) && (
                 <article className="card">
-                  <h3>🏃 Atividades avulsas do Strava</h3>
-                  <p className="muted">Corridas fora dos dias de treino planejado: ficam na sua evolução, sem mexer no ranking.</p>
+                  <h3>🏁 Corridas avulsas (provas e fora da planilha)</h3>
+                  <p className="muted">Corridas fora dos dias de treino planejado: ficam na sua evolução, sem mexer no ranking. Complete esforço e dor para o treinador acompanhar.</p>
                   <div className="list">
-                    {stravaStatus.activities.filter((activity) => activity.matchKind === "avulso").map((activity) => (
-                      <div className="row" key={activity.id}>
-                        <div>
-                          <h3>{activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
-                          {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
-                        </div>
-                      </div>
-                    ))}
+                    {(["strava", "garmin"] as const).flatMap((source) =>
+                      ((source === "strava" ? stravaStatus : garminStatus)?.activities || [])
+                        .filter((activity) => activity.matchKind === "avulso")
+                        .map((activity) => (
+                          <div className="row" key={`${source}-${activity.id}`}>
+                            <div>
+                              <h3>{source === "strava" ? "🏃 Strava" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                              {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
+                              {renderAvulsaFeedback(source, activity)}
+                            </div>
+                          </div>
+                        )))}
                   </div>
                 </article>
               )}

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "crypto";
+import { carriedAvulsaFeedback } from "./avulsaFeedbackServer";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { dispatchGarminConnectedPush } from "./pushServer";
 import { enrichCrossSourceDuplicate, findCrossSourceDuplicate } from "./syncDedupeServer";
@@ -369,6 +370,7 @@ async function applyGarminMatch(
   student: GarminStudent,
   summary: GarminActivitySummary,
   outcome: { kind: "feito" | "ja-registrado"; workoutId: string },
+  carried?: { effort?: number; pain?: string; comment?: string },
 ) {
   const { workoutId } = outcome;
   if (outcome.kind === "feito") {
@@ -382,6 +384,9 @@ async function applyGarminMatch(
       avg_heart_rate: summary.avgHeartRate ?? null,
       source: "garmin",
       garmin_activity_id: summary.garminActivityId,
+      effort: carried?.effort ?? null,
+      pain: carried?.pain ?? null,
+      comment: carried?.comment ?? null,
       updated_at: new Date().toISOString(),
     }, { onConflict: "workout_id", ignoreDuplicates: true });
     await admin.from("workouts").update({ status: "done", updated_at: new Date().toISOString() })
@@ -398,7 +403,7 @@ async function applyGarminMatch(
   }
   const { data: feedback } = await admin
     .from("workout_feedback")
-    .select("id, actual_km, avg_pace_seconds, avg_heart_rate, garmin_activity_id, duration_minutes")
+    .select("id, actual_km, avg_pace_seconds, avg_heart_rate, garmin_activity_id, duration_minutes, effort, pain, comment")
     .eq("workout_id", workoutId).maybeSingle();
   if (!feedback) return;
   const fill: Record<string, unknown> = {};
@@ -413,6 +418,10 @@ async function applyGarminMatch(
     fill.duration_minutes = Math.round((summary.durationSeconds / 60) * 100) / 100;
   }
   if (feedback.garmin_activity_id == null) fill.garmin_activity_id = summary.garminActivityId;
+  // Feedback postado na avulsa acompanha, sem sobrescrever o manual.
+  if (feedback.effort == null && carried?.effort) fill.effort = carried.effort;
+  if (!feedback.pain && carried?.pain) fill.pain = carried.pain;
+  if (!feedback.comment && carried?.comment) fill.comment = carried.comment;
   if (Object.keys(fill).length) {
     await admin.from("workout_feedback").update(fill).eq("id", feedback.id);
   }
@@ -432,7 +441,7 @@ async function rematchStandaloneActivity(
     updated_at: new Date().toISOString(),
   }).eq("id", activityRowId).eq("match_kind", "avulso");
   if (error) return null;
-  await applyGarminMatch(admin, student, summary, outcome);
+  await applyGarminMatch(admin, student, summary, outcome, await carriedAvulsaFeedback(admin, "garmin", activityRowId));
   return outcome.kind;
 }
 
@@ -588,7 +597,7 @@ export async function linkGarminActivityToWorkout(
     durationSeconds: Number(activity.duration_seconds || 0),
     avgPaceSeconds: activity.avg_pace_seconds ?? undefined,
     avgHeartRate: activity.avg_heart_rate != null ? Number(activity.avg_heart_rate) : undefined,
-  }, { kind: "feito", workoutId });
+  }, { kind: "feito", workoutId }, await carriedAvulsaFeedback(admin, "garmin", activity.id));
   return { ok: true };
 }
 
@@ -686,6 +695,9 @@ export interface GarminStatus {
     avgHeartRate?: number;
     matchKind: string;
     workoutId?: string;
+    effort?: number;
+    pain?: string;
+    comment?: string;
   }[];
 }
 
@@ -700,12 +712,22 @@ export async function garminStatusForStudent(
   if (error && isGarminSetupMissing(error)) {
     return { configured: false, setupMissing: true, connected: false, activities: [], message: GARMIN_SETUP_MESSAGE };
   }
-  const { data: rows } = await admin
+  const withFeedback = await admin
     .from("garmin_activities")
-    .select("id, local_date, activity_type, distance_km, avg_pace_seconds, avg_heart_rate, match_kind, workout_id")
+    .select("id, local_date, activity_type, distance_km, avg_pace_seconds, avg_heart_rate, match_kind, workout_id, effort, pain, comment")
     .eq("student_id", studentId)
     .order("local_date", { ascending: false })
     .limit(30);
+  // Sem as colunas do feedback da avulsa (SQL não executado): a lista
+  // segue aparecendo; só o botão de feedback avisa o que falta ativar.
+  const rows = withFeedback.error
+    ? (await admin
+      .from("garmin_activities")
+      .select("id, local_date, activity_type, distance_km, avg_pace_seconds, avg_heart_rate, match_kind, workout_id")
+      .eq("student_id", studentId)
+      .order("local_date", { ascending: false })
+      .limit(30)).data
+    : withFeedback.data;
   const permissions = normalizeGarminPermissions(connection?.permissions || "");
   let exportSetupMissing = false;
   if (connection) {
@@ -721,12 +743,14 @@ export async function garminStatusForStudent(
     connected: Boolean(connection),
     connectedAt: connection?.connected_at,
     lastSyncAt: connection?.last_sync_at,
-    activities: (rows || []).map((row) => ({
+    activities: ((rows || []) as Record<string, any>[]).map((row) => ({
       id: row.id, localDate: row.local_date, activityType: row.activity_type,
       distanceKm: Number(row.distance_km || 0),
       avgPaceSeconds: row.avg_pace_seconds ?? undefined,
       avgHeartRate: row.avg_heart_rate != null ? Number(row.avg_heart_rate) : undefined,
       matchKind: row.match_kind, workoutId: row.workout_id || undefined,
+      effort: row.effort ?? undefined, pain: row.pain || undefined,
+      comment: row.comment || undefined,
     })),
   };
 }
