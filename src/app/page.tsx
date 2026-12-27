@@ -79,6 +79,15 @@ import { avulsaFeedbackLabel, raceOnActivityDate } from "@/lib/avulsaFeedback";
 import { isMismatchedLink, unlinkConfirmationText } from "@/lib/unlinkActivity";
 import { CORRECTABLE_STATUSES, statusCorrectionConfirmation, statusCorrectionLabel, type CorrectableStatus } from "@/lib/workoutStatus";
 import {
+  COACH_COMMENT_SETUP_MESSAGE,
+  coachCommentKey,
+  commentForTarget,
+  formatCoachCommentWhen,
+  isCoachCommentsTableMissing,
+  type CoachCommentTarget,
+  type CoachWorkoutComment,
+} from "@/lib/coachComment";
+import {
   billingCycleState,
   billingReferenceLabel,
   billingScheduleDates,
@@ -834,6 +843,15 @@ export default function Home() {
     id: string; source: "strava" | "garmin"; localDate: string; distanceKm: number;
     avgHeartRate?: number; effort?: number; pain?: string; comment?: string;
   }[]>([]);
+  // Feedback do treinador no cartão do treino feito (ao lado de
+  // Editar/Excluir em Treinos do aluno), sem sair para Mensagens.
+  const [coachComments, setCoachComments] = useState<CoachWorkoutComment[]>([]);
+  const [coachCommentsAvailable, setCoachCommentsAvailable] = useState<boolean | null>(null);
+  const [coachCommentForm, setCoachCommentForm] = useState<{
+    key: string; target: CoachCommentTarget; studentId: string; text: string;
+  } | null>(null);
+  const [coachCommentBusy, setCoachCommentBusy] = useState(false);
+  const [coachCommentNotice, setCoachCommentNotice] = useState<{ key: string; text: string; ok: boolean } | null>(null);
   const [zoneCalcMessage, setZoneCalcMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [feedback, setFeedback] = useState({
     workoutId: "", status: "feito" as WorkoutStatus, actualKm: "", pace: "", effort: 7, pain: "", comment: "",
@@ -1797,6 +1815,196 @@ export default function Home() {
       </div>
     );
   }
+
+  // Feedback do treinador nos treinos: carrega o que a leitura
+  // protegida libera (treinador: alunos dele; aluno: só o próprio).
+  // Visitante demo não consulta tabela real.
+  async function loadCoachComments() {
+    if (!configured || !role || role === "visitor") return;
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    const { data, error: loadError } = await supabase
+      .from("coach_workout_comments")
+      .select("id, student_id, workout_id, activity_source, activity_id, body, created_at, updated_at")
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    if (loadError) {
+      setCoachCommentsAvailable(!isCoachCommentsTableMissing(loadError));
+      if (isCoachCommentsTableMissing(loadError)) setCoachComments([]);
+      return;
+    }
+    setCoachCommentsAvailable(true);
+    setCoachComments((data || []).map((row) => ({
+      id: row.id,
+      studentId: row.student_id,
+      workoutId: row.workout_id,
+      activitySource: row.activity_source,
+      activityId: row.activity_id,
+      body: row.body,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })));
+  }
+
+  useEffect(() => {
+    if (configured && role && role !== "visitor") void loadCoachComments();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role]);
+
+  async function saveCoachComment() {
+    if (!configured || !coachCommentForm || coachCommentBusy) return;
+    const { key, target, studentId, text } = coachCommentForm;
+    if (!text.trim()) {
+      setCoachCommentNotice({ key, text: "Escreva o feedback antes de salvar.", ok: false });
+      return;
+    }
+    setCoachCommentBusy(true);
+    setCoachCommentNotice(null);
+    try {
+      const response = await fetch("/api/workouts/coach-comment", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "save",
+          studentId,
+          workoutId: target.kind === "workout" ? target.workoutId : undefined,
+          source: target.kind === "activity" ? target.source : undefined,
+          activityId: target.kind === "activity" ? target.activityId : undefined,
+          text,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (data.setupMissing) setCoachCommentsAvailable(false);
+        setCoachCommentNotice({ key, text: data.message || "Não deu para salvar o feedback agora. Nada foi alterado; tente de novo.", ok: false });
+        return;
+      }
+      await loadCoachComments();
+      void loadMessages();
+      if (data.messageId) void notifyPush("mensagem", data.messageId);
+      setCoachCommentForm(null);
+      setCoachCommentNotice({ key, text: data.message || "Feedback salvo no treino.", ok: true });
+    } catch {
+      setCoachCommentNotice({ key, text: "Não deu para salvar o feedback agora. Confira a internet e tente de novo.", ok: false });
+    }
+    setCoachCommentBusy(false);
+  }
+
+  async function deleteCoachComment() {
+    if (!configured || !coachCommentForm || coachCommentBusy) return;
+    const { key, target, studentId } = coachCommentForm;
+    if (!window.confirm("Apagar seu feedback deste treino? Ele sai do cartão do aluno e de Mensagens.")) return;
+    setCoachCommentBusy(true);
+    setCoachCommentNotice(null);
+    try {
+      const response = await fetch("/api/workouts/coach-comment", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "delete",
+          studentId,
+          workoutId: target.kind === "workout" ? target.workoutId : undefined,
+          source: target.kind === "activity" ? target.source : undefined,
+          activityId: target.kind === "activity" ? target.activityId : undefined,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setCoachCommentNotice({ key, text: data.message || "Não deu para apagar o feedback agora. Tente de novo.", ok: false });
+        return;
+      }
+      await loadCoachComments();
+      void loadMessages();
+      setCoachCommentForm(null);
+      setCoachCommentNotice({ key, text: data.message || "Feedback apagado.", ok: true });
+    } catch {
+      setCoachCommentNotice({ key, text: "Não deu para apagar o feedback agora. Confira a internet e tente de novo.", ok: false });
+    }
+    setCoachCommentBusy(false);
+  }
+
+  function renderCoachCommentBlock(target: CoachCommentTarget) {
+    const comment = commentForTarget(coachComments, target);
+    const key = coachCommentKey(target);
+    const notice = coachCommentNotice?.key === key ? coachCommentNotice : null;
+    if (!comment && !notice) return null;
+    return (
+      <div style={{ marginTop: 8 }}>
+        {comment && (
+          <p className="muted" style={{ margin: 0 }}>
+            💬 <strong>Feedback do treinador</strong>
+            {formatCoachCommentWhen(comment.updatedAt) ? ` · ${formatCoachCommentWhen(comment.updatedAt)}` : ""}
+            <br />{comment.body}
+          </p>
+        )}
+        {notice && (
+          <p className={`notice ${notice.ok ? "success" : "error"}`} role="status" style={{ marginTop: 8 }}>
+            {notice.text}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  function renderCoachCommentButton(target: CoachCommentTarget, studentId: string) {
+    if (!configured || role !== "coach") return null;
+    const key = coachCommentKey(target);
+    const existing = commentForTarget(coachComments, target);
+    const open = coachCommentForm?.key === key;
+    return (
+      <button
+        type="button"
+        className="btn small primary"
+        onClick={() => {
+          setCoachCommentNotice(null);
+          setCoachCommentForm(open ? null : { key, target, studentId, text: existing?.body || "" });
+        }}
+      >
+        {existing ? "Editar feedback" : "Dar feedback"}
+      </button>
+    );
+  }
+
+  function renderCoachCommentForm(target: CoachCommentTarget) {
+    const key = coachCommentKey(target);
+    if (!coachCommentForm || coachCommentForm.key !== key) return null;
+    const existing = commentForTarget(coachComments, target);
+    return (
+      <div className="form" style={{ marginTop: 10 }}>
+        <label>Seu feedback sobre este treino
+          <textarea
+            rows={3}
+            placeholder="Ex.: Segurou bem o pace nas parciais. Semana que vem a gente sobe um pouco o longo."
+            value={coachCommentForm.text}
+            onChange={(e) => setCoachCommentForm({ ...coachCommentForm, text: e.target.value })}
+          />
+        </label>
+        {coachCommentsAvailable === false && (
+          <p className="muted">{COACH_COMMENT_SETUP_MESSAGE}</p>
+        )}
+        <p className="muted" style={{ margin: 0 }}>
+          O aluno vê no cartão deste treino{existing ? " (editar não manda novo aviso)" : " e recebe o aviso em Mensagens"}.
+        </p>
+        <div className="actions" style={{ marginTop: 8 }}>
+          <button type="button" className="btn primary small" disabled={coachCommentBusy}
+            onClick={() => void saveCoachComment()}>
+            {coachCommentBusy ? "Salvando…" : "Salvar feedback"}
+          </button>
+          <button type="button" className="btn small" disabled={coachCommentBusy}
+            onClick={() => setCoachCommentForm(null)}>
+            Cancelar
+          </button>
+          {existing && (
+            <button type="button" className="btn small danger" disabled={coachCommentBusy}
+              onClick={() => void deleteCoachComment()}>
+              Apagar feedback
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
 
   async function connectGarmin() {
     setGarminBusy(true);
@@ -5534,6 +5742,11 @@ export default function Home() {
                             <h3>{activity.source === "strava" ? "🏃 Strava" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
                             {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
                             <p className="muted"><strong>{avulsaFeedbackLabel(activity)}</strong></p>
+                            {renderCoachCommentBlock({ kind: "activity", source: activity.source, activityId: activity.id })}
+                            <div className="actions" style={{ marginTop: 8 }}>
+                              {renderCoachCommentButton({ kind: "activity", source: activity.source, activityId: activity.id }, selectedStudent.id)}
+                            </div>
+                            {renderCoachCommentForm({ kind: "activity", source: activity.source, activityId: activity.id })}
                           </div>
                         </div>
                       ))}
@@ -6083,6 +6296,28 @@ export default function Home() {
                   </div>
                 )}
               </article>
+              {selectedStudent && !!coachAvulsas.length && (
+                <article className="card">
+                  <h3>🏁 Corridas avulsas (provas e fora da planilha)</h3>
+                  <p className="muted">Não contam no ranking. Feedback que o aluno postou na corrida — e o seu, no botão Dar feedback:</p>
+                  <div className="list">
+                    {coachAvulsas.map((activity) => (
+                      <div className="row" key={`treinos-${activity.source}-${activity.id}`}>
+                        <div>
+                          <h3>{activity.source === "strava" ? "🏃 Strava" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                          {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
+                          <p className="muted"><strong>{avulsaFeedbackLabel(activity)}</strong></p>
+                          {renderCoachCommentBlock({ kind: "activity", source: activity.source, activityId: activity.id })}
+                          <div className="actions" style={{ marginTop: 8 }}>
+                            {renderCoachCommentButton({ kind: "activity", source: activity.source, activityId: activity.id }, selectedStudent.id)}
+                          </div>
+                          {renderCoachCommentForm({ kind: "activity", source: activity.source, activityId: activity.id })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              )}
               {selectedStudent && (() => {
                 const allGroups = groupPublishedWorkouts(workouts, selectedStudent.id);
                 const groups = groupPublishedWorkouts(workouts, selectedStudent.id, workoutFilter);
@@ -6196,7 +6431,9 @@ export default function Home() {
                                     )}
                                     {workout.feedback && <p className="muted">Feedback do aluno: {workout.feedback}</p>}
                                     {renderStatusCorrection(workout)}
+                                    {renderCoachCommentBlock({ kind: "workout", workoutId: workout.id })}
                                     <div className="actions" style={{ marginTop: 10 }}>
+                                      {workout.status !== "pendente" && renderCoachCommentButton({ kind: "workout", workoutId: workout.id }, workout.studentId)}
                                       <button className="btn small blue" onClick={() => startEditPublishedWorkout(workout)}>
                                         Editar este treino
                                       </button>
@@ -6204,6 +6441,7 @@ export default function Home() {
                                         Excluir este treino
                                       </button>
                                     </div>
+                                    {renderCoachCommentForm({ kind: "workout", workoutId: workout.id })}
                                     {deleteWorkoutTargetId === workout.id && (
                                       <div className="notice error" role="alert" style={{ marginTop: 10 }}>
                                         <p>{singleWorkoutDeletionConfirmation(selectedStudent.name, workout)}</p>
@@ -6505,6 +6743,7 @@ export default function Home() {
                         <WorkoutDescription description={workout.description} />
                         <StravaDataBlock workout={workout} />
                         {workout.feedback && <p className="muted">Seu feedback: {workout.feedback}</p>}
+                        {renderCoachCommentBlock({ kind: "workout", workoutId: workout.id })}
                         {hasPostedFeedback(workout) && (
                           <p className="muted"><strong>{workout.effort ? `Feedback postado ✓ · esforço ${workout.effort}/10` : "Treino registrado ✓ — falta completar esforço e dor"}</strong></p>
                         )}
@@ -6605,6 +6844,7 @@ export default function Home() {
                                 </p>
                               )}
                               {activity.matchKind === "avulso" && renderAvulsaFeedback("strava", activity)}
+                              {activity.matchKind === "avulso" && renderCoachCommentBlock({ kind: "activity", source: "strava", activityId: activity.id })}
                               {renderUnlinkButton("strava", activity)}
                             </div>
                           </div>
@@ -6699,6 +6939,7 @@ export default function Home() {
                                 </div>
                               )}
                               {activity.matchKind === "avulso" && renderAvulsaFeedback("garmin", activity)}
+                              {activity.matchKind === "avulso" && renderCoachCommentBlock({ kind: "activity", source: "garmin", activityId: activity.id })}
                               {renderUnlinkButton("garmin", activity)}
                             </div>
                           </div>
@@ -6868,6 +7109,7 @@ export default function Home() {
                               <h3>{source === "strava" ? "🏃 Strava" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
                               {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
                               {renderAvulsaFeedback(source, activity)}
+                              {renderCoachCommentBlock({ kind: "activity", source, activityId: activity.id })}
                             </div>
                           </div>
                         )))}
