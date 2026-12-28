@@ -6,6 +6,7 @@ import {
   adherence,
   calculateBmi,
   calculateZonesFromZ5,
+  completedInMonth,
   completedWorkoutsLabel,
   formatHealthNumber,
   speedLabelForPace,
@@ -1023,6 +1024,9 @@ export default function Home() {
   }, [view, role, configured, selectedStudent?.id]);
   const currentStudent = students.find((student) => student.id === currentStudentId) || students[0];
   const ranking = useMemo(() => rankStudents(students), [students]);
+  const rankingMonthLabel = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo", month: "long",
+  }).format(new Date());
   // Lista completa do ranking vinda do servidor: o aluno só carrega o
   // próprio cadastro, então sem isto o ranking dele tinha só ele.
   // Vem só nome, contagem e sequência dos colegas (0 inclusive).
@@ -3623,6 +3627,9 @@ export default function Home() {
         targets: Array.isArray(row.targets) ? row.targets : [],
         planned: own.length,
         completed: own.filter((workout) => workout.status === "feito").length,
+        // Ranking é do mês corrente e zera todo mês, para aluno novo não
+        // nascer atrás de quem já acumulou feitos nos meses anteriores.
+        completedThisMonth: completedInMonth(own, todayInSaoPaulo().slice(0, 7)),
         adapted: own.filter((workout) => workout.status === "adaptado").length,
         streak: (() => {
           let streak = 0;
@@ -4699,6 +4706,8 @@ export default function Home() {
       return {
         ...student,
         completed: student.completed + (workout.status === "pendente" && feedback.status === "feito" ? 1 : 0),
+        completedThisMonth: (student.completedThisMonth ?? 0) +
+          (workout.status === "pendente" && (feedback.status === "feito" || feedback.status === "adaptado") && workout.scheduledOn?.startsWith(todayInSaoPaulo().slice(0, 7)) ? 1 : 0),
         adapted: student.adapted + (workout.status === "pendente" && feedback.status === "adaptado" ? 1 : 0),
         streak: feedback.status === "nao-feito" ? 0 : workout.status === "pendente" ? student.streak + 1 : student.streak,
       };
@@ -5332,7 +5341,7 @@ export default function Home() {
                   </div>
                 </article>
                 <article className="card">
-                  <h2>Ranking de treinos realizados</h2>
+                  <h2>Ranking de treinos realizados em {rankingMonthLabel}</h2>
                   <div className="list">
                     {ranking.slice(0, 5).map((student) => (
                       <div className="row" key={student.id}>
@@ -5455,7 +5464,7 @@ export default function Home() {
                       </div>
                     </article>
                     <article className="card">
-                      <h2>Ranking de treinos realizados (demo)</h2>
+                      <h2>Ranking de treinos realizados em {rankingMonthLabel} (demo)</h2>
                       <div className="list">
                         {visitorDemo.ranking.map((student) => (
                           <div className="row" key={student.id}>
@@ -5521,7 +5530,7 @@ export default function Home() {
           {view === "ranking" && (
                 <section className="card" aria-labelledby="titulo-ranking-demo">
                   <h2 id="titulo-ranking-demo">Ranking YesPlay Runners (demonstração)</h2>
-                  <p className="muted">Todos juntos, por treinos realizados. Feito e adaptado contam igual: quem adaptou não deixou de treinar. Sequência desempata.</p>
+                  <p className="muted">Todos juntos, por treinos realizados em {rankingMonthLabel}. O ranking zera todo mês. Feito e adaptado contam igual: quem adaptou não deixou de treinar. Sequência desempata.</p>
                   <div className="list">
                     {visitorDemo.ranking.map((student) => (
                       <div className="row" key={student.id}>
@@ -7440,7 +7449,7 @@ export default function Home() {
           {view === "ranking" && role !== "blocked" && role !== "paused" && (
             <section className="card" aria-labelledby="titulo-ranking">
               <h2 id="titulo-ranking">Ranking YesPlay Runners</h2>
-              <p className="muted">Todos juntos, por quantidade de treinos realizados. Feito e adaptado contam igual: quem adaptou não deixou de treinar. Sequência desempata.</p>
+              <p className="muted">Todos juntos, por treinos realizados em {rankingMonthLabel}. O ranking zera todo mês. Feito e adaptado contam igual: quem adaptou não deixou de treinar. Sequência desempata.</p>
               <div className="list">
                 {(role === "student" && serverRanking
                   ? serverRanking.map((row) => ({

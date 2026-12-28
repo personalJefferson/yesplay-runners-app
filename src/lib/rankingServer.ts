@@ -85,7 +85,7 @@ export async function loadRankingForActor(
     fetchAllPages<RankingWorkoutRow>((from, to) =>
       admin
         .from("workouts")
-        .select("id, student_id, status, training_cycles!inner(status)")
+        .select("id, student_id, status, scheduled_on, training_cycles!inner(status)")
         .in("student_id", studentIds)
         .eq("training_cycles.status", "published")
         .order("id")
@@ -113,6 +113,12 @@ export async function loadRankingForActor(
       workoutResult.data || [],
       feedbackResult.data || [],
       actor.role === "student" ? actor.userId : undefined,
+      // Ranking do mês corrente (America/Sao_Paulo), zerando na virada.
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+      }).format(new Date()),
     ),
   };
 }

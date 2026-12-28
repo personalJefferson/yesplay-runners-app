@@ -66,6 +66,27 @@ describe("lista completa do ranking para o aluno", () => {
     expect(rows.every((row) => row.completedWorkouts === 0)).toBe(true);
   });
 
+  it("ranking mensal conta feito e adaptado só do mês corrente", () => {
+    const rows = buildRankingRows(
+      students.slice(0, 3),
+      [
+        { id: "w1", student_id: "ana", status: "done", scheduled_on: "2026-12-10" },
+        { id: "w2", student_id: "ana", status: "adapted", scheduled_on: "2026-12-12" },
+        { id: "w3", student_id: "ana", status: "done", scheduled_on: "2027-01-05" },
+        { id: "w4", student_id: "bruno", status: "done", scheduled_on: "2027-01-05" },
+        { id: "w5", student_id: "bruno", status: "adapted", scheduled_on: null },
+      ],
+      [],
+      undefined,
+      "2027-01",
+    );
+    expect(rows.map((row) => [row.name, row.completedWorkouts])).toEqual([
+      ["Ana Paula", 1],
+      ["Bruno Costa", 1],
+      ["Jefferson Lopes", 0],
+    ]);
+  });
+
   it("não devolve nenhum dado além de nome, contagem, sequência e posição", () => {
     const rows = buildRankingRows(students, [], [], "perfil-ana");
     for (const row of rows) {

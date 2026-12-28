@@ -4,6 +4,7 @@ import {
   billingActionForDay,
   calculateBmi,
   calculateZonesFromZ5,
+  completedInMonth,
   completedWorkoutsLabel,
   healthSummary,
   validateHealthProfile,
@@ -61,6 +62,28 @@ describe("ranking por treinos realizados", () => {
     expect(ranking[0].position).toBe(1);
     const demo = rankStudents(demoStudents);
     expect(demo[0].completedWorkouts).toBeGreaterThanOrEqual(demo[1].completedWorkouts);
+  });
+
+  it("ranking conta feitos e adaptados do mês e zera na virada", () => {
+    const workouts = [
+      { status: "feito" as const, scheduledOn: "2026-12-14" },
+      { status: "feito" as const, scheduledOn: "2026-12-16" },
+      { status: "feito" as const, scheduledOn: "2026-12-19" },
+      { status: "adaptado" as const, scheduledOn: "2026-12-21" },
+      { status: "feito" as const, scheduledOn: "2027-01-04" },
+      { status: "feito" as const },
+    ];
+    expect(completedInMonth(workouts, "2026-12")).toBe(4);
+    expect(completedInMonth(workouts, "2027-01")).toBe(1);
+    // Aluno antigo com muitos feitos acumulados não fica na frente do
+    // aluno novo que fez mais no mês corrente: em janeiro os dois
+    // começam do zero e só conta o mês.
+    const ranking = rankStudents([
+      { name: "Antigo", completed: 40, completedThisMonth: 2, streak: 9 },
+      { name: "Novo", completed: 5, completedThisMonth: 5, streak: 1 },
+    ]);
+    expect(ranking.map((student) => student.name)).toEqual(["Novo", "Antigo"]);
+    expect(ranking.map((student) => student.completedWorkouts)).toEqual([5, 2]);
   });
 
   it("rótulo de treinos realizados no singular e no plural", () => {

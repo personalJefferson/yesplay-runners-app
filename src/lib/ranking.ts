@@ -25,6 +25,8 @@ export interface RankingWorkoutRow {
   student_id: string;
   /** Status gravado no treino: pending | done | adapted | missed. */
   status: string;
+  /** Data do treino (aaaa-mm-dd), para o ranking do mês corrente. */
+  scheduled_on?: string | null;
 }
 
 export interface RankingFeedbackRow {
@@ -48,12 +50,16 @@ export function buildRankingRows(
   workouts: RankingWorkoutRow[],
   feedback: RankingFeedbackRow[],
   selfProfileId?: string,
+  monthISO?: string,
 ): RankingRow[] {
   const feedbackByWorkout = new Map(feedback.map((row) => [row.workout_id, row]));
   const completedByStudent = new Map<string, number>();
   for (const workout of workouts) {
     const status = feedbackByWorkout.get(workout.id)?.status || workout.status;
-    if (status === "done" || status === "adapted") {
+    if (
+      (status === "done" || status === "adapted") &&
+      (!monthISO || workout.scheduled_on?.startsWith(monthISO))
+    ) {
       completedByStudent.set(
         workout.student_id,
         (completedByStudent.get(workout.student_id) || 0) + 1,

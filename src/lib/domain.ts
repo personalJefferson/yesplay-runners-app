@@ -51,6 +51,8 @@ export interface Student {
   targets: { distance: string; pace: string }[];
   planned: number;
   completed: number;
+  /** Feitos no mês atual: é a contagem do ranking, que zera todo mês. */
+  completedThisMonth?: number;
   adapted: number;
   streak: number;
   weeklyKm: number[];
@@ -255,25 +257,48 @@ export function adherence(student: Pick<Student, "planned" | "completed" | "adap
   return Math.min(100, Math.round(((student.completed + student.adapted * 0.5) / student.planned) * 100));
 }
 
+/**
+ * Treinos realizados dentro de um mês (aaaa-mm), para o ranking mensal:
+ * feito e adaptado contam igual (decisão de Jefferson em 2026-12-26).
+ *
+ * O ranking zera todo mês (aprovado por Jefferson em 2026-12-28): sem
+ * isso, quem entrou antes acumula uma vantagem que aluno novo nunca
+ * alcança, mesmo fazendo todos os treinos. O histórico completo continua
+ * na evolução e na adesão; aqui só conta o mês corrente. Treino feito sem
+ * data (ciclo antigo) não entra, porque não dá para saber o mês dele.
+ */
+export function completedInMonth(
+  workouts: Pick<Workout, "status" | "scheduledOn">[],
+  monthISO: string,
+): number {
+  return workouts.filter(
+    (workout) =>
+      (workout.status === "feito" || workout.status === "adaptado") &&
+      workout.scheduledOn?.startsWith(monthISO),
+  ).length;
+}
+
 /** Rótulo do ranking: treino feito e adaptado contam igual, sem percentual. */
 export function completedWorkoutsLabel(completedWorkouts: number): string {
   return completedWorkouts === 1 ? "1 treino realizado" : `${completedWorkouts} treinos realizados`;
 }
 
 /**
- * Ranking único, todos juntos, pela quantidade de treinos realizados:
- * feito e adaptado contam igual (decisão de Jefferson em 2026-12-26,
- * substituindo a de 2026-12-18 — quem adaptou não deixou de treinar).
- * Sequência desempata (ela já conta adaptado como treino realizado,
- * só não feito quebra) e, persistindo o empate, o nome em pt-BR.
+ * Ranking único, todos juntos, pela quantidade de treinos realizados no
+ * mês corrente: feito e adaptado contam igual (decisão de Jefferson em
+ * 2026-12-26 — quem adaptou não deixou de treinar) e o ranking zera todo
+ * mês (aprovado em 2026-12-28). Sequência desempata (ela já conta
+ * adaptado como treino realizado) e, persistindo o empate, o nome em
+ * pt-BR. Sem a contagem do mês (demonstração), cai para o total de
+ * feitos + adaptados.
  */
-export function rankStudents<T extends Pick<Student, "completed" | "streak" | "name"> & { adapted?: number; pausedAt?: string | null }>(
+export function rankStudents<T extends Pick<Student, "completed" | "completedThisMonth" | "streak" | "name"> & { adapted?: number; pausedAt?: string | null }>(
   students: T[],
 ): (T & { completedWorkouts: number; position: number })[] {
   // Aluno pausado sai do ranking enquanto estiver pausado; o histórico
-  // de treinos continua guardado e volta com ele ao reativar.
+  // de feitos continua guardado e volta com ele ao reativar.
   return students.filter((student) => !student.pausedAt)
-    .map((student) => ({ ...student, completedWorkouts: student.completed + (student.adapted ?? 0) }))
+    .map((student) => ({ ...student, completedWorkouts: student.completedThisMonth ?? student.completed + (student.adapted ?? 0) }))
     .sort(
       (a, b) =>
         b.completedWorkouts - a.completedWorkouts ||
