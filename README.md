@@ -169,3 +169,5 @@ public/manifest.webmanifest + sw.js      Base PWA instalável
 3. Cadastrar 5–10 alunos piloto, publicar um ciclo e coletar feedback.
 4. Configurar WhatsApp oficial e domínio.
 5. Publicar na Vercel, testar webhook/cron e só então migrar os 50 alunos.
+
+Conta do aluno: além do convite (aluno cria a própria conta), o treinador pode criar/resetar a conta com senha provisória; o aluno troca a senha no app.
