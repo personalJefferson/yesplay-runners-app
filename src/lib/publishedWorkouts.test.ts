@@ -50,14 +50,18 @@ describe("treinos publicados do aluno", () => {
         workout({ id: "antigo", scheduledOn: undefined, week: 1 }),
       ],
       "aluno-1",
+      "todos",
+      "2026-12-28",
     );
+    // Semana atual em cima, próximas depois, passadas por último:
+    // janeiro (próxima) antes de dezembro (passada); sem data no meio.
     expect(groups.map((group) => group.title)).toEqual([
       "Ciclo de 4 semanas",
-      "Treinos de dezembro de 2026 (PDF)",
       "Treinos publicados",
+      "Treinos de dezembro de 2026 (PDF)",
     ]);
-    expect(groups[1].weeks.map((week) => week.week)).toEqual([2, 3]);
-    expect(groups[2].workouts.map((item) => item.id)).toEqual(["antigo"]);
+    expect(groups[2].weeks.map((week) => week.week)).toEqual([3, 2]); // passadas: mais recente primeiro
+    expect(groups[1].workouts.map((item) => item.id)).toEqual(["antigo"]);
   });
 
   it("nome do dia acompanha a data", () => {
@@ -233,7 +237,7 @@ describe("filtro Só treinos feitos (Treinos do aluno)", () => {
     );
     expect(groups).toHaveLength(1);
     expect(groups[0].workouts.map((item) => item.id)).toEqual(["feito-1", "feito-2"]);
-    expect(groups[0].weeks.map((week) => week.week)).toEqual([1, 2]);
+    expect(groups[0].weeks.map((week) => week.week)).toEqual([2, 1]); // semanas passadas: mais recente primeiro
   });
 
   it("aluno sem nenhum feito fica com lista vazia (estado vazio da tela)", () => {
@@ -285,5 +289,73 @@ describe("treinos do Strava no celular do treinador", () => {
     expect(page).toContain('className="strava-data"');
     expect(page).toContain('className="strava-split"');
     expect(page).not.toContain('gridTemplateColumns: "30px 1fr auto"');
+  });
+});
+
+describe("ordem em Treinos do aluno: semana atual em cima", () => {
+  // Segunda 28/12/2026: semana atual 28/12 a 03/01.
+  const cycle = [
+    workout({ id: "passada-1", cycleId: "c1", week: 1, scheduledOn: "2026-12-14", weekday: "Segunda" }),
+    workout({ id: "passada-2", cycleId: "c1", week: 2, scheduledOn: "2026-12-21", weekday: "Segunda" }),
+    workout({ id: "atual-sab", cycleId: "c1", week: 3, scheduledOn: "2027-01-02", weekday: "Sábado" }),
+    workout({ id: "atual-seg", cycleId: "c1", week: 3, scheduledOn: "2026-12-28", weekday: "Segunda" }),
+    workout({ id: "proxima-1", cycleId: "c1", week: 4, scheduledOn: "2027-01-04", weekday: "Segunda" }),
+    workout({ id: "proxima-2", cycleId: "c1", week: 5, scheduledOn: "2027-01-11", weekday: "Segunda" }),
+  ];
+
+  it("atual primeiro, próximas em ordem, passadas depois (recente antes)", () => {
+    const [group] = groupPublishedWorkouts(cycle, "aluno-1", "todos", "2026-12-28");
+    expect(group.weeks.map((week) => [week.week, week.period])).toEqual([
+      [3, "atual"],
+      [4, "proxima"],
+      [5, "proxima"],
+      [2, "passada"],
+      [1, "passada"],
+    ]);
+    // Dentro da semana atual, segunda antes de sábado.
+    expect(group.weeks[0].workouts.map((item) => item.id)).toEqual(["atual-seg", "atual-sab"]);
+  });
+
+  it("filtro continua funcionando com a nova ordem", () => {
+    const list = cycle.map((item) =>
+      item.id.startsWith("passada") || item.id === "atual-seg"
+        ? { ...item, status: "feito" as const }
+        : item,
+    );
+    const [group] = groupPublishedWorkouts(list, "aluno-1", "feitos", "2026-12-28");
+    expect(group.weeks.map((week) => week.week)).toEqual([3, 2, 1]);
+  });
+
+  it("domingo: semana seguinte é a atual e a que termina hoje não some recolhida", () => {
+    // Domingo 27/12/2026: aluno já vê 28/12 a 03/01.
+    const [group] = groupPublishedWorkouts(
+      [
+        workout({ id: "hoje-dom", cycleId: "c1", week: 2, scheduledOn: "2026-12-27", weekday: "Domingo" }),
+        workout({ id: "seg-seguinte", cycleId: "c1", week: 3, scheduledOn: "2026-12-28", weekday: "Segunda" }),
+        workout({ id: "antiga", cycleId: "c1", week: 1, scheduledOn: "2026-12-14", weekday: "Segunda" }),
+      ],
+      "aluno-1",
+      "todos",
+      "2026-12-27",
+    );
+    expect(group.weeks.map((week) => [week.week, week.period])).toEqual([
+      [2, "atual"],
+      [3, "atual"],
+      [1, "passada"],
+    ]);
+  });
+
+  it("ciclo com a semana atual vem antes de ciclo só futuro ou só passado", () => {
+    const groups = groupPublishedWorkouts(
+      [
+        workout({ id: "futuro", cycleId: "jan", cycleTitle: "Janeiro", week: 1, scheduledOn: "2027-01-11" }),
+        workout({ id: "atual", cycleId: "dez", cycleTitle: "Dezembro", week: 4, scheduledOn: "2026-12-28" }),
+        workout({ id: "passado", cycleId: "nov", cycleTitle: "Novembro", week: 1, scheduledOn: "2026-11-02" }),
+      ],
+      "aluno-1",
+      "todos",
+      "2026-12-28",
+    );
+    expect(groups.map((group) => group.title)).toEqual(["Dezembro", "Janeiro", "Novembro"]);
   });
 });

@@ -104,20 +104,90 @@ export function filterPublishedWorkouts(
   return workouts.filter((workout) => workout.status === status);
 }
 
+/** Onde a semana está em relação à semana visível de hoje. */
+export type PublishedWeekPeriod = "atual" | "proxima" | "passada" | "sem-data";
+
+export interface PublishedWeekGroup {
+  week: number;
+  workouts: Workout[];
+  period: PublishedWeekPeriod;
+  /** Primeira e última data da semana (aaaa-mm-dd), se houver. */
+  startsOn?: string;
+  endsOn?: string;
+}
+
 export interface PublishedCycleGroup {
   /** cycle_id do banco, ou "sem-ciclo" para treino antigo/demonstração. */
   key: string;
   title: string;
   startsOn?: string;
   workouts: Workout[];
-  weeks: { week: number; workouts: Workout[] }[];
+  weeks: PublishedWeekGroup[];
+}
+
+/**
+ * Janela da semana visível (segunda a domingo) a partir de hoje em
+ * America/Sao_Paulo, alinhada à tela do aluno: no domingo a semana
+ * seguinte já é a visível. A semana que termina no próprio domingo
+ * continua tratada como atual na ordenação do treinador (ver
+ * weekPeriod), para o treino/prova de hoje não cair recolhido nas
+ * semanas passadas justamente no dia dele.
+ */
+function visibleWeekWindow(todayISO: string): { mondayISO: string; sundayISO: string } {
+  const today = parseISODate(todayISO) || parseISODate(todayInSaoPaulo())!;
+  const weekday = today.getUTCDay(); // 0 = domingo
+  const monday = new Date(today.getTime() + (weekday === 0 ? 1 : -((weekday + 6) % 7)) * 86_400_000);
+  const sunday = new Date(monday.getTime() + 6 * 86_400_000);
+  const iso = (date: Date) => date.toISOString().slice(0, 10);
+  return { mondayISO: iso(monday), sundayISO: iso(sunday) };
+}
+
+function weekPeriod(
+  startsOn: string | undefined,
+  endsOn: string | undefined,
+  todayISO: string,
+  window: { mondayISO: string; sundayISO: string },
+): PublishedWeekPeriod {
+  if (!startsOn || !endsOn) return "sem-data";
+  if (startsOn <= window.sundayISO && endsOn >= window.mondayISO) return "atual";
+  // Domingo: a janela já virou para a semana seguinte, mas a semana que
+  // termina hoje ainda é a de hoje para o treinador conferir.
+  if (endsOn === todayISO && endsOn < window.mondayISO) return "atual";
+  return startsOn > window.sundayISO ? "proxima" : "passada";
+}
+
+const PERIOD_ORDER: Record<PublishedWeekPeriod, number> = {
+  atual: 0,
+  proxima: 1,
+  "sem-data": 2,
+  passada: 3,
+};
+
+/**
+ * Ordem pedida por Jefferson (2026-12-28): a semana que estamos bem em
+ * cima, descendo aparecem as próximas semanas em ordem, e as semanas
+ * passadas ficam depois (recolhidas na tela), sem sumir. Dentro da
+ * semana, dias de segunda a domingo (sortWorkouts).
+ */
+function sortWeekGroups(weeks: PublishedWeekGroup[]): PublishedWeekGroup[] {
+  return [...weeks].sort((a, b) => {
+    const byPeriod = PERIOD_ORDER[a.period] - PERIOD_ORDER[b.period];
+    if (byPeriod) return byPeriod;
+    if (a.period === "passada") {
+      // Passada mais recente primeiro, logo depois das próximas.
+      return (b.endsOn || "").localeCompare(a.endsOn || "") || b.week - a.week;
+    }
+    return (a.startsOn || "9999-12-31").localeCompare(b.startsOn || "9999-12-31") || a.week - b.week;
+  });
 }
 
 /**
  * Agrupa os treinos publicados por ciclo (e, dentro do ciclo, por
- * semana) para o treinador olhar o mês inteiro de uma vez. Ciclo mais
- * recente primeiro; treino sem ciclo conhecido cai num grupo próprio,
- * sem sumir da tela.
+ * semana) para o treinador olhar o mês inteiro de uma vez. A semana
+ * atual vem bem em cima, depois as próximas em ordem e as passadas por
+ * último; entre ciclos, quem tem a semana atual (ou a próxima mais
+ * perto) vem primeiro. Treino sem ciclo conhecido cai num grupo
+ * próprio, sem sumir da tela.
  */
 export function groupPublishedWorkouts(
   workouts: Workout[],
@@ -143,6 +213,8 @@ export function groupPublishedWorkouts(
     group.workouts.push(workout);
     if (!group.startsOn && workout.cycleStartsOn) group.startsOn = workout.cycleStartsOn;
   }
+  const referenceToday = todayISO && parseISODate(todayISO) ? todayISO.slice(0, 10) : todayInSaoPaulo();
+  const window = visibleWeekWindow(referenceToday);
   const list = [...groups.values()];
   for (const group of list) {
     const byWeek = new Map<number, Workout[]>();
@@ -151,15 +223,40 @@ export function groupPublishedWorkouts(
       weekList.push(workout);
       byWeek.set(workout.week, weekList);
     }
-    group.weeks = [...byWeek.entries()]
-      .sort(([a], [b]) => a - b)
-      .map(([week, weekWorkouts]) => ({ week, workouts: sortWorkouts(weekWorkouts) }));
+    group.weeks = sortWeekGroups(
+      [...byWeek.entries()].map(([week, weekWorkouts]) => {
+        const sorted = sortWorkouts(weekWorkouts);
+        const dates = sorted
+          .map((workout) => workout.scheduledOn)
+          .filter((iso): iso is string => Boolean(iso && parseISODate(iso)))
+          .sort();
+        const startsOn = dates[0];
+        const endsOn = dates[dates.length - 1];
+        return {
+          week,
+          workouts: sorted,
+          period: weekPeriod(startsOn, endsOn, referenceToday, window),
+          startsOn,
+          endsOn,
+        };
+      }),
+    );
   }
-  // Ciclo mais recente primeiro (pela data de início ou do 1º treino).
+  // Ciclo da semana atual primeiro; depois o da próxima semana mais
+  // perto; ciclo só de semanas passadas por último, mais recente antes.
+  const groupRank = (group: PublishedCycleGroup) => {
+    const best = group.weeks[0];
+    return best ? PERIOD_ORDER[best.period] : 4;
+  };
   return list.sort((a, b) => {
-    const aStart = a.startsOn || a.workouts[0]?.scheduledOn || "";
-    const bStart = b.startsOn || b.workouts[0]?.scheduledOn || "";
-    return bStart.localeCompare(aStart);
+    const byRank = groupRank(a) - groupRank(b);
+    if (byRank) return byRank;
+    const aWeek = a.weeks[0];
+    const bWeek = b.weeks[0];
+    if (aWeek?.period === "passada" && bWeek?.period === "passada") {
+      return (bWeek.endsOn || "").localeCompare(aWeek.endsOn || "");
+    }
+    return (aWeek?.startsOn || "9999-12-31").localeCompare(bWeek?.startsOn || "9999-12-31");
   });
 }
 

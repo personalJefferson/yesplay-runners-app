@@ -6438,8 +6438,8 @@ export default function Home() {
                 </article>
               )}
               {selectedStudent && (() => {
-                const allGroups = groupPublishedWorkouts(workouts, selectedStudent.id);
-                const groups = groupPublishedWorkouts(workouts, selectedStudent.id, workoutFilter);
+                const allGroups = groupPublishedWorkouts(workouts, selectedStudent.id, "todos", todayISO);
+                const groups = groupPublishedWorkouts(workouts, selectedStudent.id, workoutFilter, todayISO);
                 if (!allGroups.length) {
                   return (
                     <article className="card">
@@ -6487,9 +6487,12 @@ export default function Home() {
                       {group.workouts.length === 1 ? "" : "s"}
                       {group.startsOn ? ` · início em ${formatWorkoutDate(group.startsOn)}` : ""}
                     </p>
-                    {group.weeks.map(({ week, workouts: weekWorkouts }) => (
-                      <div key={week} style={{ marginTop: 16 }}>
-                        <h4>Semana {week}</h4>
+                    {group.weeks.map(({ week, workouts: weekWorkouts, period }) => (
+                      <details key={week} open={period !== "passada"} style={{ marginTop: 16 }}>
+                        <summary style={{ cursor: "pointer", fontWeight: 700 }}>
+                          Semana {week}
+                          {period === "atual" ? " · semana atual" : period === "passada" ? " · já passou (toque para ver)" : period === "proxima" ? " · próxima" : ""}
+                        </summary>
                         <div className="list">
                           {weekWorkouts.map((workout) => (
                             <div className="row" key={workout.id}>
@@ -6581,7 +6584,7 @@ export default function Home() {
                             </div>
                           ))}
                         </div>
-                      </div>
+                      </details>
                     ))}
                   </article>
                 ));
