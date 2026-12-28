@@ -159,6 +159,7 @@ import {
   returningLinkAttempt,
   translateAuthError,
 } from "@/lib/authFlow";
+import { mustChangePassword, suggestProvisionalPassword, validateProvisionalPassword } from "@/lib/studentAccount";
 import {
   isVisitorAccessMissing,
   validateVisitorInviteForm,
@@ -798,6 +799,13 @@ export default function Home() {
   const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [studentSearch, setStudentSearch] = useState("");
+  const [accountForm, setAccountForm] = useState<{ studentId: string; password: string; show: boolean } | null>(null);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [accountNotice, setAccountNotice] = useState<{ studentId: string; text: string; ok: boolean } | null>(null);
+  const [provisionalPassword, setProvisionalPassword] = useState(false);
+  const [myPasswordForm, setMyPasswordForm] = useState({ current: "", next: "", confirm: "" });
+  const [myPasswordBusy, setMyPasswordBusy] = useState(false);
+  const [myPasswordNotice, setMyPasswordNotice] = useState<{ text: string; ok: boolean } | null>(null);
   const [studentForm, setStudentForm] = useState({
     name: "", email: "", phone: "", cpf: "", monthlyFee: "85", frequency: 3 as Frequency, goal: "", level: "intermediário" as Student["level"],
     z1: "6'15–5'35", z2: "5'30–5'05", z3: "5'00–4'40", z4: "4'34–4'21", z5: "≤4'20",
@@ -1277,6 +1285,77 @@ export default function Home() {
     return data.session
       ? { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` }
       : { "Content-Type": "application/json" };
+  }
+
+  // Treinador cria/reseta a conta do aluno com senha provisória (outra
+  // opção além do convite). A senha não é enviada automaticamente:
+  // ele passa ao aluno pelo canal dele e o aluno troca depois no app.
+  async function saveStudentAccount(student: Student) {
+    if (!accountForm || accountForm.studentId !== student.id || accountBusy) return;
+    const invalid = validateProvisionalPassword(accountForm.password);
+    if (invalid) { setAccountNotice({ studentId: student.id, text: invalid, ok: false }); return; }
+    if (!window.confirm(`Criar/resetar a conta de ${student.name} (${student.email}) com esta senha provisória? Se ele já tinha senha, a antiga para de funcionar. Treinos e histórico não mudam.`)) return;
+    setAccountBusy(true);
+    setAccountNotice(null);
+    try {
+      const response = await fetch("/api/students/account", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ studentId: student.id, password: accountForm.password }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setAccountNotice({ studentId: student.id, text: data.message || "Não deu para criar/resetar a conta agora. Nada foi alterado; tente de novo.", ok: false });
+        return;
+      }
+      setStudents((current) => current.map((item) => item.id === student.id ? { ...item, profileId: item.profileId || "vinculado" } : item));
+      setAccountForm(null);
+      setAccountNotice({ studentId: student.id, text: data.message || "Conta pronta. Passe a senha provisória ao aluno.", ok: true });
+    } catch {
+      setAccountNotice({ studentId: student.id, text: "Não deu para criar/resetar a conta agora. Confira a internet e tente de novo.", ok: false });
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+
+  // Aluno troca a própria senha dentro do app (vale para sair da
+  // provisória criada pelo treinador). Confere a senha atual entrando
+  // de novo antes de trocar.
+  async function changeMyPassword(event: FormEvent) {
+    event.preventDefault();
+    if (myPasswordBusy) return;
+    const invalid = validateProvisionalPassword(myPasswordForm.next);
+    if (invalid) { setMyPasswordNotice({ text: invalid.replace("provisória", "nova"), ok: false }); return; }
+    if (myPasswordForm.next !== myPasswordForm.confirm) {
+      setMyPasswordNotice({ text: "A confirmação não bate com a nova senha. Digite as duas iguais.", ok: false });
+      return;
+    }
+    setMyPasswordBusy(true);
+    setMyPasswordNotice(null);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) throw new Error("Supabase não configurado neste ambiente.");
+      const { data: userData } = await supabase.auth.getUser();
+      const myEmail = userData.user?.email;
+      if (!myEmail) throw new Error("Não identifiquei seu login. Saia e entre de novo.");
+      const { error: checkError } = await supabase.auth.signInWithPassword({ email: myEmail, password: myPasswordForm.current });
+      if (checkError) {
+        setMyPasswordNotice({ text: "Senha atual incorreta. Confira e tente de novo.", ok: false });
+        return;
+      }
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: myPasswordForm.next,
+        data: { must_change_password: false },
+      });
+      if (updateError) throw updateError;
+      setProvisionalPassword(false);
+      setMyPasswordForm({ current: "", next: "", confirm: "" });
+      setMyPasswordNotice({ text: "Senha trocada. Da próxima vez, entre com a nova senha.", ok: true });
+    } catch (caught) {
+      setMyPasswordNotice({ text: translateAuthError(caught as { message?: string }, "Não deu para trocar a senha agora. Tente de novo em instantes."), ok: false });
+    } finally {
+      setMyPasswordBusy(false);
+    }
   }
 
   // Ao abrir o Ranking como aluno, busca a lista completa no servidor.
@@ -3095,6 +3174,8 @@ export default function Home() {
         throw new Error(UNLINKED_LOGIN_MESSAGE);
       }
       setMyProfileId(data.user.id);
+      const { data: authUser } = await supabase.auth.getUser();
+      setProvisionalPassword(mustChangePassword(authUser.user?.user_metadata));
       // Professor visitante: não carrega alunos, mensagens nem provas
       // reais. A área dele é só a demonstração fictícia; bloqueado cai
       // na tela de acesso bloqueado, sem dado nenhum.
@@ -5039,6 +5120,13 @@ export default function Home() {
 
       {notice && <p className="notice success" role="status">{notice}</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
+      {provisionalPassword && (role === "student" || role === "paused") && (
+        <p className="notice" role="status">
+          🔑 Você entrou com uma <strong>senha provisória</strong> criada pelo treinador.
+          Troque para uma senha só sua em <strong>Minha ficha de saúde → Trocar minha senha</strong>.
+          <button type="button" className="btn small" style={{ marginLeft: 10 }} onClick={() => setView("ficha")}>Trocar agora</button>
+        </p>
+      )}
 
       {!role && (
         <section className="hero" aria-labelledby="titulo-login">
@@ -5645,6 +5733,9 @@ export default function Home() {
                         <button className={`btn small ${student.manualBlock ? "blue" : "danger"}`} disabled={busy} onClick={() => toggleManualBlock(student)}>{student.manualBlock ? "Desbloquear" : "Bloquear"}</button>
                         <button className={`btn small ${isStudentPaused(student) ? "primary" : ""}`} disabled={busy} onClick={() => void togglePause(student)}>{isStudentPaused(student) ? "Reativar aluno" : "Pausar aluno"}</button>
                         <button className="btn small" disabled={busy} onClick={() => createInvite(student)}>Gerar convite</button>
+                        <button className="btn small blue" disabled={accountBusy} onClick={() => { setAccountNotice(null); setAccountForm(accountForm?.studentId === student.id ? null : { studentId: student.id, password: suggestProvisionalPassword(), show: true }); }}>
+                          {student.profileId ? "Resetar senha do aluno" : "Criar conta com senha provisória"}
+                        </button>
                         {inviteLinks[student.email] && (student.phone || "").replace(/\D/g, "").length >= 12 && (
                           <a className="btn small blue" href={inviteWhatsAppLink(student, inviteLinks[student.email], billingSettings)} target="_blank" rel="noreferrer">Enviar convite no WhatsApp</a>
                         )}
@@ -5661,6 +5752,34 @@ export default function Home() {
                           <span className="muted" style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>
                             Convite: <a href={inviteLinks[student.email]}>{inviteLinks[student.email]}</a>
                           </span>
+                        )}
+                        {accountForm?.studentId === student.id && (
+                          <div className="form" style={{ flexBasis: "100%" }}>
+                            <p className="muted" style={{ margin: 0 }}>
+                              Outra opção além do convite: você cria a conta de {student.name} com uma senha provisória
+                              e passa para ele. Ele entra com o e-mail {student.email} e essa senha, e troca depois
+                              em Minha ficha de saúde. A senha não é enviada automaticamente.
+                            </p>
+                            <label>Senha provisória (mínimo 8 caracteres)
+                              <input
+                                type={accountForm.show ? "text" : "password"}
+                                value={accountForm.password}
+                                autoComplete="off"
+                                onChange={(e) => setAccountForm({ ...accountForm, password: e.target.value })}
+                              />
+                            </label>
+                            <div className="actions">
+                              <button type="button" className="btn small" onClick={() => setAccountForm({ ...accountForm, show: !accountForm.show })}>{accountForm.show ? "Ocultar" : "Mostrar"}</button>
+                              <button type="button" className="btn small" onClick={() => setAccountForm({ ...accountForm, password: suggestProvisionalPassword(), show: true })}>Gerar outra sugestão</button>
+                              <button type="button" className="btn small primary" disabled={accountBusy} onClick={() => void saveStudentAccount(student)}>
+                                {accountBusy ? "Salvando..." : student.profileId ? "Resetar com esta senha" : "Criar conta com esta senha"}
+                              </button>
+                              <button type="button" className="btn small" disabled={accountBusy} onClick={() => setAccountForm(null)}>Cancelar</button>
+                            </div>
+                          </div>
+                        )}
+                        {accountNotice?.studentId === student.id && (
+                          <p className={accountNotice.ok ? "notice success" : "notice error"} role="status" style={{ flexBasis: "100%" }}>{accountNotice.text}</p>
                         )}
                       </div>
                     </div>
@@ -7185,6 +7304,26 @@ export default function Home() {
               <form className="form" onSubmit={saveMyHealth}>
                 <HealthFields form={healthForm} onChange={setHealthForm} />
                 <button className="btn primary" disabled={busy}>{busy ? "Salvando..." : "Salvar minha ficha"}</button>
+              </form>
+              <hr style={{ borderColor: "var(--border)", margin: "22px 0" }} />
+              <h3>Trocar minha senha</h3>
+              {provisionalPassword && (
+                <p className="notice" role="status">Você está com a senha provisória criada pelo treinador. Troque agora para uma senha só sua.</p>
+              )}
+              {myPasswordNotice && (
+                <p className={myPasswordNotice.ok ? "notice success" : "notice error"} role="status">{myPasswordNotice.text}</p>
+              )}
+              <form className="form" onSubmit={changeMyPassword}>
+                <label>Senha atual
+                  <input type="password" required autoComplete="current-password" value={myPasswordForm.current} onChange={(e) => setMyPasswordForm({ ...myPasswordForm, current: e.target.value })} />
+                </label>
+                <label>Nova senha (mínimo 8 caracteres)
+                  <input type="password" required autoComplete="new-password" value={myPasswordForm.next} onChange={(e) => setMyPasswordForm({ ...myPasswordForm, next: e.target.value })} />
+                </label>
+                <label>Repita a nova senha
+                  <input type="password" required autoComplete="new-password" value={myPasswordForm.confirm} onChange={(e) => setMyPasswordForm({ ...myPasswordForm, confirm: e.target.value })} />
+                </label>
+                <button className="btn primary" disabled={myPasswordBusy}>{myPasswordBusy ? "Trocando..." : "Trocar minha senha"}</button>
               </form>
             </section>
           )}
