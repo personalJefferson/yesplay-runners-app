@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canCoachCommentOnWorkout,
   coachCommentMessageBody,
   commentForTarget,
   validateCoachComment,
@@ -66,6 +67,21 @@ function tables() {
 }
 
 describe("feedback do treinador no treino", () => {
+  it("botão aparece igual para Strava, Garmin e manual, mesmo com status pendente na tela", () => {
+    // Cenário da foto de Jefferson (2026-12-28): Rodagem 7 km com
+    // Dados do Strava e parciais, mas sem Dar feedback ao lado de
+    // Editar/Excluir — o status vinha pendente e escondia o botão.
+    expect(canCoachCommentOnWorkout({ status: "pendente", strava: { distanceKm: 7.01 } })).toBe(true);
+    expect(canCoachCommentOnWorkout({ status: "pendente", garmin: { distanceKm: 7.01 } })).toBe(true);
+    expect(canCoachCommentOnWorkout({ status: "feito" })).toBe(true);
+    expect(canCoachCommentOnWorkout({ status: "adaptado" })).toBe(true);
+    expect(canCoachCommentOnWorkout({ status: "nao-feito" })).toBe(true);
+    expect(canCoachCommentOnWorkout({ status: "pendente", effort: 7 })).toBe(true);
+    expect(canCoachCommentOnWorkout({ status: "pendente", actualKm: 5 })).toBe(true);
+    // Treino futuro sem registro nenhum continua sem botão.
+    expect(canCoachCommentOnWorkout({ status: "pendente" })).toBe(false);
+  });
+
   it("valida texto e monta o aviso de Mensagens apontando para o treino", () => {
     expect(validateCoachComment("  ")).toContain("Escreva");
     expect(validateCoachComment("x".repeat(2001))).toContain("2000");

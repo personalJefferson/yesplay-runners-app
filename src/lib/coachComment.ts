@@ -38,6 +38,33 @@ export function commentForTarget(
   );
 }
 
+/**
+ * O botão Dar feedback aparece em todo treino registrado, venha o
+ * registro de onde vier: manual, Strava ou Garmin. Não pode depender
+ * só do status: treino com atividade do Strava vinculada e dados no
+ * cartão (feito, parciais) já apareceu como "pendente" na tela e o
+ * botão sumiu, enquanto o do Garmin aparecia (relato de Jefferson em
+ * 2026-12-28, treino Rodagem com Dados do Strava). Havendo dado
+ * sincronizado ou qualquer registro do aluno, o treinador comenta.
+ */
+export function canCoachCommentOnWorkout(workout: {
+  status: string;
+  strava?: unknown;
+  garmin?: unknown;
+  feedback?: string;
+  effort?: number;
+  pain?: string;
+  actualKm?: number;
+}): boolean {
+  return workout.status !== "pendente"
+    || Boolean(workout.strava)
+    || Boolean(workout.garmin)
+    || Boolean(workout.feedback)
+    || workout.effort != null
+    || Boolean(workout.pain)
+    || workout.actualKm != null;
+}
+
 export function validateCoachComment(body: string): string | null {
   const text = body.trim();
   if (!text) return "Escreva o feedback antes de salvar.";

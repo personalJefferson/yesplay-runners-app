@@ -81,6 +81,7 @@ import { isMismatchedLink, unlinkConfirmationText } from "@/lib/unlinkActivity";
 import { CORRECTABLE_STATUSES, statusCorrectionConfirmation, statusCorrectionLabel, type CorrectableStatus } from "@/lib/workoutStatus";
 import {
   COACH_COMMENT_SETUP_MESSAGE,
+  canCoachCommentOnWorkout,
   coachCommentKey,
   commentForTarget,
   formatCoachCommentWhen,
@@ -6551,7 +6552,6 @@ export default function Home() {
                                     <h3>{workout.title} · {String(workout.distanceKm).replace(".", ",")} km</h3>
                                     <WorkoutDescription description={workout.description} />
                                     <StravaDataBlock workout={workout} />
-                        <GarminDataBlock workout={workout} />
                                     <GarminDataBlock workout={workout} />
                                     {(workout.effort || workout.pain) && (
                                       <p className="muted">
@@ -6564,7 +6564,7 @@ export default function Home() {
                                     {renderStatusCorrection(workout)}
                                     {renderCoachCommentBlock({ kind: "workout", workoutId: workout.id })}
                                     <div className="actions" style={{ marginTop: 10 }}>
-                                      {workout.status !== "pendente" && renderCoachCommentButton({ kind: "workout", workoutId: workout.id }, workout.studentId)}
+                                      {canCoachCommentOnWorkout(workout) && renderCoachCommentButton({ kind: "workout", workoutId: workout.id }, workout.studentId)}
                                       <button className="btn small blue" onClick={() => startEditPublishedWorkout(workout)}>
                                         Editar este treino
                                       </button>
@@ -6873,6 +6873,7 @@ export default function Home() {
                         <h3>{workout.title} · {workout.distanceKm} km</h3>
                         <WorkoutDescription description={workout.description} />
                         <StravaDataBlock workout={workout} />
+                        <GarminDataBlock workout={workout} />
                         {workout.feedback && <p className="muted">Seu feedback: {workout.feedback}</p>}
                         {renderCoachCommentBlock({ kind: "workout", workoutId: workout.id })}
                         {hasPostedFeedback(workout) && (
