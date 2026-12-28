@@ -816,6 +816,7 @@ export default function Home() {
   const [healthForm, setHealthForm] = useState(emptyHealthForm);
   const [birthdaySetupMessage, setBirthdaySetupMessage] = useState("");
   const birthdayEnsuredRef = useRef("");
+  const syncReconciledRef = useRef(false);
   // Sincronização Strava (piloto): estado vindo do servidor, sem token aqui.
   const [stravaStatus, setStravaStatus] = useState<{
     configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
@@ -1568,7 +1569,7 @@ export default function Home() {
       const data = await response.json().catch(() => ({}));
       if (response.ok) {
         setStravaStatus(data);
-        if (data.imported > 0) {
+        if (data.imported > 0 || data.fixed > 0) {
           setStravaNotice(
             data.matched > 0
               ? `🏃 ${data.matched} treino(s) do Strava sincronizado(s) e marcado(s) como feito. Complete esforço e dor em Como foi o treino?`
@@ -1683,6 +1684,8 @@ export default function Home() {
         setGarminStatus(data);
         if (data.matched > 0) {
           setGarminNotice(`⌚ ${data.matched} treino(s) do Garmin sincronizado(s) e marcado(s) como feito. Complete esforço e dor em Como foi o treino?`);
+          await loadStudentsFromSupabase();
+        } else if (data.fixed > 0) {
           await loadStudentsFromSupabase();
         }
       }
@@ -2182,6 +2185,29 @@ export default function Home() {
     if (birthdayEnsuredRef.current === today) return;
     birthdayEnsuredRef.current = today;
     void ensureBirthdays(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role]);
+
+  // Ao abrir/recarregar como treinador, corrige treino com corrida do
+  // Strava/Garmin já vinculada ao dia, mas preso em "pendente"
+  // (Rodagem com Dados do Strava sem virar feito, 2026-12-28).
+  // Corrigiu algo, recarrega a lista para o cartão já mostrar feito.
+  useEffect(() => {
+    if (!configured || role !== "coach" || syncReconciledRef.current) return;
+    syncReconciledRef.current = true;
+    void (async () => {
+      try {
+        const response = await fetch("/api/workouts/reconcile-sync", {
+          method: "POST",
+          headers: await authHeaders(),
+          body: JSON.stringify({}),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.ok && data.fixed > 0) await loadStudentsFromSupabase();
+      } catch {
+        // Sem rede agora: a próxima abertura confere de novo.
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configured, role]);
 

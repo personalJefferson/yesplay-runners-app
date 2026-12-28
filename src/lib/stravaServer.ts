@@ -3,6 +3,7 @@ import { carriedAvulsaFeedback } from "./avulsaFeedbackServer";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { dispatchStravaConnectedPush } from "./pushServer";
 import { enrichCrossSourceDuplicate, findCrossSourceDuplicate } from "./syncDedupeServer";
+import { reconcileSyncedWorkouts } from "./syncReconcileServer";
 import { getSupabaseAdminClient, normalizeServerSecret } from "./supabase";
 import { todayInSaoPaulo } from "./studentWeek";
 import {
@@ -205,6 +206,8 @@ export interface StravaImportOutcome {
   matched: number;
   standalone: number;
   skipped: number;
+  /** Treinos presos em pendente corrigidos para feito nesta conferência. */
+  fixed?: number;
 }
 
 /** Treinos publicados do aluno que podem casar: só os da data local da atividade. */
@@ -275,9 +278,28 @@ async function applyStravaMatch(
   }
   const { data: feedback } = await admin
     .from("workout_feedback")
-    .select("id, actual_km, avg_pace_seconds, avg_heart_rate, strava_activity_id, duration_minutes, effort, pain, comment")
+    .select("id, status, actual_km, avg_pace_seconds, avg_heart_rate, strava_activity_id, duration_minutes, effort, pain, comment")
     .eq("workout_id", workoutId).maybeSingle();
-  if (!feedback) return;
+  // "Já registrado" sem registro de verdade (feedback apagado depois
+  // ou ainda pendente) não pode deixar o treino pendente: casou com
+  // o treino do dia, marca feito sempre (relato de 2026-12-28,
+  // Rodagem com Dados do Strava presa em pendente).
+  if (!feedback || feedback.status === "pending") {
+    await applyStravaMatch(admin, student, summary, { kind: "feito", workoutId }, {
+      effort: carried?.effort ?? feedback?.effort ?? undefined,
+      pain: carried?.pain ?? feedback?.pain ?? undefined,
+      comment: carried?.comment ?? feedback?.comment ?? undefined,
+    });
+    if (feedback) {
+      // O upsert do caminho feito ignora duplicado: o registro
+      // pendente que já existia vira feito aqui, sem apagar o que
+      // o aluno escreveu.
+      await admin.from("workout_feedback")
+        .update({ status: "done", updated_at: new Date().toISOString() })
+        .eq("id", feedback.id);
+    }
+    return;
+  }
   const fill: Record<string, unknown> = {};
   if (feedback.actual_km == null) fill.actual_km = summary.distanceKm;
   if (feedback.avg_pace_seconds == null && summary.avgPaceSeconds) {
@@ -378,12 +400,12 @@ export async function importStravaActivity(
 
   let splitsColumnMissing = false;
   let { data: existing, error: existingError } = await admin
-    .from("strava_activities").select("id, match_kind, splits")
+    .from("strava_activities").select("id, match_kind, workout_id, splits")
     .eq("strava_activity_id", summary.stravaActivityId).maybeSingle();
   if (existingError && isStravaSplitsSetupMissing(existingError)) {
     splitsColumnMissing = true;
     ({ data: existing } = await admin
-      .from("strava_activities").select("id, match_kind")
+      .from("strava_activities").select("id, match_kind, workout_id")
       .eq("strava_activity_id", summary.stravaActivityId).maybeSingle());
   }
   // Parciais: o webhook já traz no detalhe; na lista, busca o detalhe
@@ -411,6 +433,14 @@ export async function importStravaActivity(
     if (existing.match_kind === "avulso") {
       const rematched = await rematchStandaloneActivity(admin, student, existing.id, summary);
       if (rematched) return rematched;
+    }
+    // Atividade já vinculada ao treino do dia, mas o treino preso em
+    // pendente (a aplicação do feito falhou na importação ou o
+    // feedback foi apagado depois): reaplica agora em vez de ignorar
+    // para sempre. Registro manual do aluno continua mandando.
+    if ((existing as { workout_id?: string | null }).workout_id) {
+      const fixed = await reconcileSyncedWorkouts(admin, [student.id]);
+      if (fixed > 0) return "feito";
     }
     return "ignorado";
   }
@@ -535,6 +565,14 @@ export async function syncStudentActivities(
       outcome.imported += 1;
       if (rematched === "feito") outcome.matched += 1;
     }
+  }
+  // Treino já vinculado ao dia, mas preso em pendente: corrige na
+  // abertura do app, sem apagar esforço/dor/comentário.
+  const fixed = await reconcileSyncedWorkouts(admin, [student.id]);
+  if (fixed > 0) {
+    outcome.fixed = fixed;
+    outcome.matched += fixed;
+    outcome.imported += fixed;
   }
   await admin.from("strava_connections")
     .update({ last_sync_at: new Date().toISOString() }).eq("id", connection.id);

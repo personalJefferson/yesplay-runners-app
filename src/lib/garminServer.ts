@@ -3,6 +3,7 @@ import { carriedAvulsaFeedback } from "./avulsaFeedbackServer";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { dispatchGarminConnectedPush } from "./pushServer";
 import { enrichCrossSourceDuplicate, findCrossSourceDuplicate } from "./syncDedupeServer";
+import { reconcileSyncedWorkouts } from "./syncReconcileServer";
 import { getSupabaseAdminClient, normalizeServerSecret } from "./supabase";
 import { isImportableDate, isManualLinkDateValid, saoPauloDateOf } from "./strava";
 import {
@@ -403,9 +404,25 @@ async function applyGarminMatch(
   }
   const { data: feedback } = await admin
     .from("workout_feedback")
-    .select("id, actual_km, avg_pace_seconds, avg_heart_rate, garmin_activity_id, duration_minutes, effort, pain, comment")
+    .select("id, status, actual_km, avg_pace_seconds, avg_heart_rate, garmin_activity_id, duration_minutes, effort, pain, comment")
     .eq("workout_id", workoutId).maybeSingle();
-  if (!feedback) return;
+  // "Já registrado" sem registro de verdade (feedback apagado depois
+  // ou ainda pendente) não pode deixar o treino pendente: casou com
+  // o treino do dia, marca feito sempre (mesmo furo do Strava,
+  // relato de 2026-12-28).
+  if (!feedback || feedback.status === "pending") {
+    await applyGarminMatch(admin, student, summary, { kind: "feito", workoutId }, {
+      effort: carried?.effort ?? feedback?.effort ?? undefined,
+      pain: carried?.pain ?? feedback?.pain ?? undefined,
+      comment: carried?.comment ?? feedback?.comment ?? undefined,
+    });
+    if (feedback) {
+      await admin.from("workout_feedback")
+        .update({ status: "done", updated_at: new Date().toISOString() })
+        .eq("id", feedback.id);
+    }
+    return;
+  }
   const fill: Record<string, unknown> = {};
   if (feedback.actual_km == null) fill.actual_km = summary.distanceKm;
   if (feedback.avg_pace_seconds == null && summary.avgPaceSeconds) {
@@ -455,7 +472,7 @@ export async function importGarminActivity(
   if (!isImportableDate(summary.localDate, connectedLocalDate)) return "ignorado";
 
   const { data: existing } = await admin
-    .from("garmin_activities").select("id, match_kind, splits")
+    .from("garmin_activities").select("id, match_kind, workout_id, splits")
     .eq("garmin_activity_id", summary.garminActivityId).maybeSingle();
   if (existing) {
     // Push repetido (resumo + detalhe, ou retry da Garmin): atualiza o
@@ -472,6 +489,12 @@ export async function importGarminActivity(
     if (existing.match_kind === "avulso") {
       const rematched = await rematchStandaloneActivity(admin, student, existing.id, summary);
       if (rematched) return rematched;
+    }
+    // Atividade já vinculada ao treino do dia, mas o treino preso em
+    // pendente: reaplica o feito em vez de ignorar para sempre.
+    if ((existing as { workout_id?: string | null }).workout_id) {
+      const fixed = await reconcileSyncedWorkouts(admin, [student.id]);
+      if (fixed > 0) return "feito";
     }
     return "ignorado";
   }
@@ -551,6 +574,9 @@ export async function rematchGarminStandalone(
     });
     if (rematched === "feito") matched += 1;
   }
+  // Treino já vinculado ao dia, mas preso em pendente: corrige na
+  // abertura do app, sem apagar esforço/dor/comentário.
+  matched += await reconcileSyncedWorkouts(admin, [student.id]);
   return { matched };
 }
 
