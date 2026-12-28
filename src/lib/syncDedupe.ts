@@ -1,8 +1,8 @@
 /**
- * Deduplicação entre fontes de sincronização (Strava × Garmin).
+ * Deduplicação entre fontes de sincronização (Strava × Garmin × Polar).
  *
- * Aluno com os dois conectados pode mandar a MESMA corrida pelas duas
- * fontes (relógio Garmin que também envia ao Strava). A corrida conta
+ * Aluno com mais de uma fonte conectada pode mandar a MESMA corrida
+ * por duas delas (relógio que também envia ao Strava, por exemplo). A corrida conta
  * uma vez só: mesmo início aproximado e distância/duração compatíveis
  * = mesma corrida. Corridas diferentes no mesmo dia (início distante
  * ou distância/duração bem diferentes) entram as duas.

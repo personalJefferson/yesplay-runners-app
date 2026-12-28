@@ -5,16 +5,17 @@ import {
 } from "./avulsaFeedback";
 
 // Salva esforço/dor/comentário na própria atividade avulsa
-// (strava_activities/garmin_activities), no mesmo registro, sem
+// (strava_activities/garmin_activities/polar_activities), no mesmo registro, sem
 // duplicar e sem virar treino planejado. Editar atualiza o mesmo
 // registro. Só o dono da atividade, e só enquanto ela é avulsa:
 // depois do vínculo manual o feedback mora no treino da planilha.
 
-export type AvulsaSource = "strava" | "garmin";
+export type AvulsaSource = "strava" | "garmin" | "polar";
 
-const TABLE: Record<AvulsaSource, "strava_activities" | "garmin_activities"> = {
+const TABLE: Record<AvulsaSource, "strava_activities" | "garmin_activities" | "polar_activities"> = {
   strava: "strava_activities",
   garmin: "garmin_activities",
+  polar: "polar_activities",
 };
 
 export function isAvulsaFeedbackSetupMissing(error: { message?: string } | null | undefined): boolean {

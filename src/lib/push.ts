@@ -1,5 +1,6 @@
 import { stravaConnectedCountLabel } from "./strava";
 import { garminConnectedAlertMessage } from "./garmin";
+import { polarConnectedAlertMessage } from "./polar";
 
 /**
  * Notificações push (Web Push) da YesPlay Runners — lógica pura,
@@ -160,6 +161,21 @@ export function stravaConnectedPushPayload(input: {
     url: "/?view=alertas",
     view: "alertas",
     tag: `strava-conectado-${input.notificationId}`,
+  };
+}
+
+/** Aluno conectou o Polar → aviso para o treinador acompanhar. */
+export function polarConnectedPushPayload(input: {
+  studentName: string;
+  connectedCount: number;
+  notificationId: string;
+}): PushPayload {
+  return {
+    title: "❤️ Polar conectado",
+    body: polarConnectedAlertMessage(input.studentName, input.connectedCount),
+    url: "/?view=alertas",
+    view: "alertas",
+    tag: `polar-conectado-${input.notificationId}`,
   };
 }
 

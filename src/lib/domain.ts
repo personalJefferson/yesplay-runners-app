@@ -84,6 +84,8 @@ export interface Workout {
   strava?: import("./strava").StravaWorkoutData;
   /** Resumo do Garmin quando o treino veio sincronizado, para o treinador verificar. */
   garmin?: import("./garmin").GarminWorkoutData;
+  /** Resumo do Polar quando o treino veio sincronizado, para o treinador verificar. */
+  polar?: import("./polar").PolarWorkoutData;
   /** Ciclo publicado ao qual o treino pertence (training_cycles). */
   cycleId?: string;
   cycleTitle?: string;

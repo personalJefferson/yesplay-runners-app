@@ -17,7 +17,7 @@ import { dbStatusFor, type CorrectableStatus } from "./workoutStatus";
 // ranking recalcula (feito e adaptado contam igual; não feito e
 // pendente não contam).
 
-const ACTIVITY_TABLES = ["strava_activities", "garmin_activities"] as const;
+const ACTIVITY_TABLES = ["strava_activities", "garmin_activities", "polar_activities"] as const;
 
 export async function correctWorkoutStatus(
   admin: SupabaseClient,

@@ -508,7 +508,7 @@ export async function importGarminActivity(
     durationSeconds: summary.durationSeconds,
     avgHeartRate: summary.avgHeartRate, splitsCount: summary.splits?.length,
   };
-  const duplicate = await findCrossSourceDuplicate(admin, student.id, "strava", fingerprint);
+  const duplicate = await findCrossSourceDuplicate(admin, student.id, ["strava", "polar"], fingerprint);
   if (duplicate) {
     if (duplicate.matchKind === "excluido") return "ja-registrado";
     const planned = await plannedWorkoutsForMatch(admin, student.id, summary.localDate);

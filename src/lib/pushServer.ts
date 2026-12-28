@@ -6,6 +6,7 @@ import {
   coachMessagePushPayload,
   feedbackPushPayload,
   garminConnectedPushPayload,
+  polarConnectedPushPayload,
   isPushTableMissing,
   newStudentPushPayload,
   paymentNoticePushPayload,
@@ -44,6 +45,7 @@ export type PushDispatchType =
   | "aniversario"
   | "strava-conectado"
   | "garmin-conectado"
+  | "polar-conectado"
   | "mensalidade-aviso";
 
 export interface PushDispatchEvent {
@@ -690,6 +692,48 @@ export async function dispatchGarminConnectedPush(
         eventKey: input.dedupeKey,
         recipientProfileIds: [input.coachId],
         payload: garminConnectedPushPayload({
+          studentName: input.studentName,
+          connectedCount: input.connectedCount,
+          notificationId: input.notificationId,
+        }),
+      },
+      fetchFn,
+    );
+  } catch {
+    return { status: 200, configured: true, sent: 0, recipients: 0, skipped: "falha-envio" };
+  }
+}
+
+export async function dispatchPolarConnectedPush(
+  input: {
+    coachId: string;
+    studentName: string;
+    connectedCount: number;
+    notificationId: string;
+    dedupeKey: string;
+  },
+  admin: SupabaseClient | null = getSupabaseAdminClient(),
+  fetchFn: typeof fetch = fetch,
+): Promise<PushOutcome> {
+  try {
+    const state = await pushConfigState(admin);
+    if (!state.configured || !admin) {
+      return {
+        status: 200,
+        configured: false,
+        sent: 0,
+        recipients: 0,
+        skipped: state.configured ? "segredo" : state.reason,
+        message: state.configured ? SECRET_MESSAGE : state.message,
+      };
+    }
+    return sendClaimedPush(
+      admin,
+      "polar-conectado",
+      {
+        eventKey: input.dedupeKey,
+        recipientProfileIds: [input.coachId],
+        payload: polarConnectedPushPayload({
           studentName: input.studentName,
           connectedCount: input.connectedCount,
           notificationId: input.notificationId,

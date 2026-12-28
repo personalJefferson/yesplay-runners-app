@@ -1,6 +1,6 @@
 // Feedback da atividade avulsa sincronizada (prova/corrida fora da
 // planilha): esforço, dor e comentário ficam guardados na própria
-// atividade do Strava/Garmin. Não vira treino planejado e não conta
+// atividade do Strava/Garmin/Polar. Não vira treino planejado e não conta
 // no ranking; se depois vincular a um treino pendente, o feedback
 // acompanha para o registro daquele treino.
 

@@ -86,7 +86,7 @@ export function publishedWorkoutsForStudent(workouts: Workout[], studentId: stri
  * já realizou, sem misturar com os pendentes do mês publicado.
  * "feitos" é só status feito; adaptado e não feito têm filtro próprio.
  */
-export type PublishedWorkoutFilter = "todos" | "feitos" | "adaptados" | "nao-feitos" | "strava" | "garmin";
+export type PublishedWorkoutFilter = "todos" | "feitos" | "adaptados" | "nao-feitos" | "strava" | "garmin" | "polar";
 
 export function filterPublishedWorkouts(
   workouts: Workout[],
@@ -100,6 +100,7 @@ export function filterPublishedWorkouts(
   // atrás do treino que caiu sozinho.
   if (filter === "strava") return workouts.filter((workout) => Boolean(workout.strava));
   if (filter === "garmin") return workouts.filter((workout) => Boolean(workout.garmin));
+  if (filter === "polar") return workouts.filter((workout) => Boolean(workout.polar));
   const status = filter === "feitos" ? "feito" : filter === "adaptados" ? "adaptado" : "nao-feito";
   return workouts.filter((workout) => workout.status === status);
 }

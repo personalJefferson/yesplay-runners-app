@@ -39,7 +39,7 @@ async function targetLabel(
       : "";
     return [day, data.title].filter(Boolean).join(" · ");
   }
-  const table = target.source === "strava" ? "strava_activities" : "garmin_activities";
+  const table = target.source === "strava" ? "strava_activities" : target.source === "garmin" ? "garmin_activities" : "polar_activities";
   const { data } = await admin
     .from(table)
     .select("id, local_date, distance_km")

@@ -7,15 +7,17 @@ import { isMismatchedLink, mergeCarriedFeedback } from "./unlinkActivity";
 // Feedback manual do aluno (sem a atividade) nunca é apagado nem
 // movido; só sai o registro que a própria sincronização criou.
 
-export type UnlinkSource = "strava" | "garmin";
+export type UnlinkSource = "strava" | "garmin" | "polar";
 
-const TABLE: Record<UnlinkSource, "strava_activities" | "garmin_activities"> = {
+const TABLE: Record<UnlinkSource, "strava_activities" | "garmin_activities" | "polar_activities"> = {
   strava: "strava_activities",
   garmin: "garmin_activities",
+  polar: "polar_activities",
 };
 const EXTERNAL_ID: Record<UnlinkSource, string> = {
   strava: "strava_activity_id",
   garmin: "garmin_activity_id",
+  polar: "polar_activity_id",
 };
 
 export async function unlinkSyncedActivity(
@@ -98,14 +100,16 @@ export async function unlinkSyncedActivity(
     return { ok: false, message: "Não deu para desvincular agora. Nada foi alterado; tente de novo." };
   }
 
-  // 2) Mesma corrida presa no mesmo treino pela outra fonte também
+  // 2) Mesma corrida presa no mesmo treino pelas outras fontes também
   // volta a avulsa, senão ela continua contando como feito.
-  const otherSource: UnlinkSource = source === "garmin" ? "strava" : "garmin";
-  await admin
-    .from(TABLE[otherSource])
-    .update({ workout_id: null, match_kind: "avulso", updated_at: new Date().toISOString() })
-    .eq("student_id", studentId)
-    .eq("workout_id", workoutId);
+  for (const otherSource of (["strava", "garmin", "polar"] as UnlinkSource[])) {
+    if (otherSource === source) continue;
+    await admin
+      .from(TABLE[otherSource])
+      .update({ workout_id: null, match_kind: "avulso", updated_at: new Date().toISOString() })
+      .eq("student_id", studentId)
+      .eq("workout_id", workoutId);
+  }
 
   // 3) Registro que a sincronização criou sai do treino e o treino
   // volta a pendente (fora do ranking). Feedback manual fica.

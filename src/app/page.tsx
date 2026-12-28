@@ -75,6 +75,7 @@ import { feedbackStudentWorkouts, studentWeekLabel, studentWeekWindow, todayInSa
 import { feedbackFormFromWorkout, feedbackSuccessMessage, hasPostedFeedback, preservedFeedbackNumbers } from "@/lib/feedbackNotice";
 import { manualLinkCandidateIds, parseStoredStravaSplits, stravaDataLines, stravaMatchLabel, stravaSplitRows } from "@/lib/strava";
 import { garminDataLines, garminMatchLabel } from "@/lib/garmin";
+import { polarDataLines, polarMatchLabel } from "@/lib/polar";
 import { garminExportResultLabel, type GarminExportResultLine } from "@/lib/garminExport";
 import { avulsaFeedbackLabel, raceOnActivityDate } from "@/lib/avulsaFeedback";
 import { isMismatchedLink, unlinkConfirmationText } from "@/lib/unlinkActivity";
@@ -310,6 +311,41 @@ function GarminDataBlock({ workout }: { workout: Workout }) {
     <div className="strava-data">
       <p style={{ margin: "2px 0" }}><strong>⌚ Dados do Garmin</strong></p>
       {garminDataLines(workout.distanceKm, workout.garmin).map((line) => (
+        <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
+      ))}
+      {!!splitRows.length && (
+        <div className="strava-splits">
+          <p style={{ margin: "2px 0 6px" }}><strong>Parciais por km</strong></p>
+          {splitRows.map((row, index) => (
+            <div key={index} className="strava-split">
+              <span className="muted strava-split-label">{row.label}</span>
+              <span className="strava-split-bar">
+                <span style={{ width: `${row.widthPercent}%` }} />
+              </span>
+              <span className="strava-split-pace">
+                {row.paceLabel}
+                {row.avgHeartRate ? <span className="muted"> · {row.avgHeartRate} bpm</span> : null}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Bloco "Dados do Polar" no treino sincronizado: feito × planejado,
+ * tempo, pace, FC e parciais por km. Só resumo, sem mapa/trajeto;
+ * visitante demo nunca tem esse dado.
+ */
+function PolarDataBlock({ workout }: { workout: Workout }) {
+  if (!workout.polar) return null;
+  const splitRows = stravaSplitRows(workout.polar.splits);
+  return (
+    <div className="strava-data">
+      <p style={{ margin: "2px 0" }}><strong>❤️ Dados do Polar</strong></p>
+      {polarDataLines(workout.distanceKm, workout.polar).map((line) => (
         <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
       ))}
       {!!splitRows.length && (
@@ -839,10 +875,20 @@ export default function Home() {
   const [garminNotice, setGarminNotice] = useState("");
   const [garminExportResults, setGarminExportResults] = useState<GarminExportResultLine[]>([]);
   const garminSyncedRef = useRef(false);
+  // Sincronização Polar: estado vindo do servidor, sem token aqui.
+  const [polarStatus, setPolarStatus] = useState<{
+    configured: boolean; setupMissing?: boolean; message?: string; connected: boolean;
+    lastSyncAt?: string | null;
+    activities: { id: string; localDate: string; distanceKm: number; avgPaceSeconds?: number; avgHeartRate?: number; matchKind: string; workoutId?: string; workoutScheduledOn?: string; effort?: number; pain?: string; comment?: string }[];
+  } | null>(null);
+  const [polarLinkChoice, setPolarLinkChoice] = useState<Record<string, string>>({});
+  const [polarBusy, setPolarBusy] = useState(false);
+  const [polarNotice, setPolarNotice] = useState("");
+  const polarSyncedRef = useRef(false);
   // Feedback da corrida avulsa (prova fora da planilha): formulário
   // aberto na própria atividade do Strava/Garmin.
   const [avulsaForm, setAvulsaForm] = useState<{
-    source: "strava" | "garmin"; activityId: string; effort: number; pain: string; comment: string;
+    source: "strava" | "garmin" | "polar"; activityId: string; effort: number; pain: string; comment: string;
   } | null>(null);
   const [avulsaBusy, setAvulsaBusy] = useState(false);
   // Corrigir status direto no cartão do treino (pendente/feito/
@@ -851,7 +897,7 @@ export default function Home() {
   const [statusNotice, setStatusNotice] = useState("");
   // Avulsas do aluno selecionado, para o treinador ver o feedback.
   const [coachAvulsas, setCoachAvulsas] = useState<{
-    id: string; source: "strava" | "garmin"; localDate: string; distanceKm: number;
+    id: string; source: "strava" | "garmin" | "polar"; localDate: string; distanceKm: number;
     avgHeartRate?: number; effort?: number; pain?: string; comment?: string;
   }[]>([]);
   // Feedback do treinador no cartão do treino feito (ao lado de
@@ -995,7 +1041,7 @@ export default function Home() {
     let cancelled = false;
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return;
-    const load = async (table: "strava_activities" | "garmin_activities", source: "strava" | "garmin") => {
+    const load = async (table: "strava_activities" | "garmin_activities" | "polar_activities", source: "strava" | "garmin" | "polar") => {
       const withFeedback = await supabase.from(table)
         .select("id, local_date, distance_km, avg_heart_rate, effort, pain, comment")
         .eq("student_id", selectedStudent.id).eq("match_kind", "avulso")
@@ -1014,10 +1060,10 @@ export default function Home() {
         comment: row.comment || undefined,
       }));
     };
-    void Promise.all([load("strava_activities", "strava"), load("garmin_activities", "garmin")])
-      .then(([strava, garmin]) => {
+    void Promise.all([load("strava_activities", "strava"), load("garmin_activities", "garmin"), load("polar_activities", "polar")])
+      .then(([strava, garmin, polar]) => {
         if (!cancelled) {
-          setCoachAvulsas([...strava, ...garmin].sort((a, b) => b.localDate.localeCompare(a.localDate)));
+          setCoachAvulsas([...strava, ...garmin, ...polar].sort((a, b) => b.localDate.localeCompare(a.localDate)));
         }
       })
       .catch(() => { if (!cancelled) setCoachAvulsas([]); });
@@ -1721,7 +1767,7 @@ export default function Home() {
   async function saveAvulsaFeedback() {
     if (!configured || !avulsaForm || avulsaBusy) return;
     setAvulsaBusy(true);
-    const setNotice = avulsaForm.source === "garmin" ? setGarminNotice : setStravaNotice;
+    const setNotice = avulsaForm.source === "garmin" ? setGarminNotice : avulsaForm.source === "polar" ? setPolarNotice : setStravaNotice;
     try {
       const response = await fetch(`/api/${avulsaForm.source}/feedback`, {
         method: "POST",
@@ -1736,6 +1782,7 @@ export default function Home() {
       const data = await response.json().catch(() => ({}));
       if (data.activities) {
         if (avulsaForm.source === "garmin") setGarminStatus(data);
+        else if (avulsaForm.source === "polar") setPolarStatus(data);
         else setStravaStatus(data);
       }
       setNotice(data.message || (response.ok
@@ -1749,7 +1796,7 @@ export default function Home() {
   }
 
   function renderAvulsaFeedback(
-    source: "strava" | "garmin",
+    source: "strava" | "garmin" | "polar",
     activity: { id: string; localDate: string; effort?: number; pain?: string; comment?: string },
   ) {
     const race = raceOnActivityDate(currentStudentRaces, activity.localDate);
@@ -1800,13 +1847,13 @@ export default function Home() {
   // de domingo marcada no treino de segunda): treino volta a pendente,
   // corrida vira avulsa fora do ranking, feedback acompanha.
   async function unlinkSyncedActivity(
-    source: "strava" | "garmin",
+    source: "strava" | "garmin" | "polar",
     activity: { id: string; localDate: string; workoutScheduledOn?: string },
   ) {
     if (!configured || !activity.workoutScheduledOn) return;
     if (!window.confirm(unlinkConfirmationText(activity.localDate, activity.workoutScheduledOn))) return;
-    const setBusy = source === "garmin" ? setGarminBusy : setStravaBusy;
-    const setNotice = source === "garmin" ? setGarminNotice : setStravaNotice;
+    const setBusy = source === "garmin" ? setGarminBusy : source === "polar" ? setPolarBusy : setStravaBusy;
+    const setNotice = source === "garmin" ? setGarminNotice : source === "polar" ? setPolarNotice : setStravaNotice;
     setBusy(true);
     try {
       const response = await fetch(`/api/${source}/unlink`, {
@@ -1817,6 +1864,7 @@ export default function Home() {
       const data = await response.json().catch(() => ({}));
       if (data.activities) {
         if (source === "garmin") setGarminStatus(data);
+        else if (source === "polar") setPolarStatus(data);
         else setStravaStatus(data);
       }
       setNotice(data.message || (response.ok
@@ -1830,11 +1878,11 @@ export default function Home() {
   }
 
   function renderUnlinkButton(
-    source: "strava" | "garmin",
+    source: "strava" | "garmin" | "polar",
     activity: { id: string; localDate: string; workoutId?: string; workoutScheduledOn?: string },
   ) {
     if (!activity.workoutId || !isMismatchedLink(activity.localDate, activity.workoutScheduledOn)) return null;
-    const busy = source === "garmin" ? garminBusy : stravaBusy;
+    const busy = source === "garmin" ? garminBusy : source === "polar" ? polarBusy : stravaBusy;
     return (
       <div style={{ marginTop: 8 }}>
         <p className="muted">
@@ -1872,7 +1920,7 @@ export default function Home() {
         : "Não deu para corrigir agora. Tente de novo."));
       if (response.ok) {
         await loadStudentsFromSupabase();
-        if (role === "student") { void syncStrava(); void syncGarmin(); }
+        if (role === "student") { void syncStrava(); void syncGarmin(); void syncPolar(); }
       }
     } catch {
       setStatusNotice("Não deu para corrigir agora. Confira a internet e tente de novo.");
@@ -2167,6 +2215,115 @@ export default function Home() {
     }
     if (result) window.history.replaceState(null, "", window.location.pathname);
     void syncGarmin();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, role]);
+
+
+  // ---- Sincronização Polar ----
+  // Aluno conecta uma vez; o Polar avisa por webhook e, casando com o
+  // planejado do dia, marca feito sempre. Sem as chaves no servidor, o
+  // cartão aparece como "em preparação". A API pública do Polar é só
+  // de leitura: a planilha não vai para o relógio.
+  async function syncPolar() {
+    if (!configured) return;
+    try {
+      const response = await fetch("/api/polar/sync", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.activities) {
+        setPolarStatus(data);
+        if (data.matched > 0) {
+          setPolarNotice(`❤️ ${data.matched} treino(s) do Polar sincronizado(s) e marcado(s) como feito. Complete esforço e dor em Como foi o treino?`);
+          await loadStudentsFromSupabase();
+        } else if (data.fixed > 0) {
+          await loadStudentsFromSupabase();
+        }
+      }
+    } catch {
+      // Sem rede agora: a próxima abertura confere de novo.
+    }
+  }
+
+  async function linkPolarActivity(activityId: string, workoutId: string) {
+    if (!configured || !workoutId) return;
+    setPolarBusy(true);
+    try {
+      const response = await fetch("/api/polar/link", {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ activityId, workoutId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (data.activities) setPolarStatus(data);
+      setPolarNotice(data.message || (response.ok
+        ? "❤️ Atividade vinculada ao treino da planilha."
+        : "Não deu para vincular agora. Tente de novo."));
+      if (response.ok) await loadStudentsFromSupabase();
+    } catch {
+      setPolarNotice("Não deu para vincular agora. Confira a internet e tente de novo.");
+    }
+    setPolarBusy(false);
+  }
+
+  async function connectPolar() {
+    setPolarBusy(true);
+    setPolarNotice("");
+    try {
+      const response = await fetch("/api/polar/connect", {
+        method: "POST", headers: await authHeaders(), body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.url) {
+        window.location.href = data.url;
+        return;
+      }
+      setPolarNotice(data.message || "Não deu para começar a conexão com o Polar. Tente de novo.");
+      if (data.configured === false || data.setupMissing) {
+        setPolarStatus({ configured: false, setupMissing: Boolean(data.setupMissing), connected: false, activities: [], message: data.message });
+      }
+    } catch {
+      setPolarNotice("Não deu para começar a conexão com o Polar. Confira a internet e tente de novo.");
+    }
+    setPolarBusy(false);
+  }
+
+  async function disconnectPolar() {
+    setPolarBusy(true);
+    try {
+      const response = await fetch("/api/polar/disconnect", {
+        method: "POST", headers: await authHeaders(), body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        setPolarStatus((current) => current ? { ...current, connected: false, activities: [] } : current);
+        setPolarNotice(data.message || "Polar desconectado.");
+      } else {
+        setPolarNotice(data.message || "Não deu para desconectar agora. Tente de novo.");
+      }
+    } catch {
+      setPolarNotice("Não deu para desconectar agora. Tente de novo.");
+    }
+    setPolarBusy(false);
+  }
+
+  // Volta do Polar (?polar=conectado/erro) e conferência ao abrir.
+  useEffect(() => {
+    if (!configured || role !== "student" || polarSyncedRef.current) return;
+    polarSyncedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("polar");
+    if (result === "conectado") {
+      setPolarNotice("✅ Polar conectado! Seus treinos feitos entram sozinhos no app a partir de hoje.");
+      setView("semana");
+    } else if (result === "erro") {
+      setPolarNotice(params.get("polarMensagem") || "A conexão com o Polar não foi concluída.");
+      setView("semana");
+    }
+    if (result) window.history.replaceState(null, "", window.location.pathname);
+    void syncPolar();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configured, role]);
 
@@ -3436,7 +3593,7 @@ export default function Home() {
     setBillingForm({ billingStartDate: billing.billingStartDate, dueDay: String(billing.dueDay) });
     const billingNow = billingCycleState(billing, todayInSaoPaulo(), false);
     const referenceMonth = billingNow.referenceMonth;
-    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult, stravaResult, garminResult] = await Promise.all([
+    const [{ data: paymentRows }, { data: workoutRows }, { data: feedbackRows }, notificationResult, inviteResult, stravaResult, garminResult, polarResult] = await Promise.all([
       // paid_reported_at ("Já paguei" aguardando conferência) vem do SQL
       // dos avisos; sem ele, busca sem a coluna e o resto segue normal.
       (async () => {
@@ -3507,6 +3664,13 @@ export default function Home() {
         .select("workout_id, started_at, local_date, distance_km, duration_seconds, avg_pace_seconds, avg_heart_rate, splits")
         .in("student_id", studentIds)
         .not("workout_id", "is", null),
+      // Resumo do Polar (mesma regra de leitura). Sem a tabela (SQL
+      // não executado), o resto segue normal.
+      supabase
+        .from("polar_activities")
+        .select("workout_id, started_at, local_date, distance_km, duration_seconds, avg_pace_seconds, avg_heart_rate, splits")
+        .in("student_id", studentIds)
+        .not("workout_id", "is", null),
     ]);
     const paymentByStudent = new Map((paymentRows || []).map((row) => [row.student_id, row.status]));
     setPaidReportedByStudent(Object.fromEntries(
@@ -3523,6 +3687,9 @@ export default function Home() {
     );
     const garminByWorkout = new Map(
       (garminResult.error ? [] : garminResult.data || []).map((row) => [row.workout_id, row]),
+    );
+    const polarByWorkout = new Map(
+      (polarResult.error ? [] : polarResult.data || []).map((row) => [row.workout_id, row]),
     );
     const loadedWorkouts: Workout[] = (workoutRows || []).map((row) => {
       const fb = feedbackByWorkout.get(row.id);
@@ -3588,6 +3755,32 @@ export default function Home() {
             };
           }
           if (fb?.source === "garmin" && fb.actual_km != null) {
+            return {
+              distanceKm: Number(fb.actual_km),
+              movingTimeSeconds: fb.duration_minutes ? Math.round(Number(fb.duration_minutes) * 60) : undefined,
+              avgPaceSeconds: paceSeconds || undefined,
+              avgHeartRate: fb.avg_heart_rate ? Number(fb.avg_heart_rate) : undefined,
+              localDate: row.scheduled_on || undefined,
+            };
+          }
+          return undefined;
+        })(),
+        polar: (() => {
+          const activity = polarByWorkout.get(row.id);
+          if (activity) {
+            return {
+              distanceKm: Number(activity.distance_km || 0),
+              movingTimeSeconds: Number(activity.duration_seconds || 0) || undefined,
+              avgPaceSeconds: activity.avg_pace_seconds ? Number(activity.avg_pace_seconds) : undefined,
+              avgHeartRate: activity.avg_heart_rate ? Number(activity.avg_heart_rate) : undefined,
+              startedAt: activity.started_at || undefined,
+              localDate: activity.local_date || undefined,
+              splits: parseStoredStravaSplits(
+                (activity as { splits?: unknown }).splits,
+              ),
+            };
+          }
+          if (fb?.source === "polar" && fb.actual_km != null) {
             return {
               distanceKm: Number(fb.actual_km),
               movingTimeSeconds: fb.duration_minutes ? Math.round(Number(fb.duration_minutes) * 60) : undefined,
@@ -5894,7 +6087,7 @@ export default function Home() {
                       {coachAvulsas.map((activity) => (
                         <div className="row" key={`${activity.source}-${activity.id}`}>
                           <div>
-                            <h3>{activity.source === "strava" ? "🏃 Strava" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                            <h3>{activity.source === "strava" ? "🏃 Strava" : activity.source === "polar" ? "❤️ Polar" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
                             {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
                             <p className="muted"><strong>{avulsaFeedbackLabel(activity)}</strong></p>
                             {renderCoachCommentBlock({ kind: "activity", source: activity.source, activityId: activity.id })}
@@ -6388,6 +6581,9 @@ export default function Home() {
                     ...(own.some((workout) => workout.garmin)
                       ? [{ id: "garmin" as PublishedWorkoutFilter, label: `⌚ Garmin (${own.filter((workout) => workout.garmin).length})` }]
                       : []),
+                    ...(own.some((workout) => workout.polar)
+                      ? [{ id: "polar" as PublishedWorkoutFilter, label: `❤️ Polar (${own.filter((workout) => workout.polar).length})` }]
+                      : []),
                     { id: "nao-feitos", label: `Não feitos (${filterPublishedWorkouts(own, "nao-feitos").length})` },
                   ];
                   return (
@@ -6579,6 +6775,8 @@ export default function Home() {
                                     <WorkoutDescription description={workout.description} />
                                     <StravaDataBlock workout={workout} />
                                     <GarminDataBlock workout={workout} />
+                        <PolarDataBlock workout={workout} />
+                                    <PolarDataBlock workout={workout} />
                                     {(workout.effort || workout.pain) && (
                                       <p className="muted">
                                         {workout.effort ? `Esforço ${workout.effort}/10` : ""}
@@ -6912,8 +7110,8 @@ export default function Home() {
                             </button>
                           </div>
                         )}
-                        {(["strava", "garmin"] as const).map((source) => {
-                          const linked = (source === "strava" ? stravaStatus : garminStatus)?.activities
+                        {(["strava", "garmin", "polar"] as const).map((source) => {
+                          const linked = (source === "strava" ? stravaStatus : source === "polar" ? polarStatus : garminStatus)?.activities
                             .find((activity) => activity.workoutId === workout.id
                               && isMismatchedLink(activity.localDate, workout.scheduledOn));
                           return linked ? (
@@ -7169,6 +7367,112 @@ export default function Home() {
                   </>
                 )}
               </article>
+              <article className="card" id="polar-sync">
+                <h2>❤️ Polar</h2>
+                {polarNotice && <p className="notice success" role="status" style={{ marginBottom: 12 }}>{polarNotice}</p>}
+                {!polarStatus || polarStatus.setupMissing || polarStatus.configured === false ? (
+                  <p className="muted">{polarStatus?.message || "❤️ Polar em preparação: a conexão ainda não foi ativada. Assim que estiver pronta, o botão Conectar Polar aparece aqui. Por enquanto, registre o treino como antes."}</p>
+                ) : polarStatus.connected ? (
+                  <>
+                    <p className="muted">
+                      <strong>Polar conectado ✓</strong> Seus treinos feitos entram sozinhos no app
+                      e, casando com o treino do dia, já marcam como feito. Depois é só completar
+                      esforço e dor em <strong>Como foi o treino?</strong>
+                    </p>
+                    <p className="muted" style={{ marginTop: 6 }}>
+                      A planilha não vai para o relógio Polar: a Polar ainda não libera esse
+                      envio para aplicativos como o nosso. O treino feito, sim, entra sozinho.
+                    </p>
+                    {!!polarStatus.activities.length && (
+                      <div className="list" style={{ marginTop: 10 }}>
+                        {polarStatus.activities.slice(0, 5).map((activity) => {
+                          const linkCandidates = activity.matchKind === "avulso" || activity.matchKind === "excluido"
+                            ? manualLinkCandidateIds(activity.localDate, studentWeekWorkouts.map((workout) => ({
+                              id: workout.id,
+                              scheduledOn: workout.scheduledOn,
+                              weekday: workout.weekday,
+                              plannedKm: workout.distanceKm,
+                              status: workout.status === "pendente" ? "pending" : workout.status,
+                              hasFeedback: hasPostedFeedback(workout),
+                            })))
+                            : [];
+                          const chosenWorkoutId = polarLinkChoice[activity.id] || linkCandidates[0] || "";
+                          return (
+                          <div className="row" key={activity.id}>
+                            <div>
+                              <h3>{activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                              <p className="muted">
+                                {isMismatchedLink(activity.localDate, activity.workoutScheduledOn) ? "Vinculada a treino de outro dia" : polarMatchLabel(activity.matchKind)}
+                                {activity.avgHeartRate ? ` · FC média ${Math.round(activity.avgHeartRate)} bpm` : ""}
+                              </p>
+                              {(activity.matchKind === "avulso" || activity.matchKind === "excluido") && !!linkCandidates.length && (
+                                <div className="actions" style={{ marginTop: 8, alignItems: "center" }}>
+                                  <select
+                                    aria-label="Treino da planilha para vincular"
+                                    value={chosenWorkoutId}
+                                    onChange={(e) => setPolarLinkChoice((current) => ({ ...current, [activity.id]: e.target.value }))}
+                                  >
+                                    {linkCandidates.map((workoutId) => {
+                                      const workout = studentWeekWorkouts.find((item) => item.id === workoutId);
+                                      return workout ? (
+                                        <option key={workout.id} value={workout.id}>
+                                          {workoutDayLabel(workout)} — {workout.title} · {workout.distanceKm} km
+                                        </option>
+                                      ) : null;
+                                    })}
+                                  </select>
+                                  <button type="button" className="btn small" disabled={polarBusy || !chosenWorkoutId}
+                                    onClick={() => void linkPolarActivity(activity.id, chosenWorkoutId)}>
+                                    Vincular a este treino
+                                  </button>
+                                </div>
+                              )}
+                              {activity.matchKind === "avulso" && !linkCandidates.length && (
+                                <p className="muted" style={{ marginTop: 6 }}>
+                                  Se o treinador publicar treino nesse dia depois, toque em
+                                  <strong> Buscar últimos 7 dias</strong> que ela casa sozinha.
+                                </p>
+                              )}
+                              {activity.matchKind === "avulso" && renderAvulsaFeedback("polar", activity)}
+                              {activity.matchKind === "avulso" && renderCoachCommentBlock({ kind: "activity", source: "polar", activityId: activity.id })}
+                              {renderUnlinkButton("polar", activity)}
+                            </div>
+                          </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="actions" style={{ marginTop: 12 }}>
+                      <button type="button" className="btn small" disabled={polarBusy}
+                        onClick={() => { setPolarBusy(true); void syncPolar().finally(() => setPolarBusy(false)); }}>
+                        Buscar últimos 7 dias
+                      </button>
+                      <button type="button" className="btn small" disabled={polarBusy} onClick={() => void disconnectPolar()}>
+                        Desconectar Polar
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="muted">
+                      Tem relógio Polar? Conecte uma vez e o treino feito entra sozinho no app,
+                      sem exportar arquivo. Só o resumo entra (distância, tempo, pace, FC e
+                      parciais por km), sem mapa nem trajeto. Seu treinador vê o resumo dos seus
+                      treinos; nenhum outro aluno vê. A planilha não vai para o relógio Polar,
+                      porque a Polar ainda não libera esse envio.
+                    </p>
+                    <div className="actions" style={{ marginTop: 12 }}>
+                      <button type="button" className="btn primary" disabled={polarBusy} onClick={() => void connectPolar()}>
+                        {polarBusy ? "Abrindo o Polar..." : "Conectar Polar"}
+                      </button>
+                    </div>
+                    <p className="muted" style={{ marginTop: 8 }}>
+                      Na tela do Polar, entre com sua conta Polar Flow e autorize a leitura dos
+                      seus treinos. <a href="/privacidade">Como usamos esses dados</a>
+                    </p>
+                  </>
+                )}
+              </article>
               <article className="card" id="como-foi-treino">
                 <h2>Como foi o treino?</h2>
                 {feedbackSuccess && (
@@ -7253,18 +7557,19 @@ export default function Home() {
               </article>
               <EvolutionCharts student={currentStudent} workouts={workouts} />
               {((stravaStatus?.activities.some((activity) => activity.matchKind === "avulso")) ||
-                (garminStatus?.activities.some((activity) => activity.matchKind === "avulso"))) && (
+                (garminStatus?.activities.some((activity) => activity.matchKind === "avulso")) ||
+                (polarStatus?.activities.some((activity) => activity.matchKind === "avulso"))) && (
                 <article className="card">
                   <h3>🏁 Corridas avulsas (provas e fora da planilha)</h3>
                   <p className="muted">Corridas fora dos dias de treino planejado: ficam na sua evolução, sem mexer no ranking. Complete esforço e dor para o treinador acompanhar.</p>
                   <div className="list">
-                    {(["strava", "garmin"] as const).flatMap((source) =>
-                      ((source === "strava" ? stravaStatus : garminStatus)?.activities || [])
+                    {(["strava", "garmin", "polar"] as const).flatMap((source) =>
+                      ((source === "strava" ? stravaStatus : source === "polar" ? polarStatus : garminStatus)?.activities || [])
                         .filter((activity) => activity.matchKind === "avulso")
                         .map((activity) => (
                           <div className="row" key={`${source}-${activity.id}`}>
                             <div>
-                              <h3>{source === "strava" ? "🏃 Strava" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
+                              <h3>{source === "strava" ? "🏃 Strava" : source === "polar" ? "❤️ Polar" : "⌚ Garmin"} · {activity.localDate.slice(8, 10)}/{activity.localDate.slice(5, 7)} · {String(activity.distanceKm).replace(".", ",")} km</h3>
                               {activity.avgHeartRate ? <p className="muted">FC média {Math.round(activity.avgHeartRate)} bpm</p> : null}
                               {renderAvulsaFeedback(source, activity)}
                               {renderCoachCommentBlock({ kind: "activity", source, activityId: activity.id })}

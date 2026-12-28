@@ -1,7 +1,7 @@
 export const metadata = {
   title: "Privacidade — YesPlay Runners",
   description:
-    "Como o app YesPlay Runners usa os dados dos alunos, incluindo a sincronização com o Strava e com o Garmin Connect e a integração com Amazfit/Zepp em preparação.",
+    "Como o app YesPlay Runners usa os dados dos alunos, incluindo a sincronização com o Strava, com o Garmin Connect e com o Polar e a integração com Amazfit/Zepp em preparação.",
 };
 
 export default function PrivacidadePage() {
@@ -72,6 +72,32 @@ export default function PrivacidadePage() {
         futuros já enviados, apaga as chaves de acesso e os resumos vindos do Garmin, e para
         de receber atividades novas.
       </p>
+      <h2>Sincronização com o Polar</h2>
+      <p>
+        Se o aluno tocar em <strong>Conectar Polar</strong> e autorizar na tela do Polar
+        (conta Polar Flow), o app lê apenas o <strong>resumo</strong> das corridas novas dele —
+        data e hora, distância, tempo, pace médio, frequência cardíaca média e parciais por
+        quilômetro quando disponíveis — para casar com o treino planejado do dia, marcar como
+        feito e mostrar a evolução. Corrida fora da planilha (prova ou extra) fica registrada
+        como avulsa, fora do ranking, e o aluno pode completar esforço e dor nela.
+      </p>
+      <p>
+        O app <strong>não</strong> guarda mapa nem trajeto, não publica nada no Polar, não usa
+        dado do Polar em inteligência artificial nem repassa a terceiros. A planilha de treinos
+        <strong> não</strong> é enviada para o relógio Polar, porque a API pública do Polar é
+        somente de leitura e não permite esse envio.
+      </p>
+      <p>
+        Quem vê esse resumo é o próprio aluno e o treinador dele, para acompanhar o treino.
+        Nenhum outro aluno vê a atividade de outro; o ranking mostra só a quantidade de treinos
+        feitos. As chaves de acesso ao Polar ficam só no servidor do app, nunca no celular.
+      </p>
+      <p>
+        O aluno pode desconectar quando quiser no botão <strong>Desconectar Polar</strong> dentro
+        do app, ou revogando o acesso na conta Polar dele. Ao desconectar, o app apaga as chaves
+        de acesso e os resumos vindos do Polar, e para de importar; os treinos já registrados
+        continuam no histórico dele.
+      </p>
       <h2>Integração com Amazfit/Zepp (em preparação)</h2>
       <p>
         A integração com a conta Zepp dos relógios Amazfit está <strong>em preparação</strong> e
@@ -107,7 +133,7 @@ export default function PrivacidadePage() {
       <p>
         Para corrigir ou apagar seus dados, o aluno fala com o treinador Jefferson pelos canais da
         assessoria (WhatsApp ou mensagens dentro do app). Ao excluir um aluno, o cadastro, treinos,
-        feedback, mensagens e as conexões com o Strava, com o Garmin Connect e, quando ativa,
+        feedback, mensagens e as conexões com o Strava, com o Garmin Connect, com o Polar e, quando ativa,
         com a Zepp são apagados.
       </p>
     </main>

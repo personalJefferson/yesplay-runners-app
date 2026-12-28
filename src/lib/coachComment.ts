@@ -5,13 +5,13 @@
 
 export type CoachCommentTarget =
   | { kind: "workout"; workoutId: string }
-  | { kind: "activity"; source: "strava" | "garmin"; activityId: string };
+  | { kind: "activity"; source: "strava" | "garmin" | "polar"; activityId: string };
 
 export interface CoachWorkoutComment {
   id: string;
   studentId: string;
   workoutId: string | null;
-  activitySource: "strava" | "garmin" | null;
+  activitySource: "strava" | "garmin" | "polar" | null;
   activityId: string | null;
   body: string;
   createdAt: string;
@@ -40,7 +40,7 @@ export function commentForTarget(
 
 /**
  * O botão Dar feedback aparece em todo treino registrado, venha o
- * registro de onde vier: manual, Strava ou Garmin. Não pode depender
+ * registro de onde vier: manual, Strava, Garmin ou Polar. Não pode depender
  * só do status: treino com atividade do Strava vinculada e dados no
  * cartão (feito, parciais) já apareceu como "pendente" na tela e o
  * botão sumiu, enquanto o do Garmin aparecia (relato de Jefferson em
@@ -51,6 +51,7 @@ export function canCoachCommentOnWorkout(workout: {
   status: string;
   strava?: unknown;
   garmin?: unknown;
+  polar?: unknown;
   feedback?: string;
   effort?: number;
   pain?: string;
@@ -59,6 +60,7 @@ export function canCoachCommentOnWorkout(workout: {
   return workout.status !== "pendente"
     || Boolean(workout.strava)
     || Boolean(workout.garmin)
+    || Boolean(workout.polar)
     || Boolean(workout.feedback)
     || workout.effort != null
     || Boolean(workout.pain)

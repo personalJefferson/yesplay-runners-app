@@ -4,16 +4,16 @@ import type { StravaSplit } from "./strava";
 
 /**
  * Procura a mesma corrida já importada pela outra fonte
- * (Strava × Garmin) para o aluno. Achando, a segunda fonte não cria
+ * (Strava × Garmin × Polar) para o aluno. Achando, a segunda fonte não cria
  * registro novo: só completa o que falta (parciais/FC) no registro
  * que já existe e no feedback, preservando esforço/dor/comentário.
  * Assim ranking, evolução e cartões contam a corrida uma vez só.
  */
 
-export type SyncSource = "strava" | "garmin";
+export type SyncSource = "strava" | "garmin" | "polar";
 
 export interface CrossSourceDuplicate {
-  table: "strava_activities" | "garmin_activities";
+  table: "strava_activities" | "garmin_activities" | "polar_activities";
   id: string;
   workoutId: string | null;
   matchKind: string;
@@ -22,12 +22,27 @@ export interface CrossSourceDuplicate {
   hasHeartRate: boolean;
 }
 
-const TABLE: Record<SyncSource, "strava_activities" | "garmin_activities"> = {
+const TABLE: Record<SyncSource, CrossSourceDuplicate["table"]> = {
   strava: "strava_activities",
   garmin: "garmin_activities",
+  polar: "polar_activities",
 };
 
 export async function findCrossSourceDuplicate(
+  admin: SupabaseClient,
+  studentId: string,
+  otherSource: SyncSource | SyncSource[],
+  run: RunFingerprint,
+): Promise<CrossSourceDuplicate | null> {
+  const sources = Array.isArray(otherSource) ? otherSource : [otherSource];
+  for (const source of sources) {
+    const duplicate = await findDuplicateInSource(admin, studentId, source, run);
+    if (duplicate) return duplicate;
+  }
+  return null;
+}
+
+async function findDuplicateInSource(
   admin: SupabaseClient,
   studentId: string,
   otherSource: SyncSource,

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { stravaAlertSummary } from "./strava";
 import { garminAlertSummary } from "./garmin";
+import { polarAlertSummary } from "./polar";
 
 /**
  * Reconcilia treino sincronizado preso em "pendente" (relato de
@@ -32,9 +33,9 @@ import { garminAlertSummary } from "./garmin";
  */
 
 interface SourceConfig {
-  table: "strava_activities" | "garmin_activities";
-  source: "strava" | "garmin";
-  externalColumn: "strava_activity_id" | "garmin_activity_id";
+  table: "strava_activities" | "garmin_activities" | "polar_activities";
+  source: "strava" | "garmin" | "polar";
+  externalColumn: "strava_activity_id" | "garmin_activity_id" | "polar_activity_id";
   durationColumn: "moving_time_seconds" | "duration_seconds";
   label: string;
   emoji: string;
@@ -50,6 +51,11 @@ const SOURCES: SourceConfig[] = [
     table: "garmin_activities", source: "garmin",
     externalColumn: "garmin_activity_id",
     durationColumn: "duration_seconds", label: "Garmin", emoji: "⌚",
+  },
+  {
+    table: "polar_activities", source: "polar",
+    externalColumn: "polar_activity_id",
+    durationColumn: "duration_seconds", label: "Polar", emoji: "❤️",
   },
 ];
 
@@ -114,7 +120,7 @@ export async function reconcileSyncedWorkouts(
     for (const row of data || []) feedbackByWorkout.set(row.workout_id, row as Row);
   }
 
-  // Atividades vinculadas a esses treinos, nas duas fontes.
+  // Atividades vinculadas a esses treinos, nas três fontes.
   interface LinkedActivity { config: SourceConfig; row: Row }
   const linkedByWorkout = new Map<string, LinkedActivity[]>();
   for (const config of SOURCES) {
@@ -216,15 +222,15 @@ export async function reconcileSyncedWorkouts(
 
     const student = students.get(String(workout.student_id));
     if (student?.coach_id) {
+      const alertInput = {
+        distanceKm, movingTimeSeconds: durationSeconds,
+        avgPaceSeconds: row.avg_pace_seconds != null ? Number(row.avg_pace_seconds) : undefined,
+      };
       const alertSummary = config.source === "strava"
-        ? stravaAlertSummary({
-          distanceKm, movingTimeSeconds: durationSeconds,
-          avgPaceSeconds: row.avg_pace_seconds != null ? Number(row.avg_pace_seconds) : undefined,
-        })
-        : garminAlertSummary({
-          distanceKm, movingTimeSeconds: durationSeconds,
-          avgPaceSeconds: row.avg_pace_seconds != null ? Number(row.avg_pace_seconds) : undefined,
-        });
+        ? stravaAlertSummary(alertInput)
+        : config.source === "garmin"
+          ? garminAlertSummary(alertInput)
+          : polarAlertSummary(alertInput);
       // Mesmo dedupe_key da importação: se o aviso original já saiu,
       // este não duplica; se nunca saiu, o treinador fica sabendo.
       await admin.from("coach_notifications").insert({
