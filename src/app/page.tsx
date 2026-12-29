@@ -7134,6 +7134,24 @@ export default function Home() {
                   )}
                 </div>
               </article>
+              <article className="card" aria-labelledby="titulo-entenda-teu-treino">
+                <h2 id="titulo-entenda-teu-treino">🎥 Entenda teu treino</h2>
+                <p className="muted">
+                  Vídeo rápido da YesPlay explicando fartlek, intervalado, progressivo,
+                  regenerativo, ritmado e ritmo de prova — para tirar a dúvida quando
+                  um deles aparecer na tua semana.
+                </p>
+                <div className="actions" style={{ marginTop: 12 }}>
+                  <a
+                    className="btn primary"
+                    href="https://youtube.com/shorts/hMpJeRWeiCA"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Assistir no YouTube
+                  </a>
+                </div>
+              </article>
               <article className="card" id="strava-sync">
                 <h2>🏃 Strava</h2>
                 {stravaNotice && <p className="notice success" role="status" style={{ marginBottom: 12 }}>{stravaNotice}</p>}
