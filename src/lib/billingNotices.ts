@@ -32,6 +32,7 @@ import {
   billingReferenceLabel,
   formatBillingDayMonth,
   isBillingActive,
+  studentBillingCycleState,
   type BillingSettings,
 } from "./billing";
 import { isBillingExemptForMonth } from "./pause";
@@ -49,10 +50,14 @@ export interface BillingNoticeStudent {
   pausedAt?: string | null;
   billingResumeMonth?: string | null;
   monthlyFee?: number | null;
+  /** Dia próprio de vencimento (1–28); null/ausente usa o dia geral. */
+  billingDueDay?: number | null;
 }
 
 export interface BillingNoticePayment {
   studentId: string;
+  /** Mês de referência da linha; casa com o ciclo do próprio aluno. */
+  referenceMonth?: string;
   status: string; // pending | paid | overdue | blocked | cancelled
   amountBrl?: number | null;
   /** Aluno tocou "Já paguei" e aguarda Jefferson conferir/liberar. */
@@ -153,29 +158,42 @@ export function billingNoticeText(input: BillingNoticeTextInput): string {
 export function billingNoticeRecipients(input: {
   settings: BillingSettings;
   todayISO: string;
+  /** Vencimento/mês do dia geral (referência; cada aluno usa o seu ciclo). */
   dueDate: string;
   referenceMonth: string;
   students: BillingNoticeStudent[];
   payments: BillingNoticePayment[];
   /** Alunos que avisaram "Já paguei" por alerta antigo, sem paid_reported_at. */
   reportedStudentIds?: ReadonlySet<string>;
-}): { kind: BillingNoticeKind; student: BillingNoticeStudent; amountBrl: number }[] {
+}): {
+  kind: BillingNoticeKind;
+  student: BillingNoticeStudent;
+  amountBrl: number;
+  dueDate: string;
+  referenceMonth: string;
+}[] {
   if (!isBillingActive(input.settings, input.todayISO)) return [];
-  const kind = billingNoticeKindForToday(input.dueDate, input.todayISO);
-  if (!kind) return [];
-  const paymentByStudent = new Map(input.payments.map((payment) => [payment.studentId, payment]));
-  const recipients: { kind: BillingNoticeKind; student: BillingNoticeStudent; amountBrl: number }[] = [];
+  const recipients: ReturnType<typeof billingNoticeRecipients> = [];
   for (const student of input.students) {
     if (!student.active) continue;
+    // O ciclo é do aluno: dia próprio manda no vencimento, no aviso
+    // (vencimento e +10) e no mês de referência dele.
+    const cycle = studentBillingCycleState(input.settings, student.billingDueDay, input.todayISO, false);
+    const kind = billingNoticeKindForToday(cycle.dueDate, input.todayISO);
+    if (!kind) continue;
     if (
       isBillingExemptForMonth(
         { pausedAt: student.pausedAt, billingResumeMonth: student.billingResumeMonth },
-        input.referenceMonth,
+        cycle.referenceMonth,
       )
     ) {
       continue;
     }
-    const payment = paymentByStudent.get(student.id);
+    const payment = input.payments.find(
+      (item) =>
+        item.studentId === student.id &&
+        (!item.referenceMonth || item.referenceMonth === cycle.referenceMonth),
+    );
     if (payment?.status === "paid" || payment?.status === "cancelled") continue;
     if (payment?.paidReportedAt) continue;
     if (input.reportedStudentIds?.has(student.id)) continue;
@@ -184,6 +202,8 @@ export function billingNoticeRecipients(input: {
       kind,
       student,
       amountBrl: amount > 0 ? amount : 85,
+      dueDate: cycle.dueDate,
+      referenceMonth: cycle.referenceMonth,
     });
   }
   return recipients;

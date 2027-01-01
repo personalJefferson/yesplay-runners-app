@@ -8,8 +8,13 @@ import {
   firstDueDate,
   isBillingActive,
   loadBillingSettings,
+  monthlyPaymentRowsForCycle,
   normalizeBillingSettings,
+  normalizeStudentDueDay,
+  studentBillingCycleState,
+  studentBillingSettings,
   validateBillingSettings,
+  validateStudentDueDay,
 } from "./billing";
 
 describe("cobrança ativa a partir de janeiro de 2027", () => {
@@ -127,5 +132,62 @@ describe("linha da mensalidade do mês", () => {
       { student_id: "b", reference_month: "2027-01-01", amount_brl: 120.5, due_date: "2027-01-10", status: "pending" },
       { student_id: "c", reference_month: "2027-01-01", amount_brl: 85, due_date: "2027-01-10", status: "pending" },
     ]);
+  });
+});
+
+describe("vencimento por aluno específico", () => {
+  it("dia próprio manda no vencimento, no atraso e no bloqueio", () => {
+    // Geral dia 10; aluno vence dia 20: dia 15 ainda está pendente.
+    expect(studentBillingCycleState(DEFAULT_BILLING_SETTINGS, 20, "2027-01-15", false))
+      .toMatchObject({ dueDate: "2027-01-20", status: "pendente", blocked: false });
+    expect(studentBillingCycleState(DEFAULT_BILLING_SETTINGS, 20, "2027-01-21", false).status)
+      .toBe("atrasado");
+    const blocked = studentBillingCycleState(DEFAULT_BILLING_SETTINGS, 20, "2027-02-04", false);
+    expect(blocked).toMatchObject({ dueDate: "2027-01-20", blockDate: "2027-02-04", status: "bloqueado", blocked: true });
+    // Dia próprio cedo: dia 5 vence e bloqueia dia 20, antes do geral.
+    expect(studentBillingCycleState(DEFAULT_BILLING_SETTINGS, 5, "2027-01-20", false))
+      .toMatchObject({ dueDate: "2027-01-05", blockDate: "2027-01-20", status: "bloqueado" });
+  });
+
+  it("sem dia próprio usa o geral; trocar o geral não muda quem tem próprio", () => {
+    expect(normalizeStudentDueDay(null)).toBeNull();
+    expect(normalizeStudentDueDay(0)).toBeNull();
+    expect(normalizeStudentDueDay(29)).toBeNull();
+    expect(normalizeStudentDueDay("15")).toBe(15);
+    expect(studentBillingSettings(DEFAULT_BILLING_SETTINGS, null).dueDay).toBe(10);
+    const geralNovo = { ...DEFAULT_BILLING_SETTINGS, dueDay: 15 };
+    expect(studentBillingSettings(geralNovo, null).dueDay).toBe(15);
+    expect(studentBillingSettings(geralNovo, 20).dueDay).toBe(20);
+    expect(studentBillingCycleState(geralNovo, 20, "2027-01-16", false).dueDate).toBe("2027-01-20");
+  });
+
+  it("valida o campo: vazio volta ao geral, 1–28 salva, fora disso erro", () => {
+    expect(validateStudentDueDay("")).toEqual({ dueDay: null });
+    expect(validateStudentDueDay(" 20 ")).toEqual({ dueDay: 20 });
+    expect(validateStudentDueDay("0").error).toContain("1 a 28");
+    expect(validateStudentDueDay("29").error).toContain("1 a 28");
+    expect(validateStudentDueDay("abc").error).toContain("1 a 28");
+  });
+
+  it("fevereiro com dia 28 vence dia 28 e bloqueia 15 dias depois", () => {
+    const state = studentBillingCycleState(DEFAULT_BILLING_SETTINGS, 28, "2027-02-28", false);
+    expect(state).toMatchObject({ dueDate: "2027-02-28", referenceMonth: "2027-02-01", status: "pendente" });
+    expect(studentBillingCycleState(DEFAULT_BILLING_SETTINGS, 28, "2027-03-15", false))
+      .toMatchObject({ dueDate: "2027-02-28", blockDate: "2027-03-15", status: "bloqueado" });
+  });
+
+  it("cobrança do mês nasce com o vencimento de cada aluno; pausado fora", () => {
+    const rows = monthlyPaymentRowsForCycle([
+      { id: "geral", monthly_fee: 85 },
+      { id: "proprio", monthly_fee: 100, billing_due_day: 20 },
+      { id: "pausado", monthly_fee: 85, billing_due_day: 20, paused_at: "2027-01-02T00:00:00Z" },
+    ], DEFAULT_BILLING_SETTINGS, "2027-01-01");
+    expect(rows).toEqual([
+      { student_id: "geral", reference_month: "2027-01-01", amount_brl: 85, due_date: "2027-01-10", status: "pending" },
+      { student_id: "proprio", reference_month: "2027-01-01", amount_brl: 100, due_date: "2027-01-20", status: "pending" },
+    ]);
+    // Antes do início da cobrança, nenhuma linha nasce.
+    expect(monthlyPaymentRowsForCycle([{ id: "a", billing_due_day: 20 }], DEFAULT_BILLING_SETTINGS, "2026-12-31"))
+      .toEqual([]);
   });
 });

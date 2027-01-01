@@ -3,6 +3,7 @@ import {
   billingCycleState,
   isBillingActive,
   loadBillingSettings,
+  studentBillingCycleState,
   type BillingSettings,
 } from "./billing";
 import {
@@ -69,6 +70,7 @@ interface StudentRow {
   monthly_fee: number | string | null;
   paused_at?: string | null;
   billing_resume_month?: string | null;
+  billing_due_day?: number | null;
 }
 
 async function sendWhatsAppTemplate(
@@ -129,17 +131,24 @@ export async function ensureBillingNotices(
   const settings = options.settings ?? (await loadBillingSettings(admin)).settings;
   if (!isBillingActive(settings, todayISO)) return base;
   const cycle = billingCycleState(settings, todayISO, false);
-  const kind = billingNoticeKindForToday(cycle.dueDate, todayISO);
-  base.kind = kind;
-  if (!kind) return base;
+  // Sem trava pelo dia geral: quem tem dia próprio pode estar no
+  // vencimento/+10 num dia em que o geral não está (e vice-versa).
+  base.kind = billingNoticeKindForToday(cycle.dueDate, todayISO);
 
   // Alunos ativos com os campos da pausa. Sem o SQL da pausa, cai para
   // a consulta antiga para a régua não quebrar (pausado não existe
   // nesse banco, então ninguém é excluído por pausa).
   let studentsResult = await admin
     .from("students")
-    .select("id, full_name, phone, coach_id, profile_id, active, monthly_fee, paused_at, billing_resume_month")
+    .select("id, full_name, phone, coach_id, profile_id, active, monthly_fee, paused_at, billing_resume_month, billing_due_day")
     .eq("active", true);
+  if (studentsResult.error) {
+    // Sem o SQL do vencimento por aluno, todos seguem no dia geral.
+    studentsResult = (await admin
+      .from("students")
+      .select("id, full_name, phone, coach_id, profile_id, active, monthly_fee, paused_at, billing_resume_month")
+      .eq("active", true)) as typeof studentsResult;
+  }
   if (studentsResult.error) {
     studentsResult = (await admin
       .from("students")
@@ -160,6 +169,7 @@ export async function ensureBillingNotices(
       monthlyFee: row.monthly_fee == null ? null : Number(row.monthly_fee),
       pausedAt: row.paused_at ?? null,
       billingResumeMonth: row.billing_resume_month ?? null,
+      billingDueDay: row.billing_due_day ?? null,
     }),
   );
   if (!students.length) return base;
@@ -167,10 +177,18 @@ export async function ensureBillingNotices(
   // Pagamentos do ciclo. paid_reported_at vem do SQL dos avisos; sem
   // ele, o aviso não sai (setupMissing) em vez de cobrar quem já
   // avisou que pagou.
+  const referenceMonths = [
+    ...new Set(
+      students.map(
+        (student) =>
+          studentBillingCycleState(settings, student.billingDueDay, todayISO, false).referenceMonth,
+      ),
+    ),
+  ];
   const paymentsResult = await admin
     .from("payments")
-    .select("student_id, status, amount_brl, paid_reported_at")
-    .eq("reference_month", cycle.referenceMonth)
+    .select("student_id, reference_month, status, amount_brl, paid_reported_at")
+    .in("reference_month", referenceMonths)
     .in("student_id", students.map((student) => student.id));
   if (paymentsResult.error) {
     if (isBillingNoticeSetupMissing(paymentsResult.error)) {
@@ -185,6 +203,7 @@ export async function ensureBillingNotices(
   }
   const payments: BillingNoticePayment[] = (paymentsResult.data || []).map((row) => ({
     studentId: row.student_id,
+    referenceMonth: row.reference_month,
     status: row.status,
     amountBrl: row.amount_brl == null ? null : Number(row.amount_brl),
     paidReportedAt: row.paid_reported_at ?? null,
@@ -201,10 +220,18 @@ export async function ensureBillingNotices(
     .eq("kind", "pagamento")
     .in("student_id", students.map((student) => student.id));
   if (!alertsResult.error) {
+    const cycleByStudent = new Map(
+      students.map((student) => [
+        student.id,
+        studentBillingCycleState(settings, student.billingDueDay, todayISO, false),
+      ]),
+    );
     for (const alert of alertsResult.data || []) {
+      const studentCycle = alert.student_id ? cycleByStudent.get(alert.student_id) : undefined;
       if (
         alert.student_id &&
-        paymentReportedAlertMatches(String(alert.message || ""), cycle.dueDate)
+        studentCycle &&
+        paymentReportedAlertMatches(String(alert.message || ""), studentCycle.dueDate)
       ) {
         reportedStudentIds.add(alert.student_id);
       }
@@ -224,12 +251,12 @@ export async function ensureBillingNotices(
   const fetchFn = options.fetchFn ?? fetch;
 
   for (const recipient of recipients) {
-    const { student, amountBrl } = recipient;
+    const { student, amountBrl, kind } = recipient;
     const textInput = {
       kind,
       studentName: student.fullName,
       amountBrl,
-      dueDate: cycle.dueDate,
+      dueDate: recipient.dueDate,
       todayISO,
     };
     // Reivindica antes de enviar: unique (aluno, mês, tipo) é a trava
@@ -239,7 +266,7 @@ export async function ensureBillingNotices(
       .insert({
         student_id: student.id,
         coach_id: student.coachId,
-        reference_month: cycle.referenceMonth,
+        reference_month: recipient.referenceMonth,
         kind,
         channel: "app" as BillingNoticeChannel,
         status: "enviando",
@@ -256,7 +283,7 @@ export async function ensureBillingNotices(
           .from("billing_notices")
           .select("id, status")
           .eq("student_id", student.id)
-          .eq("reference_month", cycle.referenceMonth)
+          .eq("reference_month", recipient.referenceMonth)
           .eq("kind", kind)
           .maybeSingle();
         if (!existing || existing.status !== "falhou") {
@@ -351,7 +378,7 @@ export async function ensureBillingNotices(
         {
           studentProfileId: student.profileId,
           kind,
-          dedupeKey: billingNoticeDedupeKey(student.id, cycle.referenceMonth, kind),
+          dedupeKey: billingNoticeDedupeKey(student.id, recipient.referenceMonth, kind),
         },
         admin,
         fetchFn,

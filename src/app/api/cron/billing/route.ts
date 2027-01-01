@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { billingCycleState, isBillingActive, loadBillingSettings, monthlyPaymentRows } from "@/lib/billing";
+import { billingCycleState, isBillingActive, loadBillingSettings, monthlyPaymentRowsForCycle, studentBillingCycleState } from "@/lib/billing";
 import { todayInSaoPaulo } from "@/lib/studentWeek";
 import { isBillingExemptForMonth } from "@/lib/pause";
 import { ensureBirthdayReminders } from "@/lib/birthdayServer";
@@ -17,7 +17,9 @@ export const runtime = "nodejs";
  * outro aos 10 dias de atraso (pedido de Jefferson em 2026-12-23), e
  * bloqueio 15 dias depois do vencimento (com o padrão, avisos dias 10 e
  * 20 e bloqueio dia 25). Quem já pagou, quem tocou "Já paguei" e aguarda
- * conferência e aluno pausado não recebem aviso.
+ * conferência e aluno pausado não recebem aviso. Aluno com dia próprio
+ * de vencimento (students.billing_due_day) segue o dia dele em tudo:
+ * cobrança do mês, atraso, avisos e bloqueio.
  * Agende na Vercel Cron e proteja com CRON_SECRET.
  *
  * Antes da cobrança, a mesma régua diária gera o lembrete de
@@ -76,8 +78,15 @@ export async function GET(request: Request) {
   // para a régua não quebrar.
   let activeStudentsResult = await supabase
     .from("students")
-    .select("id, monthly_fee, paused_at, billing_resume_month")
+    .select("id, monthly_fee, paused_at, billing_resume_month, billing_due_day")
     .eq("active", true);
+  if (activeStudentsResult.error) {
+    // Sem o SQL do vencimento por aluno, todos seguem no dia geral.
+    activeStudentsResult = (await supabase
+      .from("students")
+      .select("id, monthly_fee, paused_at, billing_resume_month")
+      .eq("active", true)) as typeof activeStudentsResult;
+  }
   if (activeStudentsResult.error) {
     activeStudentsResult = (await supabase
       .from("students")
@@ -89,7 +98,7 @@ export async function GET(request: Request) {
   if (activeStudents?.length) {
     const { error: upsertError } = await supabase
       .from("payments")
-      .upsert(monthlyPaymentRows(activeStudents, state), {
+      .upsert(monthlyPaymentRowsForCycle(activeStudents, settings, todayISO), {
         onConflict: "student_id,reference_month",
         ignoreDuplicates: true,
       });
@@ -101,17 +110,36 @@ export async function GET(request: Request) {
   // aviso sai pelo app (Mensagens + push). Registro em billing_notices
   // impede duplicar se a régua rodar duas vezes ou em dois lugares.
   const notices = await ensureBillingNotices(todayISO, { admin: supabase, settings });
+  // Meses em jogo: o ciclo de cada aluno pode cair num mês de
+  // referência diferente do geral perto da virada (dia próprio).
+  const referenceMonths = [
+    ...new Set(
+      (activeStudents || []).map(
+        (student: { billing_due_day?: number | null }) =>
+          studentBillingCycleState(settings, student.billing_due_day, todayISO, false).referenceMonth,
+      ),
+    ),
+  ];
+  if (!referenceMonths.length) referenceMonths.push(referenceMonth);
   let paymentsResult = await supabase
     .from("payments")
-    .select("id, student_id, status, students(profile_id, full_name, phone, manual_block, paused_at, billing_resume_month)")
-    .eq("reference_month", referenceMonth)
+    .select("id, student_id, reference_month, status, students(profile_id, full_name, phone, manual_block, paused_at, billing_resume_month, billing_due_day)")
+    .in("reference_month", referenceMonths)
     .neq("status", "paid")
     .neq("status", "cancelled");
   if (paymentsResult.error) {
     paymentsResult = (await supabase
       .from("payments")
-      .select("id, student_id, status, students(profile_id, full_name, phone, manual_block)")
-      .eq("reference_month", referenceMonth)
+      .select("id, student_id, reference_month, status, students(profile_id, full_name, phone, manual_block, paused_at, billing_resume_month)")
+      .in("reference_month", referenceMonths)
+      .neq("status", "paid")
+      .neq("status", "cancelled")) as typeof paymentsResult;
+  }
+  if (paymentsResult.error) {
+    paymentsResult = (await supabase
+      .from("payments")
+      .select("id, student_id, reference_month, status, students(profile_id, full_name, phone, manual_block)")
+      .in("reference_month", referenceMonths)
       .neq("status", "paid")
       .neq("status", "cancelled")) as typeof paymentsResult;
   }
@@ -121,30 +149,34 @@ export async function GET(request: Request) {
   const actions = [];
   for (const payment of payments || []) {
     const student = Array.isArray(payment.students) ? payment.students[0] : payment.students;
+    // Estado do ciclo deste aluno (dia próprio manda). Linha de outro
+    // mês que não o ciclo atual dele não atrasa nem bloqueia agora.
+    const studentState = studentBillingCycleState(settings, student?.billing_due_day, todayISO, false);
+    if (payment.reference_month !== studentState.referenceMonth) continue;
     // Pausado (ou mês da volta): sem atraso e sem bloqueio por cobrança.
     if (
       isBillingExemptForMonth(
         { pausedAt: student?.paused_at, billingResumeMonth: student?.billing_resume_month },
-        referenceMonth,
+        studentState.referenceMonth,
       )
     ) {
-      actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...state, paused: Boolean(student?.paused_at), action: "nenhuma" as const, blocked: false });
+      actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...studentState, paused: Boolean(student?.paused_at), action: "nenhuma" as const, blocked: false });
       continue;
     }
     // Bloqueio manual do treinador manda: cron não bloqueia nem libera por cima.
     if (student?.manual_block) {
-      actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...state, manualBlock: true });
+      actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...studentState, manualBlock: true });
       continue;
     }
-    if (state.blocked) {
+    if (studentState.blocked) {
       await supabase.from("payments").update({ status: "blocked" }).eq("id", payment.id);
       if (student?.profile_id) {
         await supabase.from("profiles").update({ access_status: "blocked" }).eq("id", student.profile_id);
       }
-    } else if (state.status === "atrasado") {
+    } else if (studentState.status === "atrasado") {
       await supabase.from("payments").update({ status: "overdue" }).eq("id", payment.id);
     }
-    actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...state });
+    actions.push({ studentId: payment.student_id, name: student?.full_name, phone: student?.phone, ...studentState });
   }
 
   return NextResponse.json({ configured: true, active: true, today: todayISO, billing: settings, referenceMonth, actions, birthdays, notices });

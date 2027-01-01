@@ -18,6 +18,12 @@
  *
  * Sem a tabela no banco (SQL ainda não executado), vale o padrão
  * janeiro/2027 + dia 10, para o app já se comportar certo.
+ *
+ * Vencimento por aluno (pedido de Jefferson em 2027-01-01): o campo
+ * de Pagamentos troca o dia de todos; quem tem dia próprio salvo no
+ * cadastro (students.billing_due_day, 1–28) vence nesse dia, com
+ * avisos e bloqueio acompanhando. Sem dia próprio (null), vale o dia
+ * geral. Trocar o dia geral não muda quem tem dia próprio.
  */
 
 import { isBillingExemptForMonth } from "./pause";
@@ -120,6 +126,33 @@ export function validateBillingSettings(input: {
     return { error: "O dia do vencimento precisa ser um número de 1 a 28." };
   }
   return { settings: { billingStartDate: start, dueDay } };
+}
+
+/** Dia próprio do aluno vindo do banco/formulário: 1–28 ou null (usa o geral). */
+export function normalizeStudentDueDay(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const day = Number(value);
+  return Number.isInteger(day) && day >= 1 && day <= 28 ? day : null;
+}
+
+/** Valida o campo "Vencimento deste aluno (dia)"; vazio volta ao dia geral. */
+export function validateStudentDueDay(text: string): { dueDay?: number | null; error?: string } {
+  const clean = (text || "").trim();
+  if (!clean) return { dueDay: null };
+  const day = Number(clean);
+  if (!Number.isInteger(day) || day < 1 || day > 28) {
+    return { error: "O vencimento deste aluno precisa ser um dia de 1 a 28, ou deixe vazio para usar o dia geral." };
+  }
+  return { dueDay: day };
+}
+
+/** Configurações que valem para um aluno: dia próprio manda, senão o geral. */
+export function studentBillingSettings(
+  settings: BillingSettings,
+  studentDueDay: unknown,
+): BillingSettings {
+  const own = normalizeStudentDueDay(studentDueDay);
+  return own ? { ...settings, dueDay: own } : settings;
 }
 
 export function isBillingActive(settings: BillingSettings, todayISO: string): boolean {
@@ -272,6 +305,29 @@ export function billingCycleState(
   };
 }
 
+/** Estado da mensalidade de um aluno, já com o dia próprio dele (se tiver). */
+export function studentBillingCycleState(
+  settings: BillingSettings,
+  studentDueDay: unknown,
+  todayISO: string,
+  paid: boolean,
+): BillingCycleState {
+  return billingCycleState(studentBillingSettings(settings, studentDueDay), todayISO, paid);
+}
+
+export const STUDENT_DUE_DAY_SETUP_MESSAGE =
+  "Para salvar o vencimento deste aluno de verdade, execute uma vez o SQL " +
+  "yesplay-vencimento-por-aluno.sql no editor SQL do Supabase e confirme o Success. " +
+  "Até lá, todos seguem vencendo no dia geral de Pagamentos.";
+
+export function isStudentDueDaySetupMissing(
+  error: { message?: string; code?: string } | null | undefined,
+): boolean {
+  if (!error) return false;
+  const message = String(error.message || "").toLowerCase();
+  return message.includes("billing_due_day");
+}
+
 /**
  * Lê as configurações salvas no Supabase. Tabela ainda não criada (SQL não
  * executado) ou qualquer erro: devolve o padrão e available=false, sem
@@ -331,4 +387,45 @@ export function monthlyPaymentRows(
         status: "pending" as const,
       };
     });
+}
+
+/**
+ * Linhas do ciclo com o vencimento de cada aluno: quem tem dia próprio
+ * nasce com esse vencimento (e o mês de referência dele, que pode
+ * diferir do geral perto da virada do mês); quem não tem, segue o dia
+ * geral. Pausado/mês da volta fora, pela referência do próprio aluno.
+ */
+export function monthlyPaymentRowsForCycle(
+  students: {
+    id: string;
+    monthly_fee?: number | string | null;
+    paused_at?: string | null;
+    billing_resume_month?: string | null;
+    billing_due_day?: number | string | null;
+  }[],
+  settings: BillingSettings,
+  todayISO: string,
+): { student_id: string; reference_month: string; amount_brl: number; due_date: string; status: "pending" }[] {
+  if (!isBillingActive(settings, todayISO)) return [];
+  const rows: ReturnType<typeof monthlyPaymentRowsForCycle> = [];
+  for (const student of students) {
+    const cycle = studentBillingCycleState(settings, student.billing_due_day, todayISO, false);
+    if (
+      isBillingExemptForMonth(
+        { pausedAt: student.paused_at, billingResumeMonth: student.billing_resume_month },
+        cycle.referenceMonth,
+      )
+    ) {
+      continue;
+    }
+    const fee = Number(student.monthly_fee);
+    rows.push({
+      student_id: student.id,
+      reference_month: cycle.referenceMonth,
+      amount_brl: fee > 0 ? fee : 85,
+      due_date: cycle.dueDate,
+      status: "pending" as const,
+    });
+  }
+  return rows;
 }

@@ -33,6 +33,8 @@ export interface Student {
   pausedAt?: string;
   /** Mês (AAAA-MM-01) em que a mensalidade volta após reativar. */
   billingResumeMonth?: string;
+  /** Dia próprio de vencimento (1–28); null/ausente usa o dia geral. */
+  billingDueDay?: number | null;
   /** Data de nascimento (aaaa-mm-dd), opcional e privada. */
   birthDate?: string;
   // Ficha de saúde (sensível: só o próprio aluno e o treinador veem)

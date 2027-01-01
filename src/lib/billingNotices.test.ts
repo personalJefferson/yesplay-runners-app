@@ -408,3 +408,46 @@ describe("avisos de mensalidade no servidor", () => {
     expect(db.tables.messages).toHaveLength(0);
   });
 });
+
+describe("avisos com vencimento por aluno", () => {
+  const base = {
+    settings: DEFAULT_BILLING_SETTINGS,
+    dueDate: "2027-01-10",
+    referenceMonth: "2027-01-01",
+    payments: [],
+  };
+  it("avisa no vencimento do próprio aluno, não no dia geral", () => {
+    const proprio = student({ id: "proprio", billingDueDay: 20 });
+    const geral = student({ id: "geral" });
+    // Dia 10: só quem vence no geral recebe.
+    expect(recipients({ ...base, todayISO: "2027-01-10", students: [proprio, geral] })
+      .map((r) => r.student.id)).toEqual(["geral"]);
+    // Dia 20: o de dia próprio recebe o vencimento dele; o geral, o atraso-10.
+    const dia20 = recipients({ ...base, todayISO: "2027-01-20", students: [proprio, geral] });
+    expect(dia20.map((r) => [r.student.id, r.kind, r.dueDate])).toEqual([
+      ["proprio", "vencimento", "2027-01-20"],
+      ["geral", "atraso-10", "2027-01-10"],
+    ]);
+    // Dia 30: atraso-10 do próprio (bloqueio dia 04/02); geral já bloqueado, sem aviso.
+    expect(recipients({ ...base, todayISO: "2027-01-30", students: [proprio, geral] })
+      .map((r) => [r.student.id, r.kind])).toEqual([["proprio", "atraso-10"]]);
+  });
+
+  it("pausado e quem pagou adiantado/Já paguei não recebem, mesmo com dia próprio", () => {
+    const students = [
+      student({ id: "pausado", billingDueDay: 20, pausedAt: "2027-01-05T00:00:00Z" }),
+      student({ id: "adiantado", billingDueDay: 20 }),
+      student({ id: "avisou", billingDueDay: 20 }),
+    ];
+    const result = recipients({
+      ...base,
+      todayISO: "2027-01-20",
+      students,
+      payments: [
+        { studentId: "adiantado", referenceMonth: "2027-01-01", status: "paid" },
+        { studentId: "avisou", referenceMonth: "2027-01-01", status: "pending", paidReportedAt: "2027-01-19T12:00:00Z" },
+      ],
+    });
+    expect(result).toEqual([]);
+  });
+});

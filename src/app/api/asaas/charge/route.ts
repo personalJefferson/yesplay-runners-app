@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { MONTHLY_FEE } from "@/lib/domain";
 import {
-  billingCycleState,
   billingStartLabel,
   isBillingActive,
   loadBillingSettings,
+  studentBillingCycleState,
 } from "@/lib/billing";
 import { todayInSaoPaulo } from "@/lib/studentWeek";
 import { getSupabaseAdminClient } from "@/lib/supabase";
@@ -71,10 +71,16 @@ export async function POST(request: Request) {
 
     // Valor do aluno manda (students.monthly_fee); body/env/padrão são fallback.
     let amount = body.amount || Number(process.env.MONTHLY_FEE_BRL || MONTHLY_FEE);
+    let studentDueDay: number | null = null;
     const admin = getSupabaseAdminClient();
     if (admin && body.studentId) {
-      const { data: studentRow } = await admin.from("students").select("monthly_fee").eq("id", body.studentId).maybeSingle();
+      let studentResult = await admin.from("students").select("monthly_fee, billing_due_day").eq("id", body.studentId).maybeSingle();
+      if (studentResult.error) {
+        studentResult = (await admin.from("students").select("monthly_fee").eq("id", body.studentId).maybeSingle()) as typeof studentResult;
+      }
+      const studentRow = studentResult.data as { monthly_fee?: number | string | null; billing_due_day?: number | null } | null;
       if (studentRow && Number(studentRow.monthly_fee) > 0) amount = Number(studentRow.monthly_fee);
+      studentDueDay = studentRow?.billing_due_day ?? null;
     }
 
     // Cobrança só a partir da data configurada (padrão: janeiro de 2027) e
@@ -92,7 +98,7 @@ export async function POST(request: Request) {
         { status: 409 },
       );
     }
-    const dueDate = body.dueDate || billingCycleState(billing, todayISO, false).dueDate;
+    const dueDate = body.dueDate || studentBillingCycleState(billing, studentDueDay, todayISO, false).dueDate;
     const payment = await asaas("/v3/payments", {
       method: "POST",
       body: JSON.stringify({
