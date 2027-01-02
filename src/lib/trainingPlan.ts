@@ -11,6 +11,7 @@ import {
   type Workout,
 } from "./domain";
 import { formatDistanceKm, formatRaceDate, goalPaceLabel, parseRaceDate, toISODate, type StudentRace } from "./races";
+import { workoutTotalKm } from "./workoutDistance";
 
 /**
  * Criação de treinos por meta e prazo, em cima do último mês do aluno.
@@ -1165,7 +1166,9 @@ export function copyPlanToStudent(input: {
       title: workout.title,
       type: workout.type,
       description,
-      distanceKm: workout.distanceKm,
+      // Cópia mantém estrutura e total idênticos aos da origem,
+      // somando todos os blocos da descrição copiada.
+      distanceKm: workoutTotalKm(workout),
       status: "pendente" as const,
       scheduledOn,
     };
@@ -2071,6 +2074,9 @@ export function generateGoalPlan(input: {
 
   // Com data de fim, só ficam os treinos dentro do intervalo: semana
   // parcial mantém os dias do modelo, sem deslocar nem vazar.
+  // Distância do treino = soma de todos os blocos (educativos,
+  // aquecimento, alvo com repetições e desaquecimento).
+  for (const workout of workouts) workout.distanceKm = workoutTotalKm(workout);
   const periodWorkouts = exactEnd
     ? workouts.filter((workout) => workout.scheduledOn && workout.scheduledOn >= exactStart && workout.scheduledOn <= exactEnd)
     : workouts;
@@ -2233,10 +2239,10 @@ export function generateGoalPlan(input: {
       .map(({ week, phase, startsOn, endsOn, volumeKm }) =>
         ({
           week, phase, startsOn, endsOn,
-          volumeKm: weekDesign
-            ? round1(periodWorkouts.filter((workout) => workout.week === week)
-                .reduce((sum, workout) => sum + workout.distanceKm, 0))
-            : volumeKm,
+          // Volume da semana soma os totais reais dos treinos
+          // (todos os blocos), não só a parte principal.
+          volumeKm: round1(periodWorkouts.filter((workout) => workout.week === week)
+            .reduce((sum, workout) => sum + workout.distanceKm, 0)),
         })),
     summary:
       requestSummary +

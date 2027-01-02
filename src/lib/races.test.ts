@@ -108,7 +108,8 @@ describe("gerador mirando a prova alvo", () => {
     expect(week4.map((item) => item.weekday)).toEqual(["Segunda", "Quarta", "Sábado", "Domingo"]);
     const prova = week4.find((item) => item.type === "prova");
     expect(prova?.title).toBe("Prova alvo: Meia de Taquara");
-    expect(prova?.distanceKm).toBe(21.1);
+    // Total soma educativos + aquecimento + prova (21,1) + desaquecimento por tempo.
+    expect(prova?.distanceKm).toBe(22.2);
     expect(prova?.description).toContain("Bloco 3 · Treino alvo: PROVA Meia de Taquara — 21,1km em Taquara/RS, tempo alvo 1h50");
     expect(prova?.description).toContain("Bloco 1 · Educativos");
     expect(prova?.description).toContain("Bloco 4 · Desaquecimento");

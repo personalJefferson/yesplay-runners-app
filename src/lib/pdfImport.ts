@@ -1,4 +1,5 @@
 import type { CycleDraft, Workout } from "./domain";
+import { parseWorkoutDistanceKm } from "./workoutDistance";
 
 /**
  * Importação dos treinos que Jefferson já montou em PDF (ex.: dezembro).
@@ -92,26 +93,14 @@ function inferType(title: string): string {
   return "treino";
 }
 
-function inferDistanceKm(text: string): number {
-  const explicit = text.match(/[=≈]\s*(\d+(?:[.,]\d+)?)\s*km/i);
-  if (explicit) return Number(explicit[1].replace(",", "."));
-  // Treino forte sem total escrito: estima pelas repetições + aquecimento +
-  // desaquecimento (ex.: Aquec. 1 km + 7x1.000 m + 1 km desaquecimento ≈ 9 km).
-  // Jefferson confere e ajusta a distância no rascunho.
-  const reps = text.match(/(\d+)\s*x\s*(?:lomba\s*)?([\d.]+)\s*m\b/i);
-  if (reps && Number(reps[2].replace(".", "")) >= 200 && /Aquec/i.test(text)) {
-    const mainKm = (Number(reps[1]) * Number(reps[2].replace(".", ""))) / 1000;
-    const warmup = text.match(/Aquec\.?\s*(\d+(?:[.,]\d+)?)\s*km/i);
-    const cooldown = text.match(/(\d+(?:[.,]\d+)?)\s*km\s*(?:de\s*)?desaq/i);
-    const total = mainKm
-      + (warmup ? Number(warmup[1].replace(",", ".")) : 0)
-      + (cooldown ? Number(cooldown[1].replace(",", ".")) : 0);
-    return Math.round(total * 10) / 10;
-  }
-  const first = text.match(/(\d+(?:[.,]\d+)?)\s*km/i);
-  // Se o primeiro km é só o aquecimento, a distância total não está escrita.
-  if (first && /Aquec/i.test(text.slice(0, (first.index ?? 0) + first[0].length))) return 0;
-  return first ? Number(first[1].replace(",", ".")) : 0;
+function inferDistanceKm(title: string, description: string): number {
+  // Total = soma de todos os blocos da descrição (aquecimento,
+  // repetições e desaquecimento); total explícito do PDF ("= 15 km",
+  // "≈ 8 km") manda. Título só entra se a descrição não traz distância,
+  // para não dobrar (ex.: "Simulado de ritmo (10 km)").
+  const fromDescription = parseWorkoutDistanceKm(description);
+  if (fromDescription > 0) return fromDescription;
+  return parseWorkoutDistanceKm(title);
 }
 
 interface WeekSection {
@@ -268,7 +257,7 @@ export function parsePdfItems(
         title,
         type: inferType(title),
         description: description || title,
-        distanceKm: inferDistanceKm(`${title} ${description}`),
+        distanceKm: inferDistanceKm(title, description),
         scheduledOn: workoutDate,
         status: "pendente",
       });

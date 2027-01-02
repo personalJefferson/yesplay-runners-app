@@ -8,6 +8,7 @@ import {
   toISODate,
   type StudentRace,
 } from "./races";
+import { workoutTotalKm } from "./workoutDistance";
 
 export type Frequency = 3 | 4 | 5;
 export type WorkoutStatus = "pendente" | "feito" | "adaptado" | "nao-feito";
@@ -906,6 +907,10 @@ export function generateCycle(input: {
   }
   // Com data de fim, só ficam os treinos dentro do intervalo: semana
   // parcial no começo/fim mantém os dias do modelo, sem deslocar.
+  // Distância do treino = soma de todos os blocos (educativos,
+  // aquecimento, alvo com repetições e desaquecimento), não só a
+  // parte principal. Volume do período soma esses totais reais.
+  for (const item of workouts) item.distanceKm = workoutTotalKm(item);
   const periodWorkouts = exactEnd
     ? workouts.filter((item) => item.scheduledOn && item.scheduledOn >= (exactStart || toISODate(cycleMonday)) && item.scheduledOn <= exactEnd)
     : workouts;

@@ -39,6 +39,7 @@ import {
   type GarminExportPayload,
   type GarminExportResultLine,
 } from "./garminExport";
+import { workoutTotalKm } from "./workoutDistance";
 
 /**
  * Sincronização Garmin Connect no servidor (Activity API, Starter).
@@ -1029,7 +1030,7 @@ export async function exportGarminWorkouts(
     const date = String(row.scheduled_on).slice(0, 10);
     const payload = buildGarminExportPayload({
       title: row.title, type: row.workout_type, description: row.description,
-      distanceKm: Number(row.planned_km || 0), scheduledOn: date, weekday: row.weekday,
+      distanceKm: workoutTotalKm({ description: row.description, distanceKm: Number(row.planned_km || 0) }), scheduledOn: date, weekday: row.weekday,
     }, zones);
     const hash = exportHash(payload, date);
     const link = links.get(row.id);

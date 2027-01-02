@@ -1,6 +1,7 @@
 import { parseDecimalInput, type Workout } from "./domain";
 import { formatDistanceKm, toISODate } from "./races";
 import { todayInSaoPaulo } from "./studentWeek";
+import { workoutTotalKm } from "./workoutDistance";
 
 /**
  * Treinos já gerados/publicados, para o treinador rever e editar.
@@ -303,7 +304,9 @@ export function validatePublishedWorkoutEdit(
       title,
       scheduledOn: scheduledOn || undefined,
       weekday: scheduledOn ? weekdayNameForISODate(scheduledOn)! : currentWeekday,
-      distanceKm,
+      // Total soma todos os blocos da descrição editada
+      // (aquecimento + alvo + desaquecimento), não só a parte principal.
+      distanceKm: workoutTotalKm({ description, distanceKm }),
       description,
     },
   };

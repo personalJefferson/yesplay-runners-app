@@ -77,6 +77,7 @@ import { manualLinkCandidateIds, parseStoredStravaSplits, stravaDataLines, strav
 import { garminDataLines, garminMatchLabel } from "@/lib/garmin";
 import { polarDataLines, polarMatchLabel } from "@/lib/polar";
 import { garminExportResultLabel, type GarminExportResultLine } from "@/lib/garminExport";
+import { formatWorkoutKmBR, workoutTotalKm } from "@/lib/workoutDistance";
 import { avulsaFeedbackLabel, raceOnActivityDate } from "@/lib/avulsaFeedback";
 import { isMismatchedLink, unlinkConfirmationText } from "@/lib/unlinkActivity";
 import { CORRECTABLE_STATUSES, statusCorrectionConfirmation, statusCorrectionLabel, type CorrectableStatus } from "@/lib/workoutStatus";
@@ -281,7 +282,7 @@ function StravaDataBlock({ workout }: { workout: Workout }) {
   return (
     <div className="strava-data">
       <p style={{ margin: "2px 0" }}><strong>🏃 Dados do Strava</strong></p>
-      {stravaDataLines(workout.distanceKm, workout.strava).map((line) => (
+      {stravaDataLines(workoutTotalKm(workout), workout.strava).map((line) => (
         <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
       ))}
       {!!splitRows.length && (
@@ -316,7 +317,7 @@ function GarminDataBlock({ workout }: { workout: Workout }) {
   return (
     <div className="strava-data">
       <p style={{ margin: "2px 0" }}><strong>⌚ Dados do Garmin</strong></p>
-      {garminDataLines(workout.distanceKm, workout.garmin).map((line) => (
+      {garminDataLines(workoutTotalKm(workout), workout.garmin).map((line) => (
         <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
       ))}
       {!!splitRows.length && (
@@ -351,7 +352,7 @@ function PolarDataBlock({ workout }: { workout: Workout }) {
   return (
     <div className="strava-data">
       <p style={{ margin: "2px 0" }}><strong>❤️ Dados do Polar</strong></p>
-      {polarDataLines(workout.distanceKm, workout.polar).map((line) => (
+      {polarDataLines(workoutTotalKm(workout), workout.polar).map((line) => (
         <p className="muted" key={line} style={{ margin: "2px 0" }}>{line}</p>
       ))}
       {!!splitRows.length && (
@@ -3743,7 +3744,9 @@ export default function Home() {
         title: row.title,
         type: row.workout_type,
         description: row.description,
-        distanceKm: Number(row.planned_km || 0),
+        // Total soma todos os blocos da descrição: treino já publicado
+        // com planned_km só da parte principal mostra o total certo.
+        distanceKm: workoutTotalKm({ description: row.description, distanceKm: Number(row.planned_km || 0) }),
         status: (fb && statusMap[fb.status]) || statusMap[row.status] || "pendente",
         feedback: fb?.comment || undefined,
         effort: fb?.effort ?? undefined,
@@ -4651,7 +4654,7 @@ export default function Home() {
     const cycleTitle = published.title || `Ciclo de ${published.weeks} semanas`;
     const cycleStartsOn = published.startsOn || new Date().toISOString().slice(0, 10);
     const localPublished = published.workouts.map((workout) => ({
-      ...workout, cycleTitle, cycleStartsOn,
+      ...workout, distanceKm: workoutTotalKm(workout), cycleTitle, cycleStartsOn,
     }));
     // Zonas ajustadas pela análise do mês só entram no cadastro agora,
     // na publicação aprovada; rascunho descartado não altera nada.
@@ -4697,7 +4700,7 @@ export default function Home() {
         published.workouts.map((workout) => ({
           cycle_id: cycle.id, student_id: selectedStudent.id, week_number: workout.week,
           weekday: workout.weekday, title: workout.title, workout_type: workout.type,
-          description: workout.description, planned_km: workout.distanceKm,
+          description: workout.description, planned_km: workoutTotalKm(workout),
           scheduled_on: workout.scheduledOn || null,
         })),
       ).select("id, week_number, weekday, scheduled_on, title");
@@ -4757,7 +4760,7 @@ export default function Home() {
     setWorkoutEditForm({
       title: workout.title,
       scheduledOn: workout.scheduledOn || "",
-      distanceKm: String(workout.distanceKm).replace(".", ","),
+      distanceKm: String(workoutTotalKm(workout)).replace(".", ","),
       description: workout.description,
     });
   }
@@ -5840,7 +5843,7 @@ export default function Home() {
                       <div className="row" key={workout.id}>
                         <div style={{ flex: 1 }}>
                           <h3>{visitorDemo.students.find((student) => student.id === workout.studentId)?.name} — {workout.title}</h3>
-                          <p className="muted">{workoutDayLabel(workout)} · {workout.distanceKm} km</p>
+                          <p className="muted">{workoutDayLabel(workout)} · {formatWorkoutKmBR(workoutTotalKm(workout))}</p>
                           <WorkoutDescription description={workout.description} />
                         </div>
                         <span className={`pill ${workout.status}`}>{statusLabel[workout.status]}</span>
@@ -6600,7 +6603,7 @@ export default function Home() {
                   {[...new Set(draft.workouts.map((workout) => workout.week))].sort((a, b) => a - b).map((week) => {
                     const weekWorkouts = draft.workouts.filter((workout) => workout.week === week);
                     const weekPlan = draft.weekPlans?.find((item) => item.week === week);
-                    const weekVolume = weekWorkouts.reduce((sum, workout) => sum + workout.distanceKm, 0);
+                    const weekVolume = weekWorkouts.reduce((sum, workout) => sum + workoutTotalKm(workout), 0);
                     const firstDate = weekPlan?.startsOn || weekWorkouts.find((workout) => workout.scheduledOn)?.scheduledOn;
                     const lastDate = weekPlan?.endsOn || [...weekWorkouts].reverse().find((workout) => workout.scheduledOn)?.scheduledOn;
                     const shortDate = (iso?: string) => iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : "";
@@ -6624,8 +6627,8 @@ export default function Home() {
                                 workouts: draft.workouts.map((item) => item.id === workout.id ? { ...item, title: e.target.value } : item),
                               })} />
                             </label>
-                            <label>Distância planejada (km)
-                              <input inputMode="decimal" value={String(workout.distanceKm).replace(".", ",")} onChange={(e) => setDraft({
+                            <label>Distância total do treino (km) — soma de todos os blocos
+                              <input inputMode="decimal" value={String(workoutTotalKm(workout)).replace(".", ",")} onChange={(e) => setDraft({
                                 ...draft,
                                 workouts: draft.workouts.map((item) => item.id === workout.id
                                   ? { ...item, distanceKm: Number(e.target.value.replace(",", ".")) || 0 } : item),
@@ -6635,7 +6638,7 @@ export default function Home() {
                           <label className="form">Descrição (treino forte vem em blocos: educativos, aquecimento, treino alvo e desaquecimento)
                             <textarea rows={Math.max(4, workout.description.split("\n").length + 2)} value={workout.description} onChange={(e) => setDraft({
                               ...draft,
-                              workouts: draft.workouts.map((item) => item.id === workout.id ? { ...item, description: e.target.value } : item),
+                              workouts: draft.workouts.map((item) => item.id === workout.id ? { ...item, description: e.target.value, distanceKm: workoutTotalKm({ description: e.target.value, distanceKm: item.distanceKm }) } : item),
                             })} />
                           </label>
                           <button className="btn small danger" onClick={() => setDraft({
@@ -6886,7 +6889,7 @@ export default function Home() {
                                   </form>
                                 ) : (
                                   <>
-                                    <h3>{workout.title} · {String(workout.distanceKm).replace(".", ",")} km</h3>
+                                    <h3>{workout.title} · {formatWorkoutKmBR(workoutTotalKm(workout))}</h3>
                                     <WorkoutDescription description={workout.description} />
                                     <StravaDataBlock workout={workout} />
                                     <GarminDataBlock workout={workout} />
@@ -7234,7 +7237,7 @@ export default function Home() {
                     <div className="row" key={workout.id}>
                       <div>
                         <p className="workout-day">{workoutDayLabel(workout)}</p>
-                        <h3>{workout.title} · {workout.distanceKm} km</h3>
+                        <h3>{workout.title} · {formatWorkoutKmBR(workoutTotalKm(workout))}</h3>
                         <WorkoutDescription description={workout.description} />
                         <StravaDataBlock workout={workout} />
                         <GarminDataBlock workout={workout} />
@@ -7315,7 +7318,7 @@ export default function Home() {
                               id: workout.id,
                               scheduledOn: workout.scheduledOn,
                               weekday: workout.weekday,
-                              plannedKm: workout.distanceKm,
+                              plannedKm: workoutTotalKm(workout),
                               status: workout.status === "pendente" ? "pending" : workout.status,
                               hasFeedback: hasPostedFeedback(workout),
                             })))
@@ -7340,7 +7343,7 @@ export default function Home() {
                                       const workout = studentWeekWorkouts.find((item) => item.id === workoutId);
                                       return workout ? (
                                         <option key={workout.id} value={workout.id}>
-                                          {workoutDayLabel(workout)} — {workout.title} · {workout.distanceKm} km
+                                          {workoutDayLabel(workout)} — {workout.title} · {formatWorkoutKmBR(workoutTotalKm(workout))}
                                         </option>
                                       ) : null;
                                     })}
@@ -7416,7 +7419,7 @@ export default function Home() {
                               id: workout.id,
                               scheduledOn: workout.scheduledOn,
                               weekday: workout.weekday,
-                              plannedKm: workout.distanceKm,
+                              plannedKm: workoutTotalKm(workout),
                               status: workout.status === "pendente" ? "pending" : workout.status,
                               hasFeedback: hasPostedFeedback(workout),
                             })))
@@ -7441,7 +7444,7 @@ export default function Home() {
                                       const workout = studentWeekWorkouts.find((item) => item.id === workoutId);
                                       return workout ? (
                                         <option key={workout.id} value={workout.id}>
-                                          {workoutDayLabel(workout)} — {workout.title} · {workout.distanceKm} km
+                                          {workoutDayLabel(workout)} — {workout.title} · {formatWorkoutKmBR(workoutTotalKm(workout))}
                                         </option>
                                       ) : null;
                                     })}
@@ -7549,7 +7552,7 @@ export default function Home() {
                               id: workout.id,
                               scheduledOn: workout.scheduledOn,
                               weekday: workout.weekday,
-                              plannedKm: workout.distanceKm,
+                              plannedKm: workoutTotalKm(workout),
                               status: workout.status === "pendente" ? "pending" : workout.status,
                               hasFeedback: hasPostedFeedback(workout),
                             })))
@@ -7574,7 +7577,7 @@ export default function Home() {
                                       const workout = studentWeekWorkouts.find((item) => item.id === workoutId);
                                       return workout ? (
                                         <option key={workout.id} value={workout.id}>
-                                          {workoutDayLabel(workout)} — {workout.title} · {workout.distanceKm} km
+                                          {workoutDayLabel(workout)} — {workout.title} · {formatWorkoutKmBR(workoutTotalKm(workout))}
                                         </option>
                                       ) : null;
                                     })}
